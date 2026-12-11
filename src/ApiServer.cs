@@ -1,0 +1,373 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace AppExitRouter
+{
+    /// <summary>
+    /// Built-in local HTTP API & static SPA server on http://127.0.0.1:19092/
+    /// </summary>
+    public class ApiServer
+    {
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        private readonly ProxyEngine _engine;
+        private readonly ProxyGuard _guard;
+        private readonly Action _exitForUpdate;
+        private readonly DateTime _startedAt = DateTime.Now;
+        private HttpListener _listener;
+        private Thread _thread;
+        private volatile bool _running = false;
+        private UpdateCheckResult _lastUpdateCheck = null;
+
+        public ApiServer(ProxyEngine engine, ProxyGuard guard, Action exitForUpdate)
+        {
+            _engine = engine;
+            _guard = guard;
+            _exitForUpdate = exitForUpdate;
+        }
+
+        public void Start()
+        {
+            if (_running) return;
+            _listener = new HttpListener();
+            _listener.Prefixes.Add("http://127.0.0.1:" + AppMeta.UiPort + "/");
+            _listener.Start();
+            _running = true;
+            _thread = new Thread(ListenLoop) { IsBackground = true, Name = "ApiServer" };
+            _thread.Start();
+            Logger.Info("本地界面与 API 服务已启动: http://127.0.0.1:" + AppMeta.UiPort + "/");
+
+            // Silent background update check 5 seconds after boot
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Thread.Sleep(5000);
+                try { _lastUpdateCheck = Updater.CheckForUpdates(); }
+                catch { }
+            });
+        }
+
+        public void Stop()
+        {
+            _running = false;
+            try { if (_listener != null) _listener.Stop(); }
+            catch { }
+        }
+
+        private void ListenLoop()
+        {
+            while (_running)
+            {
+                try
+                {
+                    var ctx = _listener.GetContext();
+                    ThreadPool.QueueUserWorkItem(_ => Handle(ctx));
+                }
+                catch
+                {
+                    if (!_running) break;
+                }
+            }
+        }
+
+        private static void WriteBytes(HttpListenerResponse resp, int status, string contentType, byte[] data)
+        {
+            resp.StatusCode = status;
+            resp.ContentType = contentType;
+            resp.Headers["Cache-Control"] = "no-store";
+            resp.ContentLength64 = data.Length;
+            using (var s = resp.OutputStream) s.Write(data, 0, data.Length);
+        }
+
+        private static void WriteJson(HttpListenerResponse resp, object obj, int status = 200)
+        {
+            byte[] data = Encoding.UTF8.GetBytes(Json.Serialize(obj));
+            WriteBytes(resp, status, "application/json; charset=utf-8", data);
+        }
+
+        private static string ReadBody(HttpListenerRequest req)
+        {
+            using (var sr = new StreamReader(req.InputStream, Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        private static Dictionary<string, string> ParseQueryUtf8(string rawQuery)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(rawQuery)) return map;
+            string q = rawQuery.StartsWith("?") ? rawQuery.Substring(1) : rawQuery;
+            foreach (string part in q.Split('&'))
+            {
+                if (string.IsNullOrEmpty(part)) continue;
+                int eq = part.IndexOf('=');
+                if (eq < 0)
+                    map[Uri.UnescapeDataString(part.Replace('+', ' '))] = "";
+                else
+                    map[Uri.UnescapeDataString(part.Substring(0, eq).Replace('+', ' '))] =
+                        Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+            }
+            return map;
+        }
+
+        private void Handle(HttpListenerContext ctx)
+        {
+            var req = ctx.Request;
+            var resp = ctx.Response;
+            try
+            {
+                // CSRF / DNS-Rebinding guard: reject cross-origin browser requests to local API
+                string origin = req.Headers["Origin"];
+                string expectedOrigin = "http://127.0.0.1:" + AppMeta.UiPort;
+                if (!string.IsNullOrEmpty(origin) && !origin.Equals(expectedOrigin, StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(resp, new { ok = false, error = "Forbidden cross-origin request" }, 403);
+                    return;
+                }
+                string hostHdr = req.Headers["Host"];
+                if (!string.IsNullOrEmpty(hostHdr) &&
+                    !hostHdr.Equals("127.0.0.1:" + AppMeta.UiPort, StringComparison.OrdinalIgnoreCase) &&
+                    !hostHdr.Equals("localhost:" + AppMeta.UiPort, StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteJson(resp, new { ok = false, error = "Invalid Host header" }, 403);
+                    return;
+                }
+
+                string path = req.Url.AbsolutePath;
+                var qs = ParseQueryUtf8(req.Url.Query);
+
+                if (path == "/favicon.ico")
+                {
+                    if (File.Exists(AppMeta.IconPath))
+                        WriteBytes(resp, 200, "image/x-icon", File.ReadAllBytes(AppMeta.IconPath));
+                    else
+                        WriteBytes(resp, 404, "text/plain", Encoding.UTF8.GetBytes("not found"));
+                    return;
+                }
+
+                if (path == "/icon.png")
+                {
+                    if (File.Exists(AppMeta.PngPath))
+                        WriteBytes(resp, 200, "image/png", File.ReadAllBytes(AppMeta.PngPath));
+                    else
+                        WriteBytes(resp, 404, "text/plain", Encoding.UTF8.GetBytes("not found"));
+                    return;
+                }
+
+                if (path == "/api/status")
+                {
+                    var probe = _engine.GetProbeSnapshot();
+                    var settings = StateStore.LoadSettings();
+                    var rcfg = _engine.RouterCfg;
+                    var payload = new Dictionary<string, object>
+                    {
+                        { "app_name", AppMeta.AppName },
+                        { "version", AppMeta.Version },
+                        { "repo", AppMeta.RepoSlug },
+                        { "proxy_addr", AppMeta.ProxyAddr },
+                        { "paused", _guard.Paused },
+                        { "sys_proxy_ok", ProxyGuard.IsSystemProxyLocked() },
+                        { "port_alive", ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 150) },
+                        { "hijacks_blocked", _guard.HijacksBlocked },
+                        { "last_hijack", _guard.LastHijack },
+                        { "uptime_sec", (int)(DateTime.Now - _startedAt).TotalSeconds },
+                        { "source_type", rcfg.source_type },
+                        { "source_label", rcfg.source_label },
+                        { "gpt_node", probe.gpt_node },
+                        { "gpt_options", probe.gpt_options },
+                        { "gpt_ms", probe.gpt_ms },
+                        { "gpt_ok", probe.gpt_ok },
+                        { "gemini_node", probe.gemini_node },
+                        { "gemini_options", probe.gemini_options },
+                        { "gemini_ms", probe.gemini_ms },
+                        { "gemini_ok", probe.gemini_ok },
+                        { "browser_node", probe.browser_node },
+                        { "browser_options", probe.browser_options },
+                        { "browser_ms", probe.browser_ms },
+                        { "browser_ok", probe.browser_ok },
+                        { "all_nodes", probe.all_nodes },
+                        { "last_probe", probe.last_probe },
+                        { "app_rules", rcfg.app_rules },
+                        { "settings", settings },
+                        { "update_info", _lastUpdateCheck },
+                        { "conns", _engine.GetRecentConnections() },
+                        { "logs", Logger.ReadTail(35) }
+                    };
+                    WriteJson(resp, payload);
+                    return;
+                }
+
+                if (path == "/api/select")
+                {
+                    string group = qs.ContainsKey("group") ? qs["group"] : "";
+                    string node = qs.ContainsKey("node") ? qs["node"] : "";
+                    bool ok = !string.IsNullOrEmpty(group) && !string.IsNullOrEmpty(node) && _engine.SelectNode(group, node);
+                    WriteJson(resp, new { ok = ok });
+                    return;
+                }
+
+                if (path == "/api/reset-conn")
+                {
+                    string key = qs.ContainsKey("key") ? qs["key"] : "";
+                    int closed = _engine.CloseConnectionsByKey(key);
+                    WriteJson(resp, new { ok = true, closed = closed });
+                    return;
+                }
+
+                if (path == "/api/probe")
+                {
+                    _engine.RunReadOnlyProbe();
+                    WriteJson(resp, new { ok = true });
+                    return;
+                }
+
+                if (path == "/api/toggle")
+                {
+                    _guard.SetPaused(!_guard.Paused);
+                    WriteJson(resp, new { ok = true, paused = _guard.Paused });
+                    return;
+                }
+
+                if (path == "/api/restart")
+                {
+                    _engine.RestartMihomo();
+                    WriteJson(resp, new { ok = true });
+                    return;
+                }
+
+                if (path == "/api/discover")
+                {
+                    WriteJson(resp, new { ok = true, sources = ProxyEngine.DiscoverSources() });
+                    return;
+                }
+
+                if (path == "/api/import" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string type = body.ContainsKey("type") ? Convert.ToString(body["type"]) : "";
+                    string target = body.ContainsKey("value") ? Convert.ToString(body["value"]) : "";
+                    string label = body.ContainsKey("label") ? Convert.ToString(body["label"]) : "";
+                    int port = 0;
+                    if (body.ContainsKey("port")) int.TryParse(Convert.ToString(body["port"]), out port);
+                    string err = _engine.ImportSource(type, target, port, label);
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
+                    return;
+                }
+
+                if (path == "/api/processes")
+                {
+                    var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        foreach (var p in Process.GetProcesses())
+                        {
+                            try
+                            {
+                                string n = p.ProcessName + ".exe";
+                                if (!n.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) &&
+                                    !n.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase) &&
+                                    !n.Equals("Idle.exe", StringComparison.OrdinalIgnoreCase) &&
+                                    !n.Equals("System.exe", StringComparison.OrdinalIgnoreCase))
+                                    names.Add(n);
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                    var sorted = names.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+                    WriteJson(resp, new { ok = true, processes = sorted });
+                    return;
+                }
+
+                if (path == "/api/app-rules" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string action = body.ContainsKey("action") ? Convert.ToString(body["action"]) : "";
+                    string proc = (body.ContainsKey("process") ? Convert.ToString(body["process"]) : "").Trim();
+                    string target = (body.ContainsKey("target") ? Convert.ToString(body["target"]) : "").Trim();
+                    string note = (body.ContainsKey("note") ? Convert.ToString(body["note"]) : "").Trim();
+
+                    var rules = new List<AppRouteRule>(_engine.RouterCfg.app_rules);
+                    if (action == "delete")
+                    {
+                        rules.RemoveAll(r => r.process.Equals(proc, StringComparison.OrdinalIgnoreCase));
+                    }
+                    else if (action == "upsert" && !string.IsNullOrEmpty(proc) && !string.IsNullOrEmpty(target))
+                    {
+                        if (!proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) proc += ".exe";
+                        var existing = rules.FirstOrDefault(r => r.process.Equals(proc, StringComparison.OrdinalIgnoreCase));
+                        if (existing != null)
+                        {
+                            existing.target = target;
+                            existing.note = note;
+                        }
+                        else
+                        {
+                            rules.Insert(0, new AppRouteRule { process = proc, target = target, note = note });
+                        }
+                    }
+                    else if (action == "reset")
+                    {
+                        rules = StateStore.DefaultAppRules();
+                    }
+
+                    _engine.UpdateAppRules(rules);
+                    WriteJson(resp, new { ok = true, app_rules = _engine.RouterCfg.app_rules });
+                    return;
+                }
+
+                if (path == "/api/settings/set")
+                {
+                    var s = StateStore.LoadSettings();
+                    if (qs.ContainsKey("minimize_to_tray"))
+                        s.minimize_to_tray = qs["minimize_to_tray"] == "1" || qs["minimize_to_tray"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                    if (qs.ContainsKey("auto_start"))
+                        s.auto_start = qs["auto_start"] == "1" || qs["auto_start"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                    StateStore.SaveSettings(s);
+                    WriteJson(resp, new { ok = true, settings = s });
+                    return;
+                }
+
+                if (path == "/api/update/check")
+                {
+                    _lastUpdateCheck = Updater.CheckForUpdates();
+                    WriteJson(resp, _lastUpdateCheck);
+                    return;
+                }
+
+                if (path == "/api/update/install" && req.HttpMethod == "POST")
+                {
+                    var check = _lastUpdateCheck ?? Updater.CheckForUpdates();
+                    if (!check.ok || string.IsNullOrEmpty(check.download_url))
+                    {
+                        WriteJson(resp, new { ok = false, error = string.IsNullOrEmpty(check.error) ? "当前没有可下载的安装包" : check.error });
+                        return;
+                    }
+                    WriteJson(resp, new { ok = true, message = "正在下载并启动更新..." });
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        string err = Updater.DownloadAndLaunchUpdate(check.download_url, _exitForUpdate);
+                        if (!string.IsNullOrEmpty(err)) Logger.Info("自动更新失败: " + err);
+                    });
+                    return;
+                }
+
+                // Serve SPA UI
+                string uiFile = Path.Combine(AppMeta.UiDir, "index.html");
+                if (File.Exists(uiFile))
+                    WriteBytes(resp, 200, "text/html; charset=utf-8", File.ReadAllBytes(uiFile));
+                else
+                    WriteBytes(resp, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("ui/index.html not found"));
+            }
+            catch (Exception ex)
+            {
+                try { WriteJson(resp, new { ok = false, error = ex.Message }, 500); }
+                catch { }
+            }
+        }
+    }
+}

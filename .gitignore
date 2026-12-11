@@ -1,0 +1,21 @@
+# Build & runtime outputs (never commit binaries or local user configs/subscriptions!)
+dist/
+build/
+out/
+*.exe
+*.dll
+*.zip
+*.log
+*.pid
+*.flag
+
+# User runtime data & personal proxy configs (STRICTLY IGNORED FOR PRIVACY)
+data/
+webview2-data/
+config.yaml
+settings.json
+rules.json
+profiles/
+*.mmdb
+*.dat
+cache.db
