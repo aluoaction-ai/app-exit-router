@@ -36,7 +36,12 @@ namespace AppExitRouter
                 var guard = new ProxyGuard();
                 var engine = new ProxyEngine(guard);
                 MainForm form = null;
-                var api = new ApiServer(engine, guard, () => { if (form != null) form.ForceExitApp(); });
+                var api = new ApiServer(
+                    engine,
+                    guard,
+                    () => { if (form != null) form.ForceExitForUpdate(); },
+                    theme => { if (form != null) form.ApplyTheme(theme); }
+                );
 
                 // Start core engine, proxy guard, and local API
                 api.Start();

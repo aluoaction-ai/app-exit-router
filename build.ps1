@@ -3,7 +3,7 @@
   and packages a single-file self-extracting installer: dist\IP出口稳定器-Setup-v<Version>.exe
 #>
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.1.0",
     [switch]$CopyToDesktop
 )
 
@@ -21,9 +21,11 @@ Write-Host "=== [1/4] Preparing dist\app ===" -ForegroundColor Cyan
 if (Test-Path $Dist) { Remove-Item $Dist -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$AppOut\ui", "$AppOut\data" | Out-Null
 
-# Locate WebView2 DLLs (from vendor\ or installed Python pywebview)
+# Locate WebView2 DLLs (from vendor\, existing install, or installed Python pywebview)
 $wvSearch = @(
-    (Join-Path $Root "vendor")
+    (Join-Path $Root "vendor"),
+    "E:\IPExitStabilizer",
+    "D:\IPExitStabilizer"
 )
 $pyCmd = Get-Command python -ErrorAction SilentlyContinue
 if ($pyCmd) {
@@ -48,8 +50,11 @@ Copy-RequiredFile "WebView2Loader.dll" $AppOut | Out-Null
 # Bundle open-source Mihomo core so brand-new PCs work immediately out of the box!
 $mihomoSearch = @(
     (Join-Path $Root "vendor"),
+    "E:\IPExitStabilizer",
+    "D:\IPExitStabilizer",
     "$env:ProgramFiles\Clash Verge",
-    "D:\Clash Verge"
+    "D:\Clash Verge",
+    "F:\Clash Verge"
 )
 $mihomoSrc = $null
 foreach ($md in $mihomoSearch) {
@@ -65,6 +70,8 @@ Write-Host "Bundled mihomo.exe from $mihomoSrc"
 # Bundle GeoIP / GeoSite data so China-direct rules work immediately on a brand-new PC!
 $geoDirs = @(
     (Join-Path $Root "vendor"),
+    "E:\IPExitStabilizer\data",
+    "D:\IPExitStabilizer\data",
     "$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev",
     "$env:APPDATA\com.qianmo\qianmo"
 )

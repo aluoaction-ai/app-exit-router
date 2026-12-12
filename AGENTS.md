@@ -34,7 +34,7 @@
 | `src/ProxyGuard.cs` | `<50ms` 实时注册表守卫线程 + WinINET `InternetSetOptionW` 广播 |
 | `src/ApiServer.cs` | 本地 `HttpListener` (`127.0.0.1:19092`)，向前端 SPA 提供全部 JSON REST API 与静态文件 |
 | `src/Updater.cs` | GitHub Releases API (`aluoaction-ai/app-exit-router`) 版本比对、安装包下载与 `/SILENT` 一键自更新 |
-| `src/ui/index.html` | 单文件暗黑中文 SPA 前端（零外部 CDN 依赖，离线可用） |
+| `src/ui/index.html` | 单文件 Apple macOS 风格中文 SPA 前端（浅色/深色外观切换，中层同国微调 + 底层定死规则，零外部 CDN 依赖） |
 | `installer/SetupWizard.cs` | 纯原生 WinForms 自解压图形化安装程序（支持交互安装与 `/SILENT` 静默更新，注册 Windows 卸载项） |
 | `build.ps1` | 一键构建脚本：编译 `IPExitStabilizer.exe`，打包 `payload.zip`（含 Mihomo 与 WebView2 DLL），编译自解压 `IP出口稳定器-Setup-vX.X.X.exe` |
 
@@ -46,17 +46,18 @@
 |---|---|
 | `GET /` | 返回 `ui/index.html` |
 | `GET /favicon.ico`, `GET /icon.png` | 返回程序图标 |
-| `GET /api/status` | 返回守护状态、3 大专线当前固定节点与延迟、活跃连接表、自定义分软件规则、设置、日志尾部 |
-| `GET /api/select?group=...&node=...` | 手动切换并持久化指定策略组的固定节点（同时同步 `store-selected` 与 `rules.json`） |
-| `GET /api/reset-conn?key=gpt\|gemini\|browser` | 仅清理对应线路卡死的旧连接，**不换 IP** |
+| `GET /api/status` | 返回守护状态、全部国家锁死专线状态（含同国节点列表、绑定软件、延迟）、全部国家分组、自定义分软件规则、运行中进程、设置、活跃连接、日志尾部 |
+| `GET /api/select?group=...&node=...` | 中层手动切换指定专线的固定节点（后端严格校验同国家锁死，拒绝跨国切换；同步持久化至 `rules.json`） |
+| `POST /api/route-lines` | 底层专线国家锁死规则管理（`action=update\|add\|delete`）：修改锁定国家/默认节点/名称或新增自定义国家锁死专线，热重载 Mihomo 不中断其他连接 |
+| `GET /api/reset-conn?key=...` | 仅清理对应专线（支持组 ID 或 `gpt\|gemini\|browser`）卡死的旧连接，**不换 IP** |
 | `GET /api/probe` | 只读连通性与延迟检测（**不换 IP**） |
 | `GET /api/toggle` | 暂停 / 恢复系统代理锁定 |
 | `GET /api/restart` | 重启 Mihomo 内核并保持固定节点不变 |
 | `GET /api/discover` | 扫描本机已安装/运行中的 VPN 客户端配置列表（阡陌/Clash Verge/CFW/FlClash/Mihomo Party） |
-| `POST /api/import` | 导入指定本地 YAML 路径或远程 Clash 订阅 URL，自动重建 `config.yaml` 并重载内核 |
+| `POST /api/import` | 导入指定本地 YAML 路径或远程 Clash 订阅 URL，自动重建 `config.yaml` 并热重载内核 |
 | `GET /api/processes` | 返回当前 Windows 运行中的进程名列表（供前端「添加软件规则」下拉选择） |
-| `POST /api/app-rules` | 新增/更新/删除自定义分软件规则（`process` -> `target`），立即重写 `config.yaml` 并热重载 |
-| `GET /api/settings/set?minimize_to_tray=1&auto_start=1` | 更新最小化到托盘与开机自启设置 |
+| `POST /api/app-rules` | 新增/原位修改（支持 `old_process`）/删除/恢复默认自定义分软件规则（`process` -> `target`），重写 `config.yaml` 并零断网热重载 |
+| `GET /api/settings/set?minimize_to_tray=1&auto_start=1&theme=light\|dark` | 更新最小化到托盘、开机自启与 macOS 浅色/深色外观主题（联动 Win11 标题栏） |
 | `GET /api/update/check` | 查询 GitHub Releases 最新版本并与当前 `AppMeta.Version` 对比 |
 | `POST /api/update/install` | 下载最新 GitHub Release 安装包并以 `/SILENT` 启动自更新 |
 

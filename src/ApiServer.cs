@@ -19,17 +19,22 @@ namespace AppExitRouter
         private readonly ProxyEngine _engine;
         private readonly ProxyGuard _guard;
         private readonly Action _exitForUpdate;
+        private readonly Action<string> _onThemeChanged;
         private readonly DateTime _startedAt = DateTime.Now;
+        private readonly object _procCacheLock = new object();
+        private DateTime _procCacheAt = DateTime.MinValue;
+        private List<string> _procCache = new List<string>();
         private HttpListener _listener;
         private Thread _thread;
         private volatile bool _running = false;
         private UpdateCheckResult _lastUpdateCheck = null;
 
-        public ApiServer(ProxyEngine engine, ProxyGuard guard, Action exitForUpdate)
+        public ApiServer(ProxyEngine engine, ProxyGuard guard, Action exitForUpdate, Action<string> onThemeChanged = null)
         {
             _engine = engine;
             _guard = guard;
             _exitForUpdate = exitForUpdate;
+            _onThemeChanged = onThemeChanged;
         }
 
         public void Start()
@@ -43,7 +48,6 @@ namespace AppExitRouter
             _thread.Start();
             Logger.Info("本地界面与 API 服务已启动: http://127.0.0.1:" + AppMeta.UiPort + "/");
 
-            // Silent background update check 5 seconds after boot
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 Thread.Sleep(5000);
@@ -72,6 +76,38 @@ namespace AppExitRouter
                 {
                     if (!_running) break;
                 }
+            }
+        }
+
+        private List<string> GetRunningProcessesCached(bool forceRefresh)
+        {
+            lock (_procCacheLock)
+            {
+                if (!forceRefresh && (DateTime.Now - _procCacheAt).TotalSeconds < 4 && _procCache.Count > 0)
+                    return _procCache;
+
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    foreach (var p in Process.GetProcesses())
+                    {
+                        try
+                        {
+                            string n = p.ProcessName + ".exe";
+                            if (!n.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) &&
+                                !n.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase) &&
+                                !n.Equals("Idle.exe", StringComparison.OrdinalIgnoreCase) &&
+                                !n.Equals("System.exe", StringComparison.OrdinalIgnoreCase))
+                                names.Add(n);
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+
+                _procCache = names.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+                _procCacheAt = DateTime.Now;
+                return _procCache;
             }
         }
 
@@ -120,7 +156,7 @@ namespace AppExitRouter
             var resp = ctx.Response;
             try
             {
-                // CSRF / DNS-Rebinding guard: reject cross-origin browser requests to local API
+                // CSRF / DNS-Rebinding guard
                 string origin = req.Headers["Origin"];
                 string expectedOrigin = "http://127.0.0.1:" + AppMeta.UiPort;
                 if (!string.IsNullOrEmpty(origin) && !origin.Equals(expectedOrigin, StringComparison.OrdinalIgnoreCase))
@@ -177,6 +213,7 @@ namespace AppExitRouter
                         { "uptime_sec", (int)(DateTime.Now - _startedAt).TotalSeconds },
                         { "source_type", rcfg.source_type },
                         { "source_label", rcfg.source_label },
+                        // Legacy 3-line fields
                         { "gpt_node", probe.gpt_node },
                         { "gpt_options", probe.gpt_options },
                         { "gpt_ms", probe.gpt_ms },
@@ -189,13 +226,18 @@ namespace AppExitRouter
                         { "browser_options", probe.browser_options },
                         { "browser_ms", probe.browser_ms },
                         { "browser_ok", probe.browser_ok },
+                        // v1.1+ rich two-layer fields
+                        { "route_lines", probe.route_lines },
+                        { "countries", probe.countries },
                         { "all_nodes", probe.all_nodes },
+                        { "all_nodes_meta", probe.all_nodes_meta },
+                        { "running_processes", GetRunningProcessesCached(false) },
                         { "last_probe", probe.last_probe },
                         { "app_rules", rcfg.app_rules },
                         { "settings", settings },
                         { "update_info", _lastUpdateCheck },
                         { "conns", _engine.GetRecentConnections() },
-                        { "logs", Logger.ReadTail(35) }
+                        { "logs", Logger.ReadTail(50) }
                     };
                     WriteJson(resp, payload);
                     return;
@@ -205,8 +247,47 @@ namespace AppExitRouter
                 {
                     string group = qs.ContainsKey("group") ? qs["group"] : "";
                     string node = qs.ContainsKey("node") ? qs["node"] : "";
-                    bool ok = !string.IsNullOrEmpty(group) && !string.IsNullOrEmpty(node) && _engine.SelectNode(group, node);
-                    WriteJson(resp, new { ok = ok });
+                    string err = _engine.SelectNode(group, node);
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
+                    return;
+                }
+
+                if (path == "/api/route-lines" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string action = body.ContainsKey("action") ? Convert.ToString(body["action"]) : "";
+                    string id = body.ContainsKey("id") ? Convert.ToString(body["id"]) : "";
+                    string name = body.ContainsKey("name") ? Convert.ToString(body["name"]) : "";
+                    string desc = body.ContainsKey("description") ? Convert.ToString(body["description"]) : null;
+                    string country = body.ContainsKey("country") ? Convert.ToString(body["country"]) : "";
+                    string node = body.ContainsKey("selected_node") ? Convert.ToString(body["selected_node"]) : "";
+
+                    string err = "";
+                    RouteLineRule created = null;
+                    if (action == "update")
+                    {
+                        err = _engine.UpdateRouteLine(id, name, desc, country, node);
+                    }
+                    else if (action == "add")
+                    {
+                        err = _engine.AddRouteLine(name, desc, country, node, out created);
+                    }
+                    else if (action == "delete")
+                    {
+                        err = _engine.DeleteRouteLine(id);
+                    }
+                    else
+                    {
+                        err = "不支持的操作类型: " + action;
+                    }
+
+                    WriteJson(resp, new
+                    {
+                        ok = string.IsNullOrEmpty(err),
+                        error = err,
+                        created = created,
+                        route_lines = _engine.GetProbeSnapshot().route_lines
+                    });
                     return;
                 }
 
@@ -260,26 +341,7 @@ namespace AppExitRouter
 
                 if (path == "/api/processes")
                 {
-                    var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    try
-                    {
-                        foreach (var p in Process.GetProcesses())
-                        {
-                            try
-                            {
-                                string n = p.ProcessName + ".exe";
-                                if (!n.Equals("svchost.exe", StringComparison.OrdinalIgnoreCase) &&
-                                    !n.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase) &&
-                                    !n.Equals("Idle.exe", StringComparison.OrdinalIgnoreCase) &&
-                                    !n.Equals("System.exe", StringComparison.OrdinalIgnoreCase))
-                                    names.Add(n);
-                            }
-                            catch { }
-                        }
-                    }
-                    catch { }
-                    var sorted = names.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
-                    WriteJson(resp, new { ok = true, processes = sorted });
+                    WriteJson(resp, new { ok = true, processes = GetRunningProcessesCached(true) });
                     return;
                 }
 
@@ -288,6 +350,7 @@ namespace AppExitRouter
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string action = body.ContainsKey("action") ? Convert.ToString(body["action"]) : "";
                     string proc = (body.ContainsKey("process") ? Convert.ToString(body["process"]) : "").Trim();
+                    string oldProc = (body.ContainsKey("old_process") ? Convert.ToString(body["old_process"]) : "").Trim();
                     string target = (body.ContainsKey("target") ? Convert.ToString(body["target"]) : "").Trim();
                     string note = (body.ContainsKey("note") ? Convert.ToString(body["note"]) : "").Trim();
 
@@ -299,11 +362,26 @@ namespace AppExitRouter
                     else if (action == "upsert" && !string.IsNullOrEmpty(proc) && !string.IsNullOrEmpty(target))
                     {
                         if (!proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) proc += ".exe";
-                        var existing = rules.FirstOrDefault(r => r.process.Equals(proc, StringComparison.OrdinalIgnoreCase));
-                        if (existing != null)
+                        if (!string.IsNullOrEmpty(oldProc) && !oldProc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) oldProc += ".exe";
+
+                        int editIdx = -1;
+                        if (!string.IsNullOrEmpty(oldProc))
+                            editIdx = rules.FindIndex(r => r.process.Equals(oldProc, StringComparison.OrdinalIgnoreCase));
+                        if (editIdx < 0)
+                            editIdx = rules.FindIndex(r => r.process.Equals(proc, StringComparison.OrdinalIgnoreCase));
+
+                        if (editIdx >= 0)
                         {
-                            existing.target = target;
-                            existing.note = note;
+                            // Preserve exact row order when editing in place
+                            rules[editIdx].process = proc;
+                            rules[editIdx].target = target;
+                            rules[editIdx].note = note;
+                            // Deduplicate if renamed onto another existing entry
+                            for (int i = rules.Count - 1; i >= 0; i--)
+                            {
+                                if (i != editIdx && rules[i].process.Equals(proc, StringComparison.OrdinalIgnoreCase))
+                                    rules.RemoveAt(i);
+                            }
                         }
                         else
                         {
@@ -327,6 +405,15 @@ namespace AppExitRouter
                         s.minimize_to_tray = qs["minimize_to_tray"] == "1" || qs["minimize_to_tray"].Equals("true", StringComparison.OrdinalIgnoreCase);
                     if (qs.ContainsKey("auto_start"))
                         s.auto_start = qs["auto_start"] == "1" || qs["auto_start"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                    if (qs.ContainsKey("theme"))
+                    {
+                        string t = (qs["theme"] ?? "").Trim().ToLowerInvariant();
+                        if (t == "light" || t == "dark")
+                        {
+                            s.theme = t;
+                            if (_onThemeChanged != null) _onThemeChanged(t);
+                        }
+                    }
                     StateStore.SaveSettings(s);
                     WriteJson(resp, new { ok = true, settings = s });
                     return;

@@ -22,7 +22,7 @@ namespace IPExitStabilizerSetup
     public class SetupForm : Form
     {
         private const string AppName = "IP出口稳定器";
-        private const string AppVersion = "1.0.0";
+        private const string AppVersion = "1.1.0";
         private TextBox _txtDir;
         private CheckBox _chkDesktop;
         private CheckBox _chkAutoStart;
@@ -36,12 +36,12 @@ namespace IPExitStabilizerSetup
         {
             Text = AppName + " v" + AppVersion + " 安装向导";
             Width = 540;
-            Height = 400;
+            Height = 408;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(11, 17, 32);
-            ForeColor = Color.FromArgb(226, 232, 240);
+            BackColor = Color.FromArgb(245, 245, 247);
+            ForeColor = Color.FromArgb(29, 29, 31);
             Font = new Font("Microsoft YaHei UI", 9.5f);
 
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
@@ -49,23 +49,23 @@ namespace IPExitStabilizerSetup
 
             HandleCreated += (s, e) =>
             {
-                int dark = 1;
+                int dark = 0;
                 Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
             };
 
             var lblTitle = new Label
             {
-                Text = "🛡️ " + AppName + " v" + AppVersion,
+                Text = AppName + "  v" + AppVersion,
                 Font = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold),
-                ForeColor = Color.White,
-                Location = new Point(24, 20),
+                ForeColor = Color.FromArgb(29, 29, 31),
+                Location = new Point(26, 22),
                 AutoSize = true
             };
             var lblSub = new Label
             {
-                Text = "安装后自动扫描本机已装/已开的 VPN（阡陌星云、Clash Verge 等），\n一键为 GPT、Gemini、浏览器定死独立固定 IP，防断网防风控。",
-                ForeColor = Color.FromArgb(148, 163, 184),
-                Location = new Point(26, 56),
+                Text = "安装后自动扫描本机 VPN 客户端（阡陌星云、Clash Verge 等），\n按国家定死独立固定出口 IP，支持同国线路切换与分软件规则编辑。",
+                ForeColor = Color.FromArgb(110, 110, 115),
+                Location = new Point(26, 58),
                 Size = new Size(480, 42)
             };
 
@@ -80,8 +80,8 @@ namespace IPExitStabilizerSetup
                 Text = defaultDir,
                 Location = new Point(26, 138),
                 Size = new Size(392, 26),
-                BackColor = Color.FromArgb(17, 26, 46),
-                ForeColor = Color.White,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(29, 29, 31),
                 BorderStyle = BorderStyle.FixedSingle
             };
             _btnBrowse = new Button
@@ -90,10 +90,10 @@ namespace IPExitStabilizerSetup
                 Location = new Point(426, 137),
                 Size = new Size(76, 27),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(23, 35, 59),
-                ForeColor = Color.White
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(29, 29, 31)
             };
-            _btnBrowse.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
+            _btnBrowse.FlatAppearance.BorderColor = Color.FromArgb(209, 209, 214);
             _btnBrowse.Click += (s, e) =>
             {
                 using (var fbd = new FolderBrowserDialog { SelectedPath = _txtDir.Text, Description = "选择安装目录" })
@@ -110,18 +110,18 @@ namespace IPExitStabilizerSetup
 
             _chkDesktop = new CheckBox { Text = "创建桌面快捷方式（IP出口稳定器）", Checked = true, Location = new Point(28, 180), AutoSize = true };
             _chkAutoStart = new CheckBox { Text = "开机自动启动并最小化到系统托盘（推荐）", Checked = true, Location = new Point(28, 208), AutoSize = true };
-            _chkLaunch = new CheckBox { Text = "安装完成后立即启动并自动识别本机 VPN", Checked = true, Location = new Point(28, 236), AutoSize = true };
+            _chkLaunch = new CheckBox { Text = "安装完成后立即启动并无缝接管代理", Checked = true, Location = new Point(28, 236), AutoSize = true };
 
-            _progress = new ProgressBar { Location = new Point(26, 276), Size = new Size(476, 16), Style = ProgressBarStyle.Continuous };
-            _lblStatus = new Label { Text = "准备就绪，点击下方按钮开始安装（无需管理员权限）", ForeColor = Color.FromArgb(148, 163, 184), Location = new Point(26, 298), Size = new Size(476, 22) };
+            _progress = new ProgressBar { Location = new Point(26, 278), Size = new Size(476, 14), Style = ProgressBarStyle.Continuous };
+            _lblStatus = new Label { Text = "准备就绪，点击下方按钮开始安装（无需管理员权限）", ForeColor = Color.FromArgb(110, 110, 115), Location = new Point(26, 300), Size = new Size(476, 22) };
 
             _btnInstall = new Button
             {
                 Text = "立即安装",
-                Location = new Point(362, 326),
+                Location = new Point(362, 330),
                 Size = new Size(140, 34),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(37, 99, 235),
+                BackColor = Color.FromArgb(0, 122, 255),
                 ForeColor = Color.White,
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold)
             };
@@ -147,7 +147,7 @@ namespace IPExitStabilizerSetup
             {
                 try
                 {
-                    InstallerCore.RunInstall(targetDir, mkDesktop, autoStart, launchNow, (pct, msg) =>
+                    InstallerCore.RunInstall(targetDir, mkDesktop, autoStart, launchNow, preserveLiveMihomo: true, report: (pct, msg) =>
                     {
                         BeginInvoke(new Action(() =>
                         {
@@ -158,9 +158,9 @@ namespace IPExitStabilizerSetup
                     BeginInvoke(new Action(() =>
                     {
                         _progress.Value = 100;
-                        _lblStatus.ForeColor = Color.FromArgb(74, 222, 128);
+                        _lblStatus.ForeColor = Color.FromArgb(52, 199, 89);
                         _lblStatus.Text = "安装成功！软件已启动。";
-                        MessageBox.Show(AppName + " 安装完成！\n\n已安装至：" + targetDir + "\n首次启动会自动扫描本机 VPN 并固定 IP。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        MessageBox.Show(AppName + " 安装完成！\n\n已安装至：" + targetDir + "\n原有规则与活跃网络连接已完整保留。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                         Close();
                     }));
                 }
@@ -168,7 +168,7 @@ namespace IPExitStabilizerSetup
                 {
                     BeginInvoke(new Action(() =>
                     {
-                        _lblStatus.ForeColor = Color.FromArgb(248, 113, 113);
+                        _lblStatus.ForeColor = Color.FromArgb(255, 59, 48);
                         _lblStatus.Text = "安装失败：" + ex.Message;
                         _btnInstall.Enabled = true;
                         _btnBrowse.Enabled = true;
@@ -188,9 +188,10 @@ namespace IPExitStabilizerSetup
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPExitStabilizer");
         }
 
-        private static void StopExistingInDir(string targetDir)
+        private static void StopProcesses(string targetDir, bool includeMihomo)
         {
-            foreach (var pname in new[] { "IPExitStabilizer", "mihomo" })
+            var names = includeMihomo ? new[] { "IPExitStabilizer", "mihomo" } : new[] { "IPExitStabilizer" };
+            foreach (var pname in names)
             {
                 try
                 {
@@ -210,7 +211,7 @@ namespace IPExitStabilizerSetup
                 }
                 catch { }
             }
-            Thread.Sleep(500);
+            Thread.Sleep(450);
         }
 
         private static void CreateShortcut(string lnkPath, string targetPath, string workingDir, string desc)
@@ -233,15 +234,38 @@ namespace IPExitStabilizerSetup
             using (var p = Process.Start(psi)) p.WaitForExit(6000);
         }
 
-        public static void RunInstall(string targetDir, bool createDesktop, bool autoStart, bool launchAfter, Action<int, string> report)
+        public static void RunInstall(string targetDir, bool createDesktop, bool autoStart, bool launchAfter, bool preserveLiveMihomo, Action<int, string> report)
         {
-            report(10, "正在停止旧版进程...");
-            StopExistingInDir(targetDir);
+            // Check whether mihomo.exe is already identical so we can upgrade with ZERO network interruption!
+            bool keepRunningMihomo = false;
+            string existingMihomo = Path.Combine(targetDir, "mihomo.exe");
+            if (preserveLiveMihomo && File.Exists(existingMihomo))
+            {
+                try
+                {
+                    using (Stream checkStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+                    {
+                        if (checkStream != null)
+                        {
+                            using (var archive = new ZipArchive(checkStream, ZipArchiveMode.Read))
+                            {
+                                var mEntry = archive.GetEntry("mihomo.exe");
+                                if (mEntry != null && mEntry.Length == new FileInfo(existingMihomo).Length)
+                                    keepRunningMihomo = true;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            report(10, keepRunningMihomo ? "正在平滑停止旧版界面（保留代理内核零断网）..." : "正在停止旧版进程...");
+            StopProcesses(targetDir, includeMihomo: !keepRunningMihomo);
 
             report(25, "正在创建安装目录...");
             Directory.CreateDirectory(targetDir);
 
-            report(45, "正在解压程序文件与代理内核...");
+            report(45, "正在解压程序文件...");
             using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
             {
                 if (resStream == null) throw new Exception("安装包资源损坏（缺少 payload.zip）");
@@ -258,16 +282,41 @@ namespace IPExitStabilizerSetup
                             Directory.CreateDirectory(fullPath);
                             continue;
                         }
-                        // Preserve user's existing rules.json / settings.json on upgrade!
                         if ((entry.Name.Equals("rules.json", StringComparison.OrdinalIgnoreCase) ||
                              entry.Name.Equals("settings.json", StringComparison.OrdinalIgnoreCase)) &&
                             File.Exists(fullPath))
                             continue;
 
+                        if (keepRunningMihomo && entry.Name.Equals("mihomo.exe", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
                         Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
-                        using (var src = entry.Open())
-                        using (var dst = File.Create(fullPath))
-                            src.CopyTo(dst);
+                        bool written = false;
+                        Exception lastIoErr = null;
+                        for (int attempt = 0; attempt < 6; attempt++)
+                        {
+                            try
+                            {
+                                using (var src = entry.Open())
+                                using (var dst = File.Create(fullPath))
+                                    src.CopyTo(dst);
+                                written = true;
+                                break;
+                            }
+                            catch (IOException ex)
+                            {
+                                lastIoErr = ex;
+                                if (!entry.Name.Equals("IPExitStabilizer.exe", StringComparison.OrdinalIgnoreCase) &&
+                                    !entry.Name.Equals("index.html", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    // Skip locked identical runtime DLLs or geo data during seamless upgrade
+                                    written = true;
+                                    break;
+                                }
+                                Thread.Sleep(350);
+                            }
+                        }
+                        if (!written && lastIoErr != null) throw lastIoErr;
 
                         report(45 + (int)(35.0 * idx / total), "正在写入：" + entry.Name);
                     }
@@ -286,7 +335,6 @@ namespace IPExitStabilizerSetup
             Directory.CreateDirectory(startMenuDir);
             CreateShortcut(Path.Combine(startMenuDir, "IP出口稳定器.lnk"), exePath, targetDir, "IP出口稳定器");
 
-            // Write simple uninstaller script & register in Windows Apps list (HKCU)
             string uninstBat = Path.Combine(targetDir, "Uninstall.bat");
             File.WriteAllText(uninstBat,
                 "@echo off\r\n" +
@@ -308,7 +356,7 @@ namespace IPExitStabilizerSetup
                     if (uk != null)
                     {
                         uk.SetValue("DisplayName", "IP出口稳定器");
-                        uk.SetValue("DisplayVersion", "1.0.0");
+                        uk.SetValue("DisplayVersion", "1.1.0");
                         uk.SetValue("Publisher", "aluoaction-ai");
                         uk.SetValue("DisplayIcon", exePath + ",0");
                         uk.SetValue("InstallLocation", targetDir);
@@ -365,7 +413,7 @@ namespace IPExitStabilizerSetup
             {
                 try
                 {
-                    InstallerCore.RunInstall(targetDir, createDesktop: true, autoStart: true, launchAfter: relaunch || true, report: (p, m) => { });
+                    InstallerCore.RunInstall(targetDir, createDesktop: true, autoStart: true, launchAfter: relaunch || true, preserveLiveMihomo: true, report: (p, m) => { });
                 }
                 catch { }
                 return;

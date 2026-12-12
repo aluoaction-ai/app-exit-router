@@ -36,8 +36,10 @@ namespace AppExitRouter
         private WebView2 _webView;
         private NotifyIcon _trayIcon;
         private bool _forceExit = false;
+        private bool _preserveProxyOnExit = false;
         private bool _startInTray = false;
         private bool _trayHintShown = false;
+        private string _currentTheme = "light";
 
         public MainForm(ProxyGuard guard, ProxyEngine engine, ApiServer api, bool startInTray, EventWaitHandle showEvent)
         {
@@ -46,13 +48,17 @@ namespace AppExitRouter
             _api = api;
             _startInTray = startInTray;
             _showEvent = showEvent;
+            _currentTheme = StateStore.LoadSettings().theme;
+
+            bool isDark = (_currentTheme == "dark");
+            Color bgColor = isDark ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
 
             Text = AppMeta.AppName + " v" + AppMeta.Version;
-            Width = 1060;
-            Height = 840;
-            MinimumSize = new Size(780, 600);
+            Width = 1140;
+            Height = 860;
+            MinimumSize = new Size(860, 640);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(11, 17, 32);
+            BackColor = bgColor;
 
             Icon appIcon = null;
             try
@@ -70,14 +76,13 @@ namespace AppExitRouter
             _webView = new WebView2
             {
                 Dock = DockStyle.Fill,
-                DefaultBackgroundColor = Color.FromArgb(11, 17, 32)
+                DefaultBackgroundColor = bgColor
             };
             Controls.Add(_webView);
 
             HandleCreated += (s, e) =>
             {
-                int dark = 1;
-                NativeWin.DwmSetWindowAttribute(Handle, NativeWin.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                ApplyTitleBarTheme(_currentTheme);
             };
 
             FormClosing += OnFormClosing;
@@ -112,6 +117,34 @@ namespace AppExitRouter
                         MessageBox.Show("WebView2 界面加载失败，请确保系统已安装 Edge WebView2 运行时：\n" + ex.Message, AppMeta.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             };
+        }
+
+        private void ApplyTitleBarTheme(string theme)
+        {
+            try
+            {
+                int dark = (theme == "dark") ? 1 : 0;
+                NativeWin.DwmSetWindowAttribute(Handle, NativeWin.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            }
+            catch { }
+        }
+
+        public void ApplyTheme(string theme)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<string>(ApplyTheme), theme); } catch { }
+                return;
+            }
+            _currentTheme = (theme == "dark") ? "dark" : "light";
+            Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+            BackColor = bg;
+            if (_webView != null)
+            {
+                try { _webView.DefaultBackgroundColor = bg; } catch { }
+            }
+            ApplyTitleBarTheme(_currentTheme);
         }
 
         private void SetupTray(Icon appIcon)
@@ -154,6 +187,23 @@ namespace AppExitRouter
                 return;
             }
             _forceExit = true;
+            _preserveProxyOnExit = false;
+            if (_trayIcon != null) _trayIcon.Visible = false;
+            Close();
+        }
+
+        /// <summary>
+        /// Exits UI host cleanly for seamless self-update while keeping system proxy & mihomo.exe running (zero network disruption).
+        /// </summary>
+        public void ForceExitForUpdate()
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(ForceExitForUpdate));
+                return;
+            }
+            _forceExit = true;
+            _preserveProxyOnExit = true;
             if (_trayIcon != null) _trayIcon.Visible = false;
             Close();
         }
@@ -175,8 +225,15 @@ namespace AppExitRouter
                 _trayIcon = null;
             }
             _api.Stop();
-            _guard.Stop(disableProxy: true);
-            _engine.Shutdown();
+            if (_preserveProxyOnExit)
+            {
+                _guard.Stop(disableProxy: false);
+            }
+            else
+            {
+                _guard.Stop(disableProxy: true);
+                _engine.Shutdown();
+            }
         }
 
         private void HideToTray(bool showBalloon)

@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -77,6 +77,18 @@ namespace AppExitRouter
     {
         public bool minimize_to_tray = true;
         public bool auto_start = true;
+        public string theme = "light"; // light | dark
+    }
+
+    public class RouteLineRule
+    {
+        public string id = "";          // Mihomo select group name, e.g. GPT-Direct / Gemini-Direct / Browser-JP-Direct / Custom-...
+        public string name = "";        // User-facing title
+        public string description = ""; // Short description
+        public string country = "JP";   // Locked country code (JP, US, SG, TW, KR, UK, DE, ...) or ANY
+        public string icon = "custom";  // gpt | gemini | browser | custom
+        public bool builtin = false;    // Built-in core lines cannot be deleted, but their country/name/node are fully editable
+        public string probe_url = "";   // Read-only probe URL
     }
 
     public class AppRouteRule
@@ -94,6 +106,7 @@ namespace AppExitRouter
         public string subscription_url = "";
         public int upstream_port = 0;
         public Dictionary<string, string> selected_nodes = new Dictionary<string, string>();
+        public List<RouteLineRule> route_lines = new List<RouteLineRule>();
         public List<AppRouteRule> app_rules = new List<AppRouteRule>();
     }
 
@@ -117,6 +130,9 @@ namespace AppExitRouter
                 }
                 catch { }
 
+                if (string.IsNullOrEmpty(s.theme) || (s.theme != "light" && s.theme != "dark"))
+                    s.theme = "light";
+
                 try
                 {
                     using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
@@ -138,9 +154,11 @@ namespace AppExitRouter
             {
                 try
                 {
+                    if (string.IsNullOrEmpty(s.theme) || (s.theme != "light" && s.theme != "dark"))
+                        s.theme = "light";
                     File.WriteAllText(AppMeta.SettingsPath, Json.Serialize(s), Encoding.UTF8);
                     ApplyAutoStart(s.auto_start);
-                    Logger.Info("设置已保存: 最小化到托盘=" + s.minimize_to_tray + ", 开机自启动=" + s.auto_start);
+                    Logger.Info("设置已保存: 最小化到托盘=" + s.minimize_to_tray + ", 开机自启动=" + s.auto_start + ", 外观=" + s.theme);
                 }
                 catch (Exception ex)
                 {
@@ -193,6 +211,43 @@ namespace AppExitRouter
             catch { }
         }
 
+        public static List<RouteLineRule> DefaultRouteLines()
+        {
+            return new List<RouteLineRule>
+            {
+                new RouteLineRule
+                {
+                    id = "GPT-Direct",
+                    name = "ChatGPT / Codex",
+                    description = "ChatGPT 桌面应用、Codex 与 Claude 专用出口",
+                    country = "US",
+                    icon = "gpt",
+                    builtin = true,
+                    probe_url = "https://chatgpt.com/cdn-cgi/trace"
+                },
+                new RouteLineRule
+                {
+                    id = "Gemini-Direct",
+                    name = "Gemini / Antigravity",
+                    description = "Gemini 桌面版、Antigravity IDE 与 Google AI 专用出口",
+                    country = "JP",
+                    icon = "gemini",
+                    builtin = true,
+                    probe_url = "https://www.gstatic.com/generate_204"
+                },
+                new RouteLineRule
+                {
+                    id = "Browser-JP-Direct",
+                    name = "浏览器组",
+                    description = "Chrome / Edge / Firefox 海外流量出口，国内网站自动直连",
+                    country = "JP",
+                    icon = "browser",
+                    builtin = true,
+                    probe_url = "https://www.google.com/generate_204"
+                }
+            };
+        }
+
         public static List<AppRouteRule> DefaultAppRules()
         {
             return new List<AppRouteRule>
@@ -208,6 +263,35 @@ namespace AppExitRouter
             };
         }
 
+        public static void EnsureBuiltinRouteLines(RouterConfig cfg)
+        {
+            if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
+            var defaults = DefaultRouteLines();
+            var byId = new Dictionary<string, RouteLineRule>(StringComparer.OrdinalIgnoreCase);
+            foreach (var l in cfg.route_lines)
+            {
+                if (l != null && !string.IsNullOrWhiteSpace(l.id))
+                    byId[l.id] = l;
+            }
+            for (int i = 0; i < defaults.Count; i++)
+            {
+                var def = defaults[i];
+                RouteLineRule existing;
+                if (!byId.TryGetValue(def.id, out existing))
+                {
+                    cfg.route_lines.Insert(Math.Min(i, cfg.route_lines.Count), def);
+                }
+                else
+                {
+                    existing.builtin = true;
+                    if (string.IsNullOrWhiteSpace(existing.name)) existing.name = def.name;
+                    if (string.IsNullOrWhiteSpace(existing.icon)) existing.icon = def.icon;
+                    if (string.IsNullOrWhiteSpace(existing.probe_url)) existing.probe_url = def.probe_url;
+                    if (string.IsNullOrWhiteSpace(existing.country)) existing.country = def.country;
+                }
+            }
+        }
+
         public static RouterConfig LoadRouterConfig()
         {
             lock (_lock)
@@ -221,12 +305,18 @@ namespace AppExitRouter
                         {
                             if (cfg.selected_nodes == null) cfg.selected_nodes = new Dictionary<string, string>();
                             if (cfg.app_rules == null || cfg.app_rules.Count == 0) cfg.app_rules = DefaultAppRules();
+                            // Note: leave cfg.route_lines empty if missing so ProxyEngine can infer countries from existing selected_nodes before saving!
+                            if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
                             return cfg;
                         }
                     }
                 }
                 catch { }
-                return new RouterConfig { app_rules = DefaultAppRules() };
+                return new RouterConfig
+                {
+                    route_lines = DefaultRouteLines(),
+                    app_rules = DefaultAppRules()
+                };
             }
         }
 
