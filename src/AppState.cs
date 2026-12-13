@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.5.2";
+        public const string Version = "1.6.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;

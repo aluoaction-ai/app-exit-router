@@ -23,7 +23,7 @@ namespace AppExitRouter
         private const int PROXY_TYPE_DIRECT = 0x00000001;
         private const int PROXY_TYPE_PROXY = 0x00000002;
         private const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
-        private static readonly UIntPtr HKEY_CURRENT_USER = new UIntPtr(0x80000001u);
+        private static readonly IntPtr HKEY_CURRENT_USER = new IntPtr(unchecked((int)0x80000001));
         private const int KEY_NOTIFY = 0x0010;
         private const string RegSubKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
         private const string ProxyBypass =
@@ -32,7 +32,7 @@ namespace AppExitRouter
             "172.2*;172.30.*;172.31.*;192.168.*;<local>";
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-        private static extern int RegOpenKeyExW(UIntPtr hKey, string lpSubKey, uint ulOptions, int samDesired, out IntPtr phkResult);
+        private static extern int RegOpenKeyExW(IntPtr hKey, string lpSubKey, uint ulOptions, int samDesired, out IntPtr phkResult);
 
         [DllImport("advapi32.dll")]
         private static extern int RegNotifyChangeKeyValue(IntPtr hKey, bool bWatchSubtree, uint dwNotifyFilter, IntPtr hEvent, bool fAsynchronous);
@@ -133,10 +133,7 @@ namespace AppExitRouter
                 listPtr = Marshal.AllocHGlobal(list.dwSize);
                 Marshal.StructureToPtr(list, listPtr, false);
 
-                bool ok = InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, listPtr, list.dwSize);
-                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
-                return ok;
+                return InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, listPtr, list.dwSize);
             }
             catch
             {
@@ -205,6 +202,7 @@ namespace AppExitRouter
         public void Start()
         {
             if (_running) return;
+            if (!ValidateWinInetStructLayout()) throw new InvalidOperationException("WinINet 结构布局错误");
             _running = true;
             _watchThread = new Thread(WatchLoop) { IsBackground = true, Name = "ProxyGuardWatch" };
             _watchThread.Start();
@@ -241,6 +239,45 @@ namespace AppExitRouter
             catch { return false; }
         }
 
+        [DllImport("wininet.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool InternetQueryOptionW(IntPtr handle, int option, ref INTERNET_PER_CONN_OPTION_LISTW list, ref int size);
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GlobalFree(IntPtr memory);
+
+        internal static bool MatchesLan(int flags, string server)
+        {
+            const int automatic = 4 | 8;
+            return (flags & (PROXY_TYPE_PROXY | automatic)) == PROXY_TYPE_PROXY &&
+                string.Equals(server, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Verify LAN options independently of the flat registry values.
+        private static bool LanMatches()
+        {
+            int stride = Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTIONW));
+            int size = Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTION_LISTW));
+            IntPtr options = Marshal.AllocHGlobal(2 * stride);
+            IntPtr server = IntPtr.Zero;
+            try
+            {
+                var list = new INTERNET_PER_CONN_OPTION_LISTW { dwSize = size, dwOptionCount = 2, pOptions = options };
+                var second = IntPtr.Add(options, stride);
+                Marshal.StructureToPtr(new INTERNET_PER_CONN_OPTIONW { dwOption = INTERNET_PER_CONN_FLAGS }, options, false);
+                Marshal.StructureToPtr(new INTERNET_PER_CONN_OPTIONW { dwOption = INTERNET_PER_CONN_PROXY_SERVER }, second, false);
+                if (!InternetQueryOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, ref list, ref size)) return false;
+                var flags = (INTERNET_PER_CONN_OPTIONW)Marshal.PtrToStructure(options, typeof(INTERNET_PER_CONN_OPTIONW));
+                server = ((INTERNET_PER_CONN_OPTIONW)Marshal.PtrToStructure(second, typeof(INTERNET_PER_CONN_OPTIONW))).Value.pszValue;
+                return MatchesLan(flags.Value.dwValue, Marshal.PtrToStringUni(server));
+            }
+            finally
+            {
+                if (server != IntPtr.Zero) GlobalFree(server);
+                Marshal.FreeHGlobal(options);
+            }
+        }
+
+        private DateTime _retryAfter;
         public static bool IsSystemProxyLocked()
         {
             try
@@ -253,7 +290,7 @@ namespace AppExitRouter
                     object pac = k.GetValue("AutoConfigURL");
                     return (en is int && (int)en == 1) &&
                            string.Equals(srv as string, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase) &&
-                           string.IsNullOrEmpty(pac as string);
+                           string.IsNullOrEmpty(pac as string) && LanMatches();
                 }
             }
             catch { return false; }
@@ -264,7 +301,8 @@ namespace AppExitRouter
             lock (_registryLock)
             {
                 if (enable && (!_running || _paused || !Ready || !OwnsCore() || !IsPortOpen(AppMeta.ProxyPort))) return false;
-                if (enable && IsSystemProxyLocked()) return false;
+                if (enable && (DateTime.UtcNow < _retryAfter || IsSystemProxyLocked())) return false;
+                if (!enable) _retryAfter = DateTime.MinValue;
                 return WriteProxy(enable, reasonPrefix);
             }
         }
@@ -294,7 +332,7 @@ namespace AppExitRouter
                         if (!string.Equals(curServer, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase))
                         {
                             changed = true;
-                            reasons.Add("ProxyServer '" + curServer + "'->'" + AppMeta.ProxyAddr + "'");
+                            reasons.Add("恢复本地代理地址");
                         }
                         if (!string.IsNullOrEmpty(curPac))
                         {
@@ -306,23 +344,30 @@ namespace AppExitRouter
                             changed = true;
                             reasons.Add("恢复ProxyOverride");
                         }
+                        if (!changed && !LanMatches())
+                        {
+                            changed = true;
+                            reasons.Add("同步 Windows LAN 代理");
+                        }
                         if (changed)
                         {
-                            // First apply via WinINet Per-Connection API (syncs Connections\DefaultConnectionSettings + counter)
-                            ApplyWinInetPerConnectionProxy(true, AppMeta.ProxyAddr, effectiveOverride);
-                            // Ensure raw HKCU values match cleanly as well
-                            k.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
-                            k.SetValue("ProxyServer", AppMeta.ProxyAddr, RegistryValueKind.String);
-                            if (!string.IsNullOrEmpty(curPac)) k.DeleteValue("AutoConfigURL", false);
-                            if (string.IsNullOrWhiteSpace(curOverride)) k.SetValue("ProxyOverride", effectiveOverride, RegistryValueKind.String);
+                            _retryAfter = DateTime.UtcNow.AddSeconds(3);
+                            if (!ApplyWinInetPerConnectionProxy(true, AppMeta.ProxyAddr, effectiveOverride))
+                            {
+                                Logger.Info("WinINet 设置失败，稍后重试");
+                                return false;
+                            }
                         }
                     }
                     else
                     {
                         if (curEnable != 0 && string.Equals(curServer, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(curPac))
                         {
-                            ApplyWinInetPerConnectionProxy(false, "", "");
-                            k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                            if (!ApplyWinInetPerConnectionProxy(false, "", ""))
+                            {
+                                Logger.Info("WinINet 释放失败，尝试关闭本程序的代理标记");
+                                k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                            }
                             changed = true;
                             reasons.Add("ProxyEnable->0");
                         }
@@ -344,6 +389,7 @@ namespace AppExitRouter
                 }
                 catch { }
 
+                if (enable && IsSystemProxyLocked()) _retryAfter = DateTime.MinValue;
                 string detail = string.Join("; ", reasons.ToArray());
                 if (enable && !string.IsNullOrEmpty(reasonPrefix))
                 {

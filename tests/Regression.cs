@@ -22,6 +22,32 @@ class Regression
             return wc.DownloadString("http://127.0.0.1:" + AppMeta.MihomoApiPort + "/proxies/GPT-Direct").Contains("\"now\":\""+name+"\"");
         }
     }
+    static void ValidateTun(string yaml, string mode)
+    {
+        var payload = ProxyEngine.WithTun(yaml,mode);
+        Check(payload.Contains("device: IPExitTun") && payload.Contains("auto-route: true") &&
+            !payload.Contains("type: url-test") && !payload.Contains("type: fallback") &&
+            payload.Contains("PROCESS-PATH-REGEX") && payload.Contains("language_server"),mode+" TUN config");
+        if (mode == "antigravity")
+        {
+            int boundary = payload.IndexOf("IN-TYPE,TUN,DIRECT");
+            int route = payload.IndexOf("AND,((IN-TYPE,TUN),(PROCESS-NAME,Antigravity.exe)),Gemini-Direct");
+            Check(route > 0 && boundary > route && boundary < payload.IndexOf("PROCESS-NAME,ChatGPT.exe,")
+                && boundary < payload.IndexOf("DOMAIN-SUFFIX,google.com,") && payload.Contains("dns-mode: disabled"),
+                "TUN allowlist precedes HTTP/SOCKS rules");
+        }
+        else Check(!payload.Contains("IN-TYPE,TUN,DIRECT") && payload.Contains("dns-mode: hijack")
+            && payload.Contains("fallback-filter:") && payload.Contains("MATCH,General-Proxy"), "global rules");
+        string path = Path.Combine(AppMeta.BaseDir,"check-"+mode+".yaml");
+        File.WriteAllText(path,payload);
+        var psi = new System.Diagnostics.ProcessStartInfo(ProxyEngine.FindMihomoExecutable(),
+            "-t -d \""+ AppMeta.DataDir +"\" -f \""+ path +"\"") { UseShellExecute=false, CreateNoWindow=true };
+        using (var p = System.Diagnostics.Process.Start(psi))
+        {
+            if (!p.WaitForExit(20000)) { p.Kill(); throw new Exception("config timeout"); }
+            Check(p.ExitCode == 0,mode+" mihomo -t");
+        }
+    }
     static int Main()
     {
         if (AppMeta.ProxyPort == 7891 || AppMeta.UiPort == 19092 || AppMeta.MihomoApiPort == 19091 ||
@@ -34,6 +60,24 @@ class Regression
             var p = ProxyEngine.ExtractNodesAndHintsFromYaml("proxies: # top\n- name: 'JP, A: 1'\n  type: http\n  server: 127.0.0.1\n  port: 1\n  alpn:\n    - h2\n    - http/1.1\nproxy-groups:\n- name: ignore\n");
             Check(p.Nodes.Count == 1 && p.Nodes[0].Name == "JP, A: 1" && p.Nodes[0].RawYamlBlock.Contains("http/1.1"), "nested list, punctuation");
             Check(ProxyEngine.ExtractNodesFromYaml("{\"proxies\":[{\"name\":\"US 1\",\"server\":\"127.0.0.1\",\"port\":1,\"type\":\"http\"}]}").Count == 1, "flow JSON");
+            var hive = Path.Combine(AppMeta.BaseDir,"test-private.dat");
+            using (var root = CodexRepair.OpenPrivate(hive))
+            {
+                using (var key = root.CreateSubKey(CodexRepair.KeyPath))
+                {
+                    key.SetValue("ProxyEnable",0);
+                    key.SetValue("ProxyServer","127.0.0.1:9999");
+                    Check(!CodexRepair.ClearDisabledOverride(root),"preserve other app proxy");
+                    key.SetValue("ProxyServer",AppMeta.ProxyAddr);
+                    key.SetValue("AutoConfigURL","https://example.invalid/");
+                    Check(!CodexRepair.ClearDisabledOverride(root),"preserve PAC");
+                    key.DeleteValue("AutoConfigURL");
+                    key.SetValue("ProxyOverride","keep");
+                    Check(CodexRepair.ClearDisabledOverride(root) && key.GetValue("ProxyEnable")==null &&
+                        (string)key.GetValue("ProxyOverride")=="keep" && (string)key.GetValue("ProxyServer")==AppMeta.ProxyAddr &&
+                        !CodexRepair.ClearDisabledOverride(root),"private hive repair only once");
+                }
+            }
             Check(ProxyGuard.ValidateWinInetStructLayout(), "WinINet per-connection struct layout");
             Check(ProxyEngine.ExtractNodesAndHintsFromYaml("proxies:\n"+Node("套餐流量已用完")+Node("US 1")).QuotaExhausted, "mixed exhausted");
             var berryDir = Path.Combine(AppMeta.BaseDir, "berry-fixture");
@@ -67,6 +111,28 @@ class Regression
             string err = engine.ImportSource("local_file",path,0,"fixture");
             Check(err == "", "core starts "+err);
             Check(ProxyGuard.OwnsCore(), "owned listeners");
+            var plain = File.ReadAllText(AppMeta.ConfigPath);
+            Check(ProxyGuard.MatchesLan(3, AppMeta.ProxyAddr) && !ProxyGuard.MatchesLan(1, AppMeta.ProxyAddr) &&
+                !ProxyGuard.MatchesLan(7, AppMeta.ProxyAddr) && !ProxyGuard.MatchesLan(3, "127.0.0.1:7897"), "WinINet LAN drift");
+            Check(!plain.Contains("\ntun:") && !plain.Contains("  fallback:") && plain.Contains("chatgpt-team.site") &&
+                plain.Contains("openai.org") && plain.Contains("chatgpt.site"),"default no TUN or remote fallback");
+            Check(engine.TunMode == "off" && engine.SetTunMode("unsafe") != "" && engine.SetTunMode("off") == "" &&
+                ProxyEngine.WithTun(plain,"off") == plain, "safe TUN defaults");
+            var netType = System.Net.NetworkInformation.NetworkInterfaceType.Ethernet;
+            Check(ProxyEngine.IsTunnel("Meta","Meta Tunnel",netType) && ProxyEngine.IsTunnel("client","Wintun",netType) &&
+                !ProxyEngine.IsTunnel("Ethernet","Intel",netType), "TUN conflict detection");
+            ValidateTun(plain,"antigravity");
+            ValidateTun(plain,"global");
+            string custom = plain.Replace("PROCESS-NAME,Antigravity.exe,Gemini-Direct","PROCESS-NAME,Antigravity.exe,GPT-Direct");
+            Check(ProxyEngine.WithTun(custom,"antigravity").Contains("(PROCESS-NAME,Antigravity.exe)),GPT-Direct"),"custom Antigravity target");
+            bool refused = false;
+            try { ProxyEngine.WithTun(plain.Replace("Antigravity.exe,Gemini-Direct","Antigravity.exe,REJECT"),"antigravity"); }
+            catch (InvalidOperationException) { refused = true; }
+            Check(refused && File.ReadAllText(AppMeta.ConfigPath)==plain,"blocked rule respected, config unchanged");
+            bool blockedGroup = false;
+            try { ProxyEngine.WithTun(plain.Replace("      - \"JP 1\"", "      - \"REJECT\""), "antigravity"); }
+            catch (InvalidOperationException) { blockedGroup = true; }
+            Check(blockedGroup, "TUN refuses unavailable fixed group");
             Check(engine.SelectNode("GPT-Direct","JP 1") != "", "cross-country refused");
             Check(engine.SelectNode("GPT-Direct","US B") == "" && Active("US B"), "live manual change");
             var oldRules = File.ReadAllText(AppMeta.RulesPath);

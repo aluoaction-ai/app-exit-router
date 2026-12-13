@@ -301,7 +301,16 @@ namespace AppExitRouter
             };
 
             var itemToggle = new ToolStripMenuItem("暂停 / 恢复固定网络");
-            itemToggle.Click += (s, e) => _guard.SetPaused(!_guard.Paused);
+            itemToggle.Click += async (s, e) =>
+            {
+                itemToggle.Enabled = false;
+                try
+                {
+                    var message = await Task.Run(() => _engine.SetProxyEnabled(_guard.Paused));
+                    if (message.Length != 0) MessageBox.Show(this, message, AppMeta.AppName);
+                }
+                finally { itemToggle.Enabled = true; }
+            };
 
             var itemExit = new ToolStripMenuItem("彻底退出（释放系统代理）");
             itemExit.Click += (s, e) => ForceExitApp();
@@ -309,6 +318,14 @@ namespace AppExitRouter
             menu.Items.Add(itemShow);
             menu.Items.Add(itemReload);
             menu.Items.Add(itemToggle);
+            var repair = new ToolStripMenuItem("修复 ChatGPT 应用代理…");
+            repair.Click += (s,e) =>
+            {
+                if (MessageBox.Show("请完全退出 ChatGPT 桌面版。将先在本机备份其私有注册表，仅移除已确认的 ProxyEnable=0 覆盖项。不会更改系统代理。\r\n继续检查并修复吗？",
+                    AppMeta.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                    MessageBox.Show(CodexRepair.Run(), AppMeta.AppName);
+            };
+            menu.Items.Add(repair);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(itemExit);
 
@@ -374,6 +391,7 @@ namespace AppExitRouter
             _api.Stop();
             if (_preserveProxyOnExit)
             {
+                _engine.SetTunMode("off");
                 _guard.Stop(disableProxy: false);
             }
             else

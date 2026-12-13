@@ -3,7 +3,7 @@
   and packages a single-file self-extracting installer: dist\IP出口稳定器-Setup-v<Version>.exe
 #>
 param(
-    [string]$Version = "1.5.2",
+    [string]$Version = "1.6.0",
     [switch]$CopyToDesktop
 )
 
@@ -110,6 +110,8 @@ Write-Host "=== [2/4] Compiling IPExitStabilizer.exe ===" -ForegroundColor Cyan
 $srcFiles = @(
     (Join-Path $Root "src\AppState.cs"),
     (Join-Path $Root "src\ProxyGuard.cs"),
+    (Join-Path $Root "src\Tun.cs"),
+    (Join-Path $Root "src\CodexRepair.cs"),
     (Join-Path $Root "src\ProxyEngine.cs"),
     (Join-Path $Root "src\ChannelRoutes.cs"),
     (Join-Path $Root "src\Updater.cs"),

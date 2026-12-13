@@ -1026,6 +1026,8 @@ namespace AppExitRouter
                         return false;
                     }
                 }
+                _baseYaml = File.ReadAllText(AppMeta.ConfigPath);
+                if (DeviceUp()) _tunMode = "unknown";
                 _guard.Ready = true;
                 Logger.Info("管理界面已连接原有内核，未重载线路或改写代理配置");
                 return true;
@@ -1518,7 +1520,7 @@ namespace AppExitRouter
                     if (!cold)
                     {
                         applied = true;
-                        if (!HotReloadMihomo(yaml)) return "内核未接受新配置，未保存更改";
+                        if (!ApplyRuntime(yaml, _tunMode)) return "内核未接受新配置，未保存更改";
                     }
                     SafeFile.WriteAllTextAtomic(AppMeta.ConfigPath, yaml);
                     savedYaml = true;
@@ -1530,6 +1532,7 @@ namespace AppExitRouter
                             return "内核未能启动，已取消更改";
                     }
                     StateStore.SaveRouterConfig(_routerCfg);
+                    _baseYaml = yaml;
                     success = true;
                     if (!NeedsBerry()) StopBerry();
                     _revision++;
@@ -1559,9 +1562,10 @@ namespace AppExitRouter
                                 _probe.source_warning = "当前配置无法启用，请检查端口和订阅。";
                         }
                         if (applied && cold) StopMihomo();
-                        if (applied && !cold && !HotReloadMihomo(prior))
+                        if (applied && !cold && !ApplyRuntime(_baseYaml ?? prior, _tunMode))
                         {
                             ready = false;
+                            if (_tunMode != "off") _tunMode = "unknown";
                             lock (_probeLock) _probe.source_warning = "回滚未能确认，请检查内核后重新应用原订阅。";
                         }
                         if (savedYaml)
@@ -1573,6 +1577,33 @@ namespace AppExitRouter
                     }
                 }
             }
+        }
+
+        internal static void AppendGlobalDnsFallback(StringBuilder sb, bool hasGeoIp)
+        {
+            sb.AppendLine("  fallback:");
+            sb.AppendLine("    - tls://1.1.1.1");
+            sb.AppendLine("    - tls://8.8.4.4");
+            sb.AppendLine("    - https://dns.google/dns-query");
+            sb.AppendLine("  fallback-filter:");
+            sb.AppendLine("    geoip: " + (hasGeoIp ? "true" : "false"));
+            sb.AppendLine("    geoip-code: CN");
+            sb.AppendLine("    ipcidr:");
+            sb.AppendLine("      - 240.0.0.0/4");
+            sb.AppendLine("      - 0.0.0.0/32");
+            sb.AppendLine("    domain:");
+            sb.AppendLine("      - \"+.openai.com\"");
+            sb.AppendLine("      - \"+.openai.org\"");
+            sb.AppendLine("      - \"+.chatgpt.com\"");
+            sb.AppendLine("      - \"+.chatgpt.site\"");
+            sb.AppendLine("      - \"+.chatgpt-team.site\"");
+            sb.AppendLine("      - \"+.oaistatic.com\"");
+            sb.AppendLine("      - \"+.oaiusercontent.com\"");
+            sb.AppendLine("      - \"+.google.com\"");
+            sb.AppendLine("      - \"+.googleapis.com\"");
+            sb.AppendLine("      - \"+.gstatic.com\"");
+            sb.AppendLine("      - \"+.anthropic.com\"");
+            sb.AppendLine("      - \"+.claude.ai\"");
         }
 
         private bool RebuildConfigYaml(out string generatedYaml, bool attaching = false)
@@ -1820,29 +1851,6 @@ namespace AppExitRouter
                 sb.AppendLine("  proxy-server-nameserver:");
                 sb.AppendLine("    - https://doh.pub/dns-query");
                 sb.AppendLine("    - https://dns.alidns.com/dns-query");
-                sb.AppendLine("  fallback:");
-                sb.AppendLine("    - tls://1.1.1.1");
-                sb.AppendLine("    - tls://8.8.4.4");
-                sb.AppendLine("    - https://dns.google/dns-query");
-                sb.AppendLine("  fallback-filter:");
-                sb.AppendLine("    geoip: " + (hasGeoIp ? "true" : "false"));
-                sb.AppendLine("    geoip-code: CN");
-                sb.AppendLine("    ipcidr:");
-                sb.AppendLine("      - 240.0.0.0/4");
-                sb.AppendLine("      - 0.0.0.0/32");
-                sb.AppendLine("    domain:");
-                sb.AppendLine("      - \"+.openai.com\"");
-                sb.AppendLine("      - \"+.openai.org\"");
-                sb.AppendLine("      - \"+.chatgpt.com\"");
-                sb.AppendLine("      - \"+.chatgpt.site\"");
-                sb.AppendLine("      - \"+.chatgpt-team.site\"");
-                sb.AppendLine("      - \"+.oaistatic.com\"");
-                sb.AppendLine("      - \"+.oaiusercontent.com\"");
-                sb.AppendLine("      - \"+.google.com\"");
-                sb.AppendLine("      - \"+.googleapis.com\"");
-                sb.AppendLine("      - \"+.gstatic.com\"");
-                sb.AppendLine("      - \"+.anthropic.com\"");
-                sb.AppendLine("      - \"+.claude.ai\"");
                 sb.AppendLine();
                 sb.AppendLine("proxies:");
                 string transport = _routerCfg.source_type == "local_port" ? null : TransportInterface();
@@ -2028,7 +2036,7 @@ namespace AppExitRouter
             try
             {
                 MihomoApi("/configs?force=false", "PUT", new { payload = yamlText }, 5000);
-                Logger.Info("已热重载 Mihomo 规则与策略组（零断网，未中断现有连接）");
+                Logger.Info("已热重载 Mihomo 规则与策略组");
                 return true;
             }
             catch (Exception ex)
@@ -2061,6 +2069,7 @@ namespace AppExitRouter
                     CreateNoWindow = true
                 };
                 _mihomoProc = Process.Start(psi);
+                _tunMode = "off";
                 Logger.Info("Mihomo 内核已启动 (PID=" + _mihomoProc.Id + ", 端口=" + AppMeta.ProxyPort + ")");
             }
         }
@@ -2107,12 +2116,14 @@ namespace AppExitRouter
 
         public void RestartMihomo()
         {
-            if (!_guard.Ready) throw new InvalidOperationException("尚无可用配置");
+            if (!_guard.Ready && _tunMode != "unknown") throw new InvalidOperationException("尚无可用配置");
+            if (_tunMode != "off") SetTunMode("off");
             StopMihomo();
             Thread.Sleep(350);
             StartMihomo();
             if (WaitForPort(AppMeta.ProxyPort, 6000) && WaitForPort(AppMeta.MihomoApiPort, 2500) && ProxyGuard.OwnsCore())
             {
+                _guard.Ready = true;
                 ApplySavedNodeSelections();
                 if (!_guard.Paused) _guard.EnforceSystemProxy(true, "");
                 ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
@@ -2123,7 +2134,7 @@ namespace AppExitRouter
         public void Shutdown()
         {
             _running = false;
-            lock (_cfgLock) { _guard.Ready = false; StopMihomo(); StopBerry(); }
+            lock (_cfgLock) { _guard.Ready = false; SetTunMode("off"); StopMihomo(); StopBerry(); }
         }
 
         private static bool WaitForPort(int port, int maxMs)
@@ -2572,13 +2583,15 @@ namespace AppExitRouter
 
         public string SetProxyEnabled(bool enable)
         {
-            if (!enable)
-            {
-                _guard.SetPaused(true);
-                return "";
-            }
             lock (_cfgLock)
             {
+                if (!enable)
+                {
+                    string issue = SetTunMode("off");
+                    if (issue.Length != 0) return issue;
+                    _guard.SetPaused(true);
+                    return ProxyGuard.IsSystemProxyLocked() ? "尚未释放系统代理，请检查 Windows 代理设置" : "";
+                }
                 _guard.SetPaused(false);
                 if (!ProxyGuard.OwnsCore() || !_guard.Ready)
                 {
@@ -2599,7 +2612,7 @@ namespace AppExitRouter
                     _guard.EnforceSystemProxy(true, "");
                     ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
                 }
-                return "";
+                return ProxyGuard.IsSystemProxyLocked() ? "" : "内核已连接，Windows 代理尚未同步，请检查系统设置";
             }
         }
 
@@ -2657,6 +2670,7 @@ namespace AppExitRouter
             {
                 try
                 {
+                    try { MonitorTun(); } catch { }
                     if (!_guard.Ready && !_guard.Paused)
                     {
                         lock (_cfgLock)

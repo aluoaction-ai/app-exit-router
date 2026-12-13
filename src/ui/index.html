@@ -656,6 +656,8 @@
     padding: 12px 0; border-bottom: 1px solid var(--divider);
   }
   .setting-row:last-of-type { border-bottom: none; }
+  #tunPanel .mode-row { flex-wrap: wrap; }
+  #tunPanel button:disabled:not(.active) { opacity: .55; cursor: not-allowed; }
   .setting-name { font-size: 13px; font-weight: 630; color: var(--text); }
   .setting-desc { font-size: 11.6px; color: var(--text-3); margin-top: 2px; line-height: 1.45; }
 
@@ -696,7 +698,7 @@
       <div>
         <div class="brand-title">
           <span>IP出口稳定器</span>
-          <span class="ver-pill" id="verTag">v1.5.2</span>
+          <span class="ver-pill" id="verTag">v1.6.0</span>
         </div>
         <div class="brand-status">
           <span class="status-dot" id="statusDot"></span>
@@ -1002,6 +1004,19 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
+    <section id="tunPanel" class="appearance" hidden>
+      <div class="mode-row">
+        <div class="setting-name">TUN 虚拟网卡</div>
+        <div class="segmented" role="group" aria-label="TUN 模式">
+          <button class="seg-btn" data-tun="off" onclick="changeTun('off')">关闭</button>
+          <button class="seg-btn" data-tun="antigravity" onclick="changeTun('antigravity')">仅 Antigravity</button>
+          <button class="seg-btn" data-tun="global" onclick="changeTun('global')">全局规则</button>
+        </div>
+      </div>
+      <div class="setting-desc" style="margin-top:8px">两种模式均会改动系统 IPv4 路由，仅本次运行生效。暂停代理或重启内核会关闭 TUN。</div>
+      <div class="setting-desc">仅 Antigravity 模式让其他 TUN 流量直连，保留系统 DNS。全局模式按现有规则分流并接管 DNS。系统代理仍按原规则工作。</div>
+      <div class="setting-desc" id="tunHint" role="status" style="color:var(--blue);margin-top:5px"></div>
+    </section>
     <div class="appearance">
       <div class="mode-row">
         <div>
@@ -1621,10 +1636,11 @@ async function refresh() {
       applyThemeLocal(d.settings.theme);
     }
 
-    document.getElementById('verTag').textContent = 'v' + (d.version || '1.5.2');
+    document.getElementById('verTag').textContent = 'v' + (d.version || '1.6.0');
     document.getElementById('kpiPort').textContent = d.proxy_addr || '127.0.0.1:7891';
     document.getElementById('kpiSysProxy').textContent = d.paused ? '● 系统代理：已手动关闭' : d.sys_proxy_ok ? '● 系统代理：已接管' : '● 系统代理：未接管';
     document.getElementById('kpiSysProxy').className = 'metric-sub ' + (d.paused ? 'signal-warn' : d.sys_proxy_ok ? 'signal-ok' : 'signal-bad');
+    renderTun(d);
     document.getElementById('kpiSource').textContent = d.independent_node ? ('独立运行 · ' + d.independent_node) : (d.source_label || '点击选择 VPN 通道与订阅');
     document.getElementById('kpiSource').title = d.independent_node || d.source_label || '';
 
@@ -1806,6 +1822,45 @@ async function probeNow() {
   finally { b.disabled = false; }
 }
 
+let tunBusy = false;
+function renderTun(d) {
+  const panel = document.getElementById('tunPanel');
+  panel.hidden = !d.tun_mode;
+  if (panel.hidden) return;
+  const unknown = d.tun_mode === 'unknown';
+  panel.querySelectorAll('[data-tun]').forEach(btn => {
+    const selected = d.tun_mode === btn.dataset.tun;
+    btn.classList.toggle('active',selected);
+    btn.setAttribute('aria-pressed',String(selected));
+    btn.disabled = tunBusy || selected || (btn.dataset.tun !== 'off' &&
+      (!d.tun_admin || unknown || d.paused || !d.port_alive));
+  });
+  document.getElementById('tunHint').textContent = tunBusy ? '正在核对内核和虚拟网卡…' :
+    unknown ? '无法确认网卡状态，请先关闭 TUN 或重启内核。' :
+    !d.tun_admin ? '如需开启，请从托盘彻底退出，然后右键稳定器，选择“以管理员身份运行”。' :
+    d.paused || !d.port_alive ? '请先打开代理并确认通道可用。' :
+    '请先关闭 Clash 等其他软件的 TUN。建议先用“仅 Antigravity”。';
+  if (d.tun_mode !== 'off') {
+    const info = document.getElementById('kpiSysProxy');
+    info.textContent = (d.sys_proxy_ok ? '● 已接管' : '● 未接管') + ' · TUN ' + (unknown ? '待核实' : d.tun_mode === 'global' ? '全局' : 'Antigravity');
+  }
+}
+async function changeTun(mode) {
+  if (tunBusy || !latestStatus) return;
+  const detail = mode === 'global' ? '全局 TUN 会接管系统路由与 DNS，再按现有软件和域名规则分流。' :
+    'TUN 会改动系统路由。仅识别到的 Antigravity 主程序和专用辅助进程使用专线，其他 TUN 流量直连。';
+  if (mode !== 'off' && !confirm(detail + '\n可能导致短暂重连。确认已关闭其他 TUN 并继续？')) return;
+  tunBusy = true;
+  document.getElementById('tunPanel').querySelectorAll('button').forEach(b => b.disabled = true);
+  document.getElementById('tunHint').textContent = '正在核对内核和虚拟网卡…';
+  try {
+    const r = await request('/api/tun?mode=' + encodeURIComponent(mode));
+    const d = await r.json();
+    showToast(d.ok ? (mode === 'off' ? 'TUN 已关闭' : 'TUN 已开启，请用新连接验证出口') : d.error);
+  } catch { showToast('无法确认 TUN 状态，请检查内核'); }
+  finally { tunBusy = false; await refresh(); }
+}
+
 async function toggleProxy() {
   const btn = document.getElementById('btnToggle');
   const wantEnable = !!(latestStatus && latestStatus.paused);
@@ -1819,7 +1874,7 @@ async function toggleProxy() {
     });
     const d = await r.json();
     if (d.ok) {
-      showToast(d.paused ? '代理已关闭（已切回直连）' : '代理已开启（独立运行并接管 127.0.0.1:7891）');
+      showToast(d.paused ? '已释放系统代理并关闭 TUN' : '代理已开启（独立运行并接管 127.0.0.1:7891）');
     } else {
       showToast('操作失败：' + (d.error || '请检查当前订阅状态'));
     }

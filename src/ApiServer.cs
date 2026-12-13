@@ -258,6 +258,8 @@ namespace AppExitRouter
                         { "repo", AppMeta.RepoSlug },
                         { "proxy_addr", AppMeta.ProxyAddr },
                         { "paused", _guard.Paused },
+                        { "tun_mode", _engine.TunMode },
+                        { "tun_admin", ProxyEngine.IsAdmin },
                         { "sys_proxy_ok", ProxyGuard.IsSystemProxyLocked() },
                         { "port_alive", _guard.Ready && ProxyGuard.OwnsCore() },
                         { "hijacks_blocked", _guard.HijacksBlocked },
@@ -438,6 +440,15 @@ namespace AppExitRouter
                     return;
                 }
 
+                if (path == "/api/tun")
+                {
+                    string mode;
+                    qs.TryGetValue("mode", out mode);
+                    string error = _engine.SetTunMode(mode);
+                    WriteJson(resp, new { ok = error == "", error = error, mode = _engine.TunMode });
+                    return;
+                }
+
                 if (path == "/api/toggle")
                 {
                     bool wantEnable = _guard.Paused;
@@ -583,6 +594,11 @@ namespace AppExitRouter
 
                 if (path == "/api/update/install" && req.HttpMethod == "POST")
                 {
+                    if (_engine.TunMode != "off")
+                    {
+                        WriteJson(resp, new { ok = false, error = "更新程序前请先关闭 TUN" });
+                        return;
+                    }
                     var check = _lastUpdateCheck ?? Updater.CheckForUpdates();
                     if (!check.ok || !check.has_update || string.IsNullOrEmpty(check.download_url))
                     {
