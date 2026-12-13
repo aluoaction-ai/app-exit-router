@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -39,6 +40,9 @@ namespace AppExitRouter
         private bool _preserveProxyOnExit = false;
         private bool _startInTray = false;
         private bool _trayHintShown = false;
+        private bool _signalListenerStarted = false;
+        private bool _webViewReady = false;
+        private bool _webViewInitializing = false;
         private string _currentTheme = "light";
 
         public MainForm(ProxyGuard guard, ProxyEngine engine, ApiServer api, bool startInTray, EventWaitHandle showEvent)
@@ -59,6 +63,10 @@ namespace AppExitRouter
             MinimumSize = new Size(860, 640);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = bgColor;
+            // Keep ShowInTaskbar constant (true) forever: WinForms Hide() already removes
+            // the window from the taskbar without calling RecreateHandle(), which previously
+            // destroyed the Form HWND mid-WebView2 init and caused HRESULT 0x80004004 (E_ABORT).
+            ShowInTaskbar = true;
 
             Icon appIcon = null;
             try
@@ -72,51 +80,182 @@ namespace AppExitRouter
             if (appIcon != null) Icon = appIcon;
 
             SetupTray(appIcon);
-
-            _webView = new WebView2
-            {
-                Dock = DockStyle.Fill,
-                DefaultBackgroundColor = bgColor
-            };
-            Controls.Add(_webView);
+            CreateWebViewControl(bgColor);
 
             HandleCreated += (s, e) =>
             {
                 ApplyTitleBarTheme(_currentTheme);
+                StartShowSignalListener();
             };
 
             FormClosing += OnFormClosing;
 
-            Shown += (s, e) =>
+            // Initialize WebView2 only when the form is actually visible (never during hidden --tray boot)
+            VisibleChanged += async (s, e) =>
             {
-                if (_startInTray)
+                if (Visible && !IsDisposed)
                 {
-                    _startInTray = false;
-                    HideToTray(false);
+                    await EnsureWebViewReadyAsync(false);
                 }
             };
 
             Load += async (s, e) =>
             {
                 StartShowSignalListener();
-                try
+                if (Visible && !IsDisposed)
                 {
-                    string userData = Path.Combine(AppMeta.BaseDir, "webview2-data");
-                    Directory.CreateDirectory(userData);
-                    var env = await CoreWebView2Environment.CreateAsync(null, userData);
-                    await _webView.EnsureCoreWebView2Async(env);
-                    _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-                    _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                    _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-                    _webView.CoreWebView2.Navigate("http://127.0.0.1:" + AppMeta.UiPort + "/");
-                }
-                catch (Exception ex)
-                {
-                    Logger.Info("WebView2 初始化失败: " + ex.Message);
-                    if (!_startInTray)
-                        MessageBox.Show("WebView2 界面加载失败，请确保系统已安装 Edge WebView2 运行时：\n" + ex.Message, AppMeta.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    await EnsureWebViewReadyAsync(false);
                 }
             };
+        }
+
+        private void CreateWebViewControl(Color bgColor)
+        {
+            if (_webView != null)
+            {
+                try
+                {
+                    Controls.Remove(_webView);
+                    _webView.Dispose();
+                }
+                catch { }
+            }
+            _webViewReady = false;
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = bgColor
+            };
+            Controls.Add(_webView);
+        }
+
+        private string UiHomeUrl
+        {
+            get { return "http://127.0.0.1:" + AppMeta.UiPort + "/"; }
+        }
+
+        private async Task EnsureWebViewReadyAsync(bool forceReload)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (_webViewInitializing) return;
+
+            if (_webViewReady && _webView != null && _webView.CoreWebView2 != null)
+            {
+                try
+                {
+                    string curSrc = _webView.CoreWebView2.Source ?? "";
+                    if (forceReload || string.IsNullOrEmpty(curSrc) || curSrc.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _webView.CoreWebView2.Navigate(UiHomeUrl);
+                    }
+                }
+                catch
+                {
+                    _webViewReady = false;
+                }
+                if (_webViewReady) return;
+            }
+
+            _webViewInitializing = true;
+            try
+            {
+                string userData = Path.Combine(AppMeta.BaseDir, "webview2-data");
+                Directory.CreateDirectory(userData);
+                Exception lastErr = null;
+
+                for (int attempt = 1; attempt <= 3; attempt++)
+                {
+                    if (IsDisposed) return;
+                    bool retryNeeded = false;
+                    try
+                    {
+                        if (_webView == null || _webView.IsDisposed)
+                        {
+                            Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+                            CreateWebViewControl(bg);
+                        }
+
+                        var env = await CoreWebView2Environment.CreateAsync(null, userData);
+                        if (IsDisposed) return;
+                        await _webView.EnsureCoreWebView2Async(env);
+                        if (IsDisposed || _webView.CoreWebView2 == null) return;
+
+                        _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+                        _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                        _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+
+                        _webView.CoreWebView2.ProcessFailed += (ps, pe) =>
+                        {
+                            Logger.Info("WebView2 渲染进程异常 (" + pe.ProcessFailedKind + ")，正在自动恢复界面...");
+                            _webViewReady = false;
+                            if (!IsDisposed)
+                            {
+                                BeginInvoke(new Action(async () =>
+                                {
+                                    await Task.Delay(500);
+                                    if (!IsDisposed && Visible)
+                                    {
+                                        Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+                                        CreateWebViewControl(bg);
+                                        await EnsureWebViewReadyAsync(true);
+                                    }
+                                }));
+                            }
+                        };
+
+                        _webView.CoreWebView2.NavigationCompleted += (ns, ne) =>
+                        {
+                            if (!ne.IsSuccess && ne.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                            {
+                                Logger.Info("WebView2 页面导航失败 (" + ne.WebErrorStatus + ")，1 秒后自动重试...");
+                                if (!IsDisposed)
+                                {
+                                    BeginInvoke(new Action(async () =>
+                                    {
+                                        await Task.Delay(1000);
+                                        if (!IsDisposed && Visible && _webView != null && _webView.CoreWebView2 != null)
+                                        {
+                                            try { _webView.CoreWebView2.Navigate(UiHomeUrl); } catch { }
+                                        }
+                                    }));
+                                }
+                            }
+                        };
+
+                        _webViewReady = true;
+                        _webView.CoreWebView2.Navigate(UiHomeUrl);
+                        if (attempt > 1)
+                            Logger.Info("WebView2 第 " + attempt + " 次自愈初始化成功。");
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex;
+                        Logger.Info("WebView2 初始化失败 (第 " + attempt + "/3 次): " + ex.Message);
+                        retryNeeded = (attempt < 3 && !IsDisposed);
+                    }
+
+                    if (retryNeeded)
+                    {
+                        // Rebuild fresh WebView2 control outside catch (C# 5 compatible)
+                        Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+                        CreateWebViewControl(bg);
+                        await Task.Delay(600 * attempt);
+                    }
+                }
+
+                if (lastErr != null && Visible && !IsDisposed)
+                {
+                    if (_trayIcon != null)
+                    {
+                        _trayIcon.ShowBalloonTip(3000, AppMeta.AppName, "界面初始化暂未就绪，可右键托盘选择「刷新界面」重试。", ToolTipIcon.Warning);
+                    }
+                }
+            }
+            finally
+            {
+                _webViewInitializing = false;
+            }
         }
 
         private void ApplyTitleBarTheme(string theme)
@@ -140,7 +279,7 @@ namespace AppExitRouter
             _currentTheme = (theme == "dark") ? "dark" : "light";
             Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
             BackColor = bg;
-            if (_webView != null)
+            if (_webView != null && !_webView.IsDisposed)
             {
                 try { _webView.DefaultBackgroundColor = bg; } catch { }
             }
@@ -154,6 +293,13 @@ namespace AppExitRouter
             itemShow.Font = new Font(itemShow.Font, FontStyle.Bold);
             itemShow.Click += (s, e) => RestoreFromTray();
 
+            var itemReload = new ToolStripMenuItem("刷新 / 重载界面");
+            itemReload.Click += async (s, e) =>
+            {
+                RestoreFromTray();
+                await EnsureWebViewReadyAsync(true);
+            };
+
             var itemToggle = new ToolStripMenuItem("暂停 / 恢复固定网络");
             itemToggle.Click += (s, e) => _guard.SetPaused(!_guard.Paused);
 
@@ -161,6 +307,7 @@ namespace AppExitRouter
             itemExit.Click += (s, e) => ForceExitApp();
 
             menu.Items.Add(itemShow);
+            menu.Items.Add(itemReload);
             menu.Items.Add(itemToggle);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(itemExit);
@@ -238,7 +385,8 @@ namespace AppExitRouter
 
         private void HideToTray(bool showBalloon)
         {
-            ShowInTaskbar = false;
+            // Do NOT toggle ShowInTaskbar here (toggling calls RecreateHandle() and breaks WebView2).
+            // Hide() already removes the window from the Windows taskbar cleanly.
             Hide();
             if (showBalloon && _trayIcon != null)
             {
@@ -246,28 +394,31 @@ namespace AppExitRouter
             }
         }
 
-        public void RestoreFromTray()
+        public async void RestoreFromTray()
         {
+            if (IsDisposed) return;
             if (InvokeRequired)
             {
                 BeginInvoke(new Action(RestoreFromTray));
                 return;
             }
-            ShowInTaskbar = true;
+            _startInTray = false;
             Show();
             if (WindowState == FormWindowState.Minimized)
                 WindowState = FormWindowState.Normal;
             Activate();
             NativeWin.ShowWindow(Handle, NativeWin.SW_RESTORE);
             NativeWin.SetForegroundWindow(Handle);
+            await EnsureWebViewReadyAsync(false);
         }
 
         protected override void SetVisibleCore(bool value)
         {
-            if (_startInTray && !IsHandleCreated)
+            if (_startInTray)
             {
-                CreateHandle();
-                ShowInTaskbar = false;
+                // Consume _startInTray ONCE here so later RestoreFromTray() -> Show() never gets hidden back!
+                _startInTray = false;
+                if (!IsHandleCreated) CreateHandle();
                 base.SetVisibleCore(false);
                 return;
             }
@@ -276,7 +427,8 @@ namespace AppExitRouter
 
         private void StartShowSignalListener()
         {
-            if (_showEvent == null) return;
+            if (_showEvent == null || _signalListenerStarted) return;
+            _signalListenerStarted = true;
             var t = new Thread(() =>
             {
                 while (!IsDisposed)

@@ -1629,8 +1629,12 @@ namespace AppExitRouter
                 {
                     if (!_guard.Paused && File.Exists(AppMeta.ConfigPath))
                     {
-                        if (!ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 250))
+                        if (!ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
                         {
+                            // Double-check after 1s to avoid false alarms right after sleep/wake
+                            Thread.Sleep(1000);
+                            if (!_running || _guard.Paused || ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
+                                continue;
                             Logger.Info("检测到 7891 端口离线，自动重启 Mihomo（保持固定节点不变）...");
                             StartMihomo();
                             if (WaitForPort(AppMeta.ProxyPort, 5000))
