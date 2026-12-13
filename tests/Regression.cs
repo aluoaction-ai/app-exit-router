@@ -88,7 +88,12 @@ class Regression
             try
             {
                 rules[0].target = "absent";
-                Check(engine.UpdateAppRules(rules) == "" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,REJECT"), "missing node blocked on subscription");
+                Check(engine.UpdateAppRules(rules) == "" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,REJECT")
+                    && engine.GetProbeSnapshot().blocked_app_rules.Contains("ChatGPT.exe"), "missing node blocked on subscription");
+                Check(engine.RepairBlockedAppRules() == "" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,GPT-Direct")
+                    && engine.GetProbeSnapshot().blocked_app_rules.Count == 0, "repair blocked app rules");
+                rules[0].target = "absent";
+                Check(engine.UpdateAppRules(rules) == "", "restore absent rule for local-port check");
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
                 Check(engine.ImportSource("local_port","",port,"fixture") == "" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,General-Proxy"), "existing local-port route preserved");
                 SavedSubscription added;

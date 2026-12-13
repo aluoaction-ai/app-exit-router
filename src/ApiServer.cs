@@ -272,6 +272,7 @@ namespace AppExitRouter
                         { "source_type", rcfg.source_type },
                         { "source_label", rcfg.source_label },
                         { "active_quota_hints", probe.active_quota_hints },
+                        { "blocked_app_rules", probe.blocked_app_rules },
                         { "active_quota_exhausted", probe.active_quota_exhausted },
                         { "all_lines_down", probe.all_lines_down },
                         { "source_warning", probe.source_warning },
@@ -439,8 +440,26 @@ namespace AppExitRouter
 
                 if (path == "/api/toggle")
                 {
-                    _guard.SetPaused(!_guard.Paused);
-                    WriteJson(resp, new { ok = true, paused = _guard.Paused });
+                    bool wantEnable = _guard.Paused;
+                    if (qs.ContainsKey("enable"))
+                    {
+                        wantEnable = qs["enable"] == "1" || qs["enable"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                    }
+                    else if (req.HasEntityBody)
+                    {
+                        var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req));
+                        if (body != null && body.ContainsKey("enable"))
+                            wantEnable = Convert.ToBoolean(body["enable"]);
+                    }
+                    string err = _engine.SetProxyEnabled(wantEnable);
+                    WriteJson(resp, new
+                    {
+                        ok = string.IsNullOrEmpty(err),
+                        paused = _guard.Paused,
+                        sys_proxy_ok = ProxyGuard.IsSystemProxyLocked(),
+                        port_alive = _guard.Ready && ProxyGuard.OwnsCore(),
+                        error = err
+                    });
                     return;
                 }
 
@@ -513,6 +532,12 @@ namespace AppExitRouter
                         {
                             rules.Insert(0, new AppRouteRule { process = proc, target = target, note = note });
                         }
+                    }
+                    else if (action == "repair_blocked")
+                    {
+                        string repErr = _engine.RepairBlockedAppRules();
+                        WriteJson(resp, new { ok = repErr == "", error = repErr, app_rules = _engine.GetAppRulesCopy() });
+                        return;
                     }
                     else if (action == "reset")
                     {

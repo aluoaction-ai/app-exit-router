@@ -140,6 +140,7 @@ namespace AppExitRouter
         public List<NodeMetaDto> all_nodes_meta = new List<NodeMetaDto>();
         public List<string> all_nodes = new List<string>();
         public List<string> active_quota_hints = new List<string>();
+        public List<string> blocked_app_rules = new List<string>();
         public bool active_quota_exhausted = false;
         public bool all_lines_down = false;
         public string source_warning = "";
@@ -320,6 +321,7 @@ namespace AppExitRouter
                     all_nodes_meta = new List<NodeMetaDto>(_probe.all_nodes_meta),
                     all_nodes = new List<string>(_probe.all_nodes),
                     active_quota_hints = new List<string>(_probe.active_quota_hints),
+                    blocked_app_rules = new List<string>(_probe.blocked_app_rules),
                     active_quota_exhausted = _probe.active_quota_exhausted,
                     all_lines_down = _probe.all_lines_down,
                     source_warning = _probe.source_warning,
@@ -1896,6 +1898,7 @@ namespace AppExitRouter
                 validTargets.UnionWith(available);
                 bool berryGroup = _routerCfg.route_lines.Any(l=>l.id == BrowserGroup && l.exit_id == Berry);
 
+                var blockedApps = new List<string>();
                 foreach (var rule in _routerCfg.app_rules)
                 {
                     if (string.IsNullOrWhiteSpace(rule.process) || string.IsNullOrWhiteSpace(rule.target)) continue;
@@ -1908,6 +1911,8 @@ namespace AppExitRouter
                         (_routerCfg.source_type == "local_port" ? "General-Proxy" : "REJECT");
                     if (rule.target.StartsWith("Exit-",StringComparison.Ordinal) && !available.Contains(rule.target)) tgt="REJECT";
                     if (!Browser(proc) && (tgt == Berry || (berryGroup && tgt == BrowserGroup))) tgt="General-Proxy";
+                    if (tgt == "REJECT" && !rule.target.Equals("REJECT", StringComparison.OrdinalIgnoreCase))
+                        blockedApps.Add(proc);
                     sb.AppendLine("  - " + YamlQuote("PROCESS-NAME," + proc + "," + tgt));
                 }
 
@@ -1994,6 +1999,7 @@ namespace AppExitRouter
                     _probe.countries = countryDtos;
                     _probe.route_lines = initialLines;
                     _probe.active_quota_hints = parsed.QuotaHints;
+                    _probe.blocked_app_rules = blockedApps;
                     _probe.active_quota_exhausted = parsed.QuotaExhausted;
                     _probe.source_warning = parsed.QuotaExhausted
                         ? ("当前订阅存在流量/到期提醒：" + string.Join(" / ", parsed.QuotaHints.ToArray()))
@@ -2559,6 +2565,71 @@ namespace AppExitRouter
                 var b = lineDtos.FirstOrDefault(x => x.id.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase));
                 if (b != null) { _probe.browser_node = b.node; _probe.browser_options = b.options; _probe.browser_ok = b.ok; _probe.browser_ms = b.ms; }
             }
+        }
+
+        public string SetProxyEnabled(bool enable)
+        {
+            if (!enable)
+            {
+                _guard.SetPaused(true);
+                return "";
+            }
+            lock (_cfgLock)
+            {
+                _guard.SetPaused(false);
+                if (!ProxyGuard.OwnsCore() || !_guard.Ready)
+                {
+                    if (string.IsNullOrEmpty(_routerCfg.source_type))
+                    {
+                        _guard.SetPaused(true);
+                        return "尚未选择可用 VPN 通道与订阅，请先在第 01 步选择订阅";
+                    }
+                    string err = ChangeConfig(() => "", false);
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        _guard.SetPaused(true);
+                        return err;
+                    }
+                }
+                else
+                {
+                    _guard.EnforceSystemProxy(true, "");
+                    ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
+                }
+                return "";
+            }
+        }
+
+        private static string SuggestLineForProcess(string proc)
+        {
+            string p = (proc ?? "").Trim().ToLowerInvariant();
+            if (p.Contains("chatgpt") || p.Contains("codex") || p.Contains("claude")) return "GPT-Direct";
+            if (p.Contains("gemini") || p.Contains("antigravity")) return "Gemini-Direct";
+            if (Browser(proc)) return "Browser-JP-Direct";
+            return "Browser-JP-Direct";
+        }
+
+        public string RepairBlockedAppRules()
+        {
+            return ChangeConfig(() =>
+            {
+                var validTargets = new HashSet<string>(new[] { "General-Proxy", "DIRECT", "REJECT" });
+                foreach (var line in _routerCfg.route_lines) validTargets.Add(line.id);
+                foreach (var k in _nodeMap.Keys) validTargets.Add(k);
+                var exits = new HashSet<string>(DiscoverChannels().SelectMany(c => c.sources).SelectMany(s => s.exits).Select(x => x.id));
+                validTargets.UnionWith(exits);
+
+                foreach (var rule in _routerCfg.app_rules)
+                {
+                    if (string.IsNullOrWhiteSpace(rule.process)) continue;
+                    bool invalid = string.IsNullOrWhiteSpace(rule.target) || !validTargets.Contains(rule.target) ||
+                        rule.target.StartsWith("Exit-", StringComparison.Ordinal);
+                    if (invalid)
+                        rule.target = SuggestLineForProcess(rule.process);
+                }
+                Logger.Info("已一键修复失效的应用分流规则，改绑至国家锁定出口线路");
+                return "";
+            }, false);
         }
 
         public string UpdateAppRules(List<AppRouteRule> rules)
