@@ -22,6 +22,7 @@ namespace AppExitRouter
 
     public class VpnSubSourceDto
     {
+        public List<ExitOption> exits = new List<ExitOption>();
         public string id = "";
         public string channel_id = "";
         public string channel_name = "";
@@ -183,6 +184,8 @@ namespace AppExitRouter
             new CountrySpec { Code = "BR", Name = "巴西", Order = 23, AiRisk = false, Pattern = new Regex(@"巴西|\bBR\b|Brazil", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
             new CountrySpec { Code = "CL", Name = "智利", Order = 24, AiRisk = false, Pattern = new Regex(@"智利|\bCL\b|Chile", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
             new CountrySpec { Code = "AR", Name = "阿根廷", Order = 25, AiRisk = false, Pattern = new Regex(@"阿根廷|\bAR\b|Argentina", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
+            new CountrySpec { Code = "PK", Name = "巴基斯坦", Order = 26, AiRisk = false, Pattern = new Regex(@"巴基斯坦|\bPK\b|Pakistan", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
+            new CountrySpec { Code = "ZA", Name = "南非", Order = 27, AiRisk = false, Pattern = new Regex(@"南非|\bZA\b|South\s*Africa", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
             new CountrySpec { Code = "HK", Name = "香港", Order = 90, AiRisk = true, Pattern = new Regex(@"香港|\bHK\b|Hong\s*Kong", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
             new CountrySpec { Code = "MO", Name = "澳门", Order = 91, AiRisk = true, Pattern = new Regex(@"澳门|澳門|\bMO\b|Macau", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
             new CountrySpec { Code = "RU", Name = "俄罗斯", Order = 92, AiRisk = true, Pattern = new Regex(@"俄罗斯|俄羅斯|\bRU\b|Russia|Moscow", RegexOptions.IgnoreCase | RegexOptions.Compiled) },
@@ -249,7 +252,7 @@ namespace AppExitRouter
     /// Multi-VPN channel & sub-subscription discovery, quota diagnostics, strictly country-locked pure-select
     /// Mihomo config builder with rollback safety, zero-disruption hot reload, and read-only connectivity probes.
     /// </summary>
-    public class ProxyEngine
+    public partial class ProxyEngine
     {
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         private readonly object _procLock = new object();
@@ -465,7 +468,7 @@ namespace AppExitRouter
             return counts
                 .OrderBy(kv => CountryCatalog.GetOrder(kv.Key))
                 .ThenByDescending(kv => kv.Value)
-                .Take(8)
+                .Take(12)
                 .Select(kv => new CountryCountDto { code = kv.Key, name = CountryCatalog.GetName(kv.Key), count = kv.Value })
                 .ToList();
         }
@@ -575,6 +578,7 @@ namespace AppExitRouter
                         if (cm != null)
                             PopulateQuotaFields(dto, cm.Upload, cm.Download, cm.Total, cm.Expire);
 
+                        AddOptions(dto,parsed);
                         dto.active = isActiveDto(dto);
                         subList.Add(dto);
                     }
@@ -647,6 +651,7 @@ namespace AppExitRouter
                 };
                 PopulateQuotaFields(dto, sub.upload, sub.download, sub.total, sub.expire);
                 dto.active = isActiveDto(dto);
+                AddOptions(dto,parsed);
                 ch.sources.Add(dto);
             }
 
@@ -683,7 +688,7 @@ namespace AppExitRouter
             var portSources = new List<VpnSubSourceDto>();
             foreach (var ps in portSpecs)
             {
-                if (ps.Port == AppMeta.ProxyPort) continue;
+                if (ps.Port == AppMeta.ProxyPort || (ps.Port == 10808 && File.Exists(BerryExe))) continue;
                 if (ProxyGuard.IsPortOpen(ps.Port, 120))
                 {
                     var dto = new VpnSubSourceDto
@@ -701,6 +706,13 @@ namespace AppExitRouter
                         priority = 200
                     };
                     dto.active = isActiveDto(dto);
+                    if (ps.Port == 7897 || ps.Port == 7890)
+                    {
+                        string name = ps.Port == 7897 ? "Clash Verge" : "本地代理";
+                        dto.exits.Add(new ExitOption { id = "Exit-Local-" + ps.Port,
+                            name=name + " · " + ps.Port, country="", node = new ParsedNode {
+                                Name = "Local", RawYamlBlock = "  - {name: Local, type: http, server: 127.0.0.1, port: "+ps.Port+"}" } });
+                    }
                     portSources.Add(dto);
                 }
             }
@@ -719,6 +731,8 @@ namespace AppExitRouter
                 });
             }
 
+            var berry = BerryChannel(isActiveDto, activeChannelId);
+            if (berry != null) channels.Add(berry);
             // Sort channels: active/healthy running clients first, then other clients, then custom, then port
             channels.Sort((a, b) =>
             {
@@ -744,7 +758,7 @@ namespace AppExitRouter
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex CoreRe = new Regex(
-            @"3X|核心|专线|IPLC|IEPL|原生|家宽|精品|高级|三网精品|三网优化|BGP|x2|x3|x4|x5",
+            @"3X|核心|专线|IPLC|IEPL|原生|家宽|精品|高级|高带宽|低延迟|三网精品|三网优化|BGP|x2|x3|x4|x5",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex EdgeRe = new Regex(
@@ -957,6 +971,11 @@ namespace AppExitRouter
                 _routerCfg.active_channel = "local_port";
                 _routerCfg.active_channel_name = "本地代理端口接管";
             }
+            else if (_routerCfg.source_type == "blueberry_dir" || sp.Contains("blueberryvpn"))
+            {
+                _routerCfg.active_channel = "blueberry";
+                _routerCfg.active_channel_name = "蓝莓加速";
+            }
             else if (sp.Contains("clash-verge"))
             {
                 _routerCfg.active_channel = "clash_verge";
@@ -992,7 +1011,7 @@ namespace AppExitRouter
                 if (!ProxyGuard.OwnsCore()) return false;
                 var cfg = Copy(_routerCfg);
                 string ignored;
-                if (!RebuildConfigYaml(out ignored)) return false;
+                if (!RebuildConfigYaml(out ignored, true)) return false;
                 _routerCfg = cfg;
                 foreach (var line in GetProbeSnapshot().route_lines)
                 {
@@ -1053,7 +1072,7 @@ namespace AppExitRouter
                 {
                     var channels = DiscoverChannels();
                     var best = channels.SelectMany(c => c.sources)
-                        .Where(s => s.node_count > 0 && !s.quota_exhausted)
+                        .Where(s => s.node_count > 0 && !s.quota_exhausted && s.type != "browser_only")
                         .OrderBy(s => s.priority)
                         .FirstOrDefault();
 
@@ -1382,6 +1401,14 @@ namespace AppExitRouter
                     return "该订阅当前不可用或流量已耗尽" + hint + "，已保持原网络不变，请选择其他可用订阅。";
                 }
             }
+            else if (type == "blueberry_dir")
+            {
+                if (string.IsNullOrWhiteSpace(pathOrUrl) || !Directory.Exists(pathOrUrl))
+                    return "找不到蓝莓加速配置目录: " + pathOrUrl;
+                var parsed = ExtractBlueberryNodesFromDir(pathOrUrl);
+                if (parsed.Nodes.Count == 0 || parsed.QuotaExhausted)
+                    return "蓝莓加速目录中未解析到可用节点，请先在蓝莓加速客户端更新订阅。";
+            }
             else if (type == "local_port")
             {
                 if (port <= 0 || port > 65535 || port == AppMeta.ProxyPort)
@@ -1411,6 +1438,7 @@ namespace AppExitRouter
                 _routerCfg.active_channel_name = string.IsNullOrWhiteSpace(channelName) ? "自定义订阅通道" : channelName;
                 _routerCfg.active_source_id = newId;
                 _routerCfg.source_type = type;
+                _independent = "";
                 _routerCfg.source_path = (type == "local_port") ? "" : pathOrUrl;
                 _routerCfg.subscription_url = subUrl ?? "";
                 _routerCfg.upstream_port = (type == "local_port") ? port : 0;
@@ -1443,6 +1471,10 @@ namespace AppExitRouter
             {
                 return SwitchSource("file:" + pathOrUrl, "", "", "local_file", pathOrUrl, 0, label);
             }
+            if (type == "blueberry_dir")
+            {
+                return SwitchSource("blueberry:" + pathOrUrl, "blueberry", "蓝莓加速", "blueberry_dir", pathOrUrl, 0, label);
+            }
             if (type == "local_port")
             {
                 return SwitchSource("port:" + port, "local_port", "本地代理端口接管", "local_port", "", port, label);
@@ -1460,12 +1492,18 @@ namespace AppExitRouter
                 var nodeMap = _nodeMap;
                 var fallback = _groupFallbackMap;
                 var ready = _guard.Ready;
+                string previousDefault = _independent;
                 bool success = false, savedYaml = false, applied = false, cold = false;
                 string prior = null;
                 try
                 {
                     string err = edit();
                     if (!string.IsNullOrEmpty(err)) return err;
+                    if (!startup && NeedsBerry() && !previous.route_lines.Any(l=>l.exit_id==Berry) && !previous.app_rules.Any(a=>a.target==Berry))
+                    {
+                        string test = CheckBerry();
+                        if (test.Length>0) return test + "。原出口未变。";
+                    }
                     string yaml;
                     if (!RebuildConfigYaml(out yaml))
                         return "订阅不可用，未应用更改";
@@ -1491,6 +1529,7 @@ namespace AppExitRouter
                     }
                     StateStore.SaveRouterConfig(_routerCfg);
                     success = true;
+                    if (!NeedsBerry()) StopBerry();
                     _revision++;
                     _guard.Ready = true;
                     _guard.EnforceSystemProxy(true, "");
@@ -1507,6 +1546,8 @@ namespace AppExitRouter
                     if (!success)
                     {
                         _routerCfg = previous;
+                        _independent = previousDefault;
+                        if (!NeedsBerry()) StopBerry();
                         _nodeMap = nodeMap;
                         _groupFallbackMap = fallback;
                         lock (_probeLock)
@@ -1532,7 +1573,7 @@ namespace AppExitRouter
             }
         }
 
-        private bool RebuildConfigYaml(out string generatedYaml)
+        private bool RebuildConfigYaml(out string generatedYaml, bool attaching = false)
         {
             generatedYaml = "";
             var parsed = new ParsedYamlInfo();
@@ -1543,24 +1584,38 @@ namespace AppExitRouter
 
                 if (_routerCfg.source_type == "local_port" && _routerCfg.upstream_port > 0)
                 {
-                    if (!ProxyGuard.IsPortOpen(_routerCfg.upstream_port))
+                    string nm = "本地上游代理(127.0.0.1:" + _routerCfg.upstream_port + ")";
+                    ParsedNode embedded = null;
+                    bool offline = !ProxyGuard.IsPortOpen(_routerCfg.upstream_port);
+                    if (_routerCfg.upstream_port == 7897 && (offline || _independent.Length>0))
                     {
-                        lock (_probeLock) _probe.source_warning = "上游端口未就绪，请启动对应客户端。";
+                        embedded = VergeSelection();
+                        if (embedded != null && _independent.Length>0 && embedded.Name != _independent) return false;
+                    }
+                    if (embedded == null && (offline || _independent.Length>0))
+                    {
+                        lock (_probeLock) _probe.source_warning = "上游端口未就绪，未找到唯一已选节点，请在通道中选择可用订阅。";
                         return false;
                     }
-                    string nm = "本地上游代理(127.0.0.1:" + _routerCfg.upstream_port + ")";
+                    _independent = embedded == null ? "" : embedded.Name;
                     parsed.Nodes.Add(new ParsedNode
                     {
                         Name = nm,
-                        RawYamlBlock = "  - { name: '" + nm + "', type: http, server: 127.0.0.1, port: " + _routerCfg.upstream_port + " }",
+                        RawYamlBlock = embedded != null ? RenameNode(embedded, nm, TransportInterface()) : "  - { name: '" + nm + "', type: http, server: 127.0.0.1, port: " + _routerCfg.upstream_port + " }",
                         CountryCode = "OTHER",
                         CountryName = "本地上游",
                         Tier = "core",
                         AiRisk = false
                     });
                 }
+                else if (_routerCfg.source_type == "blueberry_dir" && !string.IsNullOrEmpty(_routerCfg.source_path) && Directory.Exists(_routerCfg.source_path))
+                {
+                    _independent = "";
+                    parsed = ExtractBlueberryNodesFromDir(_routerCfg.source_path);
+                }
                 else if (!string.IsNullOrEmpty(_routerCfg.source_path) && File.Exists(_routerCfg.source_path))
                 {
+                    _independent = "";
                     string rawYaml = File.ReadAllText(_routerCfg.source_path, Encoding.UTF8);
                     parsed = ExtractNodesAndHintsFromYaml(rawYaml);
                 }
@@ -1575,7 +1630,7 @@ namespace AppExitRouter
                     if (file.Directory.Parent != null && ParseClashVergeProfilesIndex(Path.Combine(file.Directory.Parent.FullName, "profiles.yaml")).TryGetValue(file.Name, out meta)
                         && Exhausted(meta.Upload, meta.Download, meta.Total, meta.Expire)) parsed.QuotaExhausted = true;
                 }
-                if (parsed.Nodes.Any(n => n.Name == "REJECT" || n.Name == "DIRECT" || n.Name == "General-Proxy" ||
+                if (parsed.Nodes.Any(n => n.Name.StartsWith("Exit-",StringComparison.Ordinal) || n.Name == "REJECT" || n.Name == "DIRECT" || n.Name == "General-Proxy" ||
                     _routerCfg.route_lines.Any(l => l.id == n.Name)))
                     throw new InvalidDataException("节点名与内置规则冲突");
                 var nodes = parsed.Nodes;
@@ -1720,6 +1775,9 @@ namespace AppExitRouter
                 else
                     generalPool = cleanAll.Select(n => n.Name).ToList();
 
+                var blocks = new List<string>();
+                var available = new HashSet<string>();
+                if (BuildExits(groupPools,blocks,newNodeMap,available,attaching) != "") return false;
                 bool hasGeoSite = File.Exists(Path.Combine(AppMeta.DataDir, "geosite.dat"));
                 bool hasGeoIp = File.Exists(Path.Combine(AppMeta.DataDir, "geoip.dat")) || File.Exists(Path.Combine(AppMeta.DataDir, "Country.mmdb"));
 
@@ -1782,8 +1840,10 @@ namespace AppExitRouter
                 sb.AppendLine("      - \"+.claude.ai\"");
                 sb.AppendLine();
                 sb.AppendLine("proxies:");
+                string transport = _routerCfg.source_type == "local_port" ? null : TransportInterface();
                 foreach (var n in nodes)
-                    sb.AppendLine(n.RawYamlBlock);
+                    sb.AppendLine(transport == null ? n.RawYamlBlock : RenameNode(n,n.Name,transport));
+                foreach (var block in blocks) sb.AppendLine(block);
 
                 sb.AppendLine();
                 sb.AppendLine("proxy-groups:");
@@ -1833,6 +1893,8 @@ namespace AppExitRouter
                 var validTargets = new HashSet<string>(new[] { "General-Proxy", "DIRECT", "REJECT" });
                 foreach (var line in _routerCfg.route_lines) validTargets.Add(line.id);
                 foreach (var n in nodes) validTargets.Add(n.Name);
+                validTargets.UnionWith(available);
+                bool berryGroup = _routerCfg.route_lines.Any(l=>l.id == BrowserGroup && l.exit_id == Berry);
 
                 foreach (var rule in _routerCfg.app_rules)
                 {
@@ -1844,6 +1906,8 @@ namespace AppExitRouter
                     // Local-port mode has exactly one upstream. Keep legacy routes on it when their named node is absent.
                     string tgt = validTargets.Contains(rule.target) ? rule.target :
                         (_routerCfg.source_type == "local_port" ? "General-Proxy" : "REJECT");
+                    if (rule.target.StartsWith("Exit-",StringComparison.Ordinal) && !available.Contains(rule.target)) tgt="REJECT";
+                    if (!Browser(proc) && (tgt == Berry || (berryGroup && tgt == BrowserGroup))) tgt="General-Proxy";
                     sb.AppendLine("  - " + YamlQuote("PROCESS-NAME," + proc + "," + tgt));
                 }
 
@@ -2050,7 +2114,7 @@ namespace AppExitRouter
         public void Shutdown()
         {
             _running = false;
-            lock (_cfgLock) { _guard.Ready = false; StopMihomo(); }
+            lock (_cfgLock) { _guard.Ready = false; StopMihomo(); StopBerry(); }
         }
 
         private static bool WaitForPort(int port, int maxMs)
@@ -2093,6 +2157,7 @@ namespace AppExitRouter
             lock (_cfgLock)
             {
                 copy = new Dictionary<string, string>(_routerCfg.selected_nodes);
+                foreach (var line in _routerCfg.route_lines.Where(l=>!string.IsNullOrEmpty(l.exit_id))) copy.Remove(line.id);
             }
             foreach (var kv in copy)
             {
@@ -2117,6 +2182,7 @@ namespace AppExitRouter
             {
                 var line = _routerCfg.route_lines.FirstOrDefault(r => r.id == group);
                 ParsedNode meta;
+                if (line != null && !string.IsNullOrEmpty(line.exit_id)) return "请先恢复默认通道";
                 if (line == null || string.IsNullOrEmpty(node) || !_nodeMap.TryGetValue(node, out meta))
                     return "未知专线或节点";
                 if (_routerCfg.source_type == "local_port") return "请在上游客户端选择节点";
@@ -2140,11 +2206,21 @@ namespace AppExitRouter
         {
             if (string.IsNullOrWhiteSpace(id)) return "缺少专线 ID";
             string targetId = id.Trim();
-            if (_routerCfg.source_type == "local_port") return "本地端口模式由上游控制，请先切换至节点订阅";
+
             string cleanCountry = string.IsNullOrWhiteSpace(country) ? "JP" : country.Trim().ToUpperInvariant();
+            if (selectedNode != null && selectedNode.StartsWith("Exit-",StringComparison.Ordinal))
+            {
+                var exit = DiscoverChannels().SelectMany(c=>c.sources).SelectMany(x=>x.exits).FirstOrDefault(x=>x.id==selectedNode);
+                if (exit == null || exit.id == Berry || (cleanCountry == "ANY" && exit.ai_risk) || string.IsNullOrEmpty(exit.country) ||
+                    (cleanCountry != "ANY" && exit.country != cleanCountry)) return "请指定同国可用节点";
+            }
+            else
+            {
+            if (_routerCfg.source_type == "local_port") return "请在多通道节点中选择固定出口";
             if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry)) return "该国家没有可用节点";
             if (!string.IsNullOrWhiteSpace(selectedNode) && (!_nodeMap.ContainsKey(selectedNode) ||
                 (cleanCountry != "ANY" && _nodeMap[selectedNode].CountryCode != cleanCountry))) return "所选节点不属于目标国家";
+            }
             bool countryChanged = false;
 
             lock (_cfgLock)
@@ -2156,6 +2232,8 @@ namespace AppExitRouter
                 if (!string.IsNullOrWhiteSpace(name)) line.name = name.Trim();
                 if (description != null) line.description = description.Trim();
                 line.country = cleanCountry;
+                line.exit_id = selectedNode != null && selectedNode.StartsWith("Exit-",StringComparison.Ordinal) ? selectedNode : "";
+                if (line.exit_id.Length>0) return "";
 
                 if (!string.IsNullOrWhiteSpace(selectedNode))
                     _routerCfg.selected_nodes[line.id] = selectedNode.Trim();
@@ -2185,11 +2263,21 @@ namespace AppExitRouter
             created = null;
             if (string.IsNullOrWhiteSpace(name)) return "请输入专线名称";
             string cleanName = name.Trim();
-            if (_routerCfg.source_type == "local_port") return "本地端口模式由上游控制，请先切换至节点订阅";
+
             string cleanCountry = string.IsNullOrWhiteSpace(country) ? "JP" : country.Trim().ToUpperInvariant();
+            if (selectedNode != null && selectedNode.StartsWith("Exit-",StringComparison.Ordinal))
+            {
+                var exit = DiscoverChannels().SelectMany(c=>c.sources).SelectMany(x=>x.exits).FirstOrDefault(x=>x.id==selectedNode);
+                if (exit == null || exit.id == Berry || (cleanCountry == "ANY" && exit.ai_risk) || string.IsNullOrEmpty(exit.country) ||
+                    (cleanCountry != "ANY" && exit.country != cleanCountry)) return "请指定同国可用节点";
+            }
+            else
+            {
+            if (_routerCfg.source_type == "local_port") return "请在多通道节点中选择固定出口";
             if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry)) return "该国家没有可用节点";
             if (!string.IsNullOrWhiteSpace(selectedNode) && (!_nodeMap.ContainsKey(selectedNode) ||
                 (cleanCountry != "ANY" && _nodeMap[selectedNode].CountryCode != cleanCountry))) return "所选节点不属于目标国家";
+            }
 
             string newId = "Custom-" + DateTime.Now.ToString("HHmmss") + "-" + (Math.Abs(cleanName.GetHashCode()) % 1000);
             lock (_cfgLock)
@@ -2208,8 +2296,8 @@ namespace AppExitRouter
                     probe_url = "https://www.gstatic.com/generate_204"
                 };
                 _routerCfg.route_lines.Add(created);
-                if (!string.IsNullOrWhiteSpace(selectedNode))
-                    _routerCfg.selected_nodes[created.id] = selectedNode.Trim();
+                if (selectedNode != null && selectedNode.StartsWith("Exit-",StringComparison.Ordinal)) created.exit_id = selectedNode;
+                else if (!string.IsNullOrWhiteSpace(selectedNode)) _routerCfg.selected_nodes[created.id] = selectedNode.Trim();
                 Logger.Info("新增自定义专线 [" + created.name + " / " + created.id + "] -> 锁死国家: " + CountryCatalog.GetName(created.country));
             }
 
@@ -2301,6 +2389,7 @@ namespace AppExitRouter
             {
                 string raw = MihomoApi("/connections", "GET", null, 2000);
                 var obj = Json.DeserializeObject(raw) as Dictionary<string, object>;
+                SampleTraffic(obj);
                 if (obj == null || !obj.ContainsKey("connections") || !(obj["connections"] is object[])) return outList;
 
                 var arr = (object[])obj["connections"];
@@ -2474,7 +2563,18 @@ namespace AppExitRouter
 
         public string UpdateAppRules(List<AppRouteRule> rules)
         {
-            return ChangeConfig(() => { _routerCfg.app_rules = rules; return ""; }, false);
+            return ChangeConfig(() => {
+                if (rules.Any(r=>(r.target == Berry || (r.target == BrowserGroup && _routerCfg.route_lines.Any(l=>l.id==BrowserGroup && l.exit_id==Berry))) && !Browser(r.process))) return "蓝莓加速仅允许浏览器进程";
+                var updated = rules.Where(r=>r.target.StartsWith("Exit-",StringComparison.Ordinal) &&
+                    !_routerCfg.app_rules.Any(old=>old.process == r.process && old.target == r.target)).ToList();
+                if (updated.Any())
+                {
+                    var exits=DiscoverChannels().SelectMany(c=>c.sources).SelectMany(x=>x.exits).Select(x=>x.id).ToList();
+                    if (updated.Any(r=>!exits.Contains(r.target))) return "所选通道不可用，未更改规则";
+                }
+                _routerCfg.app_rules = rules;
+                return "";
+            }, false);
         }
 
         private void WatchdogLoop()
@@ -2491,6 +2591,11 @@ namespace AppExitRouter
                                 _probe.source_warning.StartsWith("上游端口") && ProxyGuard.IsPortOpen(_routerCfg.upstream_port))
                                 ChangeConfig(() => "", true);
                         }
+                    }
+                    if (_guard.Ready && !_guard.Paused && _running)
+                    {
+                        lock (_cfgLock)
+                            if (_running && NeedsBerry() && (_berry==null || _berry.HasExited)) StartBerry();
                     }
                     bool hasValidNodes;
                     lock (_probeLock)

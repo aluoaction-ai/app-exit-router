@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.3.0";
+        public const string Version = "1.5.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -131,6 +131,7 @@ namespace AppExitRouter
 
     public class RouteLineRule
     {
+        public string exit_id = "";
         public string id = "";          // Mihomo select group name: GPT-Direct / Gemini-Direct / Browser-JP-Direct / Custom-...
         public string name = "";        // User-facing title
         public string description = ""; // Short description

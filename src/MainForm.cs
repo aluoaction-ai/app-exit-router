@@ -55,7 +55,7 @@ namespace AppExitRouter
             _currentTheme = StateStore.LoadSettings().theme;
 
             bool isDark = (_currentTheme == "dark");
-            Color bgColor = isDark ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+            Color bgColor = isDark ? Color.FromArgb(13, 14, 18) : Color.FromArgb(247, 248, 250);
 
             Text = AppMeta.AppName + " v" + AppMeta.Version;
             Width = 1140;
@@ -171,7 +171,7 @@ namespace AppExitRouter
                     {
                         if (_webView == null || _webView.IsDisposed)
                         {
-                            Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+                            Color bg = (_currentTheme == "dark") ? Color.FromArgb(13, 14, 18) : Color.FromArgb(247, 248, 250);
                             CreateWebViewControl(bg);
                         }
 
@@ -195,7 +195,7 @@ namespace AppExitRouter
                                     await Task.Delay(500);
                                     if (!IsDisposed && Visible)
                                     {
-                                        Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+                                        Color bg = (_currentTheme == "dark") ? Color.FromArgb(13, 14, 18) : Color.FromArgb(247, 248, 250);
                                         CreateWebViewControl(bg);
                                         await EnsureWebViewReadyAsync(true);
                                     }
@@ -238,7 +238,7 @@ namespace AppExitRouter
                     if (retryNeeded)
                     {
                         // Rebuild fresh WebView2 control outside catch (C# 5 compatible)
-                        Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+                        Color bg = (_currentTheme == "dark") ? Color.FromArgb(13, 14, 18) : Color.FromArgb(247, 248, 250);
                         CreateWebViewControl(bg);
                         await Task.Delay(600 * attempt);
                     }
@@ -277,7 +277,7 @@ namespace AppExitRouter
                 return;
             }
             _currentTheme = (theme == "dark") ? "dark" : "light";
-            Color bg = (_currentTheme == "dark") ? Color.FromArgb(22, 22, 24) : Color.FromArgb(245, 245, 247);
+            Color bg = (_currentTheme == "dark") ? Color.FromArgb(13, 14, 18) : Color.FromArgb(247, 248, 250);
             BackColor = bg;
             if (_webView != null && !_webView.IsDisposed)
             {

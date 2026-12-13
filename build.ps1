@@ -3,7 +3,7 @@
   and packages a single-file self-extracting installer: dist\IP出口稳定器-Setup-v<Version>.exe
 #>
 param(
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.5.0",
     [switch]$CopyToDesktop
 )
 
@@ -111,6 +111,7 @@ $srcFiles = @(
     (Join-Path $Root "src\AppState.cs"),
     (Join-Path $Root "src\ProxyGuard.cs"),
     (Join-Path $Root "src\ProxyEngine.cs"),
+    (Join-Path $Root "src\ChannelRoutes.cs"),
     (Join-Path $Root "src\Updater.cs"),
     (Join-Path $Root "src\ApiServer.cs"),
     (Join-Path $Root "src\MainForm.cs"),

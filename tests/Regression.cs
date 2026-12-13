@@ -16,7 +16,7 @@ class Regression
     }
     static bool Active(string name)
     {
-        using (var wc = new WebClient { Proxy = null })
+        using (var wc = new WebClient { Proxy = null, Encoding = System.Text.Encoding.UTF8 })
         {
             wc.Headers[HttpRequestHeader.Authorization] = "Bearer " + File.ReadLines(AppMeta.ConfigPath).First(x => x.StartsWith("secret: ")).Substring(8);
             return wc.DownloadString("http://127.0.0.1:" + AppMeta.MihomoApiPort + "/proxies/GPT-Direct").Contains("\"now\":\""+name+"\"");
@@ -35,6 +35,26 @@ class Regression
             Check(p.Nodes.Count == 1 && p.Nodes[0].Name == "JP, A: 1" && p.Nodes[0].RawYamlBlock.Contains("http/1.1"), "nested list, punctuation");
             Check(ProxyEngine.ExtractNodesFromYaml("{\"proxies\":[{\"name\":\"US 1\",\"server\":\"127.0.0.1\",\"port\":1,\"type\":\"http\"}]}").Count == 1, "flow JSON");
             Check(ProxyEngine.ExtractNodesAndHintsFromYaml("proxies:\n"+Node("套餐流量已用完")+Node("US 1")).QuotaExhausted, "mixed exhausted");
+            var berryDir = Path.Combine(AppMeta.BaseDir, "berry-fixture");
+            Directory.CreateDirectory(berryDir);
+            File.WriteAllText(Path.Combine(berryDir, "guiNConfig.json"), "{\"tag\":\"ignore\"}");
+            string dummyPubKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+            File.WriteAllText(Path.Combine(berryDir, "jp1.json"),
+                "{\"type\":\"vless\",\"tag\":\"日本(高带宽)\",\"server\":\"198.51.100.10\",\"server_port\":443,\"uuid\":\"11111111-2222-3333-4444-555555555555\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"insecure\":true,\"server_name\":\"example.org\",\"utls\":{\"enabled\":true,\"fingerprint\":\"firefox\"},\"reality\":{\"enabled\":true,\"public_key\":\"" + dummyPubKey + "\",\"short_id\":\"12345678\"}}}");
+            File.WriteAllText(Path.Combine(berryDir, "us1.json"),
+                "{\"type\":\"vless\",\"tag\":\"美国(高带宽)\",\"server\":\"198.51.100.11\",\"server_port\":8443,\"uuid\":\"11111111-2222-3333-4444-555555555556\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"insecure\":true,\"server_name\":\"example.org\",\"utls\":{\"enabled\":true,\"fingerprint\":\"firefox\"},\"reality\":{\"enabled\":true,\"public_key\":\"" + dummyPubKey + "\",\"short_id\":\"deadbeef\"}}}");
+            File.WriteAllText(Path.Combine(berryDir, "pk1.json"),
+                "{\"type\":\"vless\",\"tag\":\"巴基斯坦\",\"server\":\"198.51.100.12\",\"server_port\":443,\"uuid\":\"11111111-2222-3333-4444-555555555557\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"example.org\",\"reality\":{\"enabled\":true,\"public_key\":\"" + dummyPubKey + "\",\"short_id\":\"01\"}}}");
+            File.WriteAllText(Path.Combine(berryDir, "za1.json"),
+                "{\"type\":\"vless\",\"tag\":\"南非\",\"server\":\"198.51.100.13\",\"server_port\":443,\"uuid\":\"11111111-2222-3333-4444-555555555558\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"example.org\",\"reality\":{\"enabled\":true,\"public_key\":\"" + dummyPubKey + "\",\"short_id\":\"02\"}}}");
+            File.WriteAllText(Path.Combine(berryDir, "hk1.json"),
+                "{\"type\":\"vless\",\"tag\":\"香港\",\"server\":\"198.51.100.14\",\"server_port\":443,\"uuid\":\"11111111-2222-3333-4444-555555555559\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"example.org\",\"reality\":{\"enabled\":true,\"public_key\":\"" + dummyPubKey + "\",\"short_id\":\"03\"}}}");
+            var bp = ProxyEngine.ExtractBlueberryNodesFromDir(berryDir);
+            Check(bp.Nodes.Count == 5 &&
+                bp.Nodes.Any(n => n.Name == "日本(高带宽)" && n.CountryCode == "JP" && n.Tier == "core" && n.RawYamlBlock.Contains("\"short-id\": \"12345678\"")) &&
+                bp.Nodes.Any(n => n.Name == "巴基斯坦" && n.CountryCode == "PK") &&
+                bp.Nodes.Any(n => n.Name == "南非" && n.CountryCode == "ZA") &&
+                bp.Nodes.Any(n => n.Name == "香港" && n.CountryCode == "HK" && n.AiRisk), "blueberry multi-node VLESS+REALITY parse");
             foreach (var mode in new[]{"light","dark"})
             {
                 StateStore.SaveSettings(new UserSettings {theme=mode});
@@ -71,11 +91,28 @@ class Regression
                 Check(engine.UpdateAppRules(rules) == "" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,REJECT"), "missing node blocked on subscription");
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
                 Check(engine.ImportSource("local_port","",port,"fixture") == "" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,General-Proxy"), "existing local-port route preserved");
+                SavedSubscription added;
+                Check(engine.AddSavedSubscription("Demo","Demo","local_file",path,false,out added)=="", "register second channel");
+                var exits=engine.DiscoverChannels().SelectMany(c=>c.sources).First(x=>x.id==added.id).exits;
+                var jp=exits.First(x=>x.country=="JP");
+                var us=exits.First(x=>x.country=="US");
+                Check(engine.SetLineExit("GPT-Direct","Exit-Blueberry")!="","deny Blueberry desktop group");
+                rules[0].target="Exit-Blueberry";
+                Check(engine.UpdateAppRules(rules)!="","deny Blueberry desktop app");
+                Check(engine.SetLineExit("GPT-Direct",jp.id)!="","respect per-line country");
+                string change=engine.SetLineExit("Browser-JP-Direct",jp.id);
+                Check(change=="","browser independent route "+change);
+                string config=File.ReadAllText(AppMeta.ConfigPath);
+                Check(config.Contains(jp.id) && !config.Substring(config.IndexOf("  - name: \"General-Proxy\"")).Contains(jp.id),"default unaffected by browser");
+                rules[0].target=us.id;
+                Check(engine.UpdateAppRules(rules)=="" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,"+us.id),"independent app on local port");
                 var before = File.GetLastWriteTimeUtc(AppMeta.ConfigPath);
                 var rulesTime = File.GetLastWriteTimeUtc(AppMeta.RulesPath);
                 var second = new ProxyEngine(new ProxyGuard());
                 Check(second.AttachRunningCore() && before == File.GetLastWriteTimeUtc(AppMeta.ConfigPath)
                     && rulesTime == File.GetLastWriteTimeUtc(AppMeta.RulesPath) && ProxyGuard.OwnsCore(), "read-only handover");
+                Check(engine.ImportSource("blueberry_dir", berryDir, 0, "蓝莓加速 · 全部节点") == "" &&
+                    Active("美国(高带宽)") && engine.SelectNode("GPT-Direct", "日本(高带宽)") != "", "blueberry_dir full channel with country lock");
             }
             finally { listener.Stop(); }
             return 0;

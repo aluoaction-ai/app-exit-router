@@ -263,6 +263,9 @@ namespace AppExitRouter
                         { "hijacks_blocked", _guard.HijacksBlocked },
                         { "last_hijack", _guard.LastHijack },
                         { "uptime_sec", (int)(DateTime.Now - _startedAt).TotalSeconds },
+                        { "line_exits", rcfg.route_lines.ToDictionary(x=>x.id,x=>x.exit_id ?? "") },
+                        { "berry_state", _engine.BerryState },
+                        { "independent_node", _engine.Independent },
                         { "active_channel", rcfg.active_channel },
                         { "active_channel_name", rcfg.active_channel_name },
                         { "active_source_id", rcfg.active_source_id },
@@ -297,6 +300,7 @@ namespace AppExitRouter
                         { "settings", settings },
                         { "update_info", _lastUpdateCheck },
                         { "conns", _engine.GetRecentConnections() },
+                        { "traffic", _engine.Traffic() },
                         { "logs", Logger.ReadTail(50) }
                     };
                     WriteJson(resp, payload);
@@ -311,12 +315,25 @@ namespace AppExitRouter
                     return;
                 }
 
+                if (path == "/api/line-exit" || path == "/api/blueberry/check")
+                {
+                    string err;
+                    if (path == "/api/blueberry/check") err = _engine.CheckBerry();
+                    else
+                    {
+                        var body = Json.Deserialize<Dictionary<string,string>>(ReadBody(req));
+                        err = _engine.SetLineExit(body["line"],body["exit"]);
+                    }
+                    WriteJson(resp,new {ok=err=="",error=err});
+                    return;
+                }
+
                 if (path == "/api/channels/switch" && req.HttpMethod == "POST")
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string sourceId = body.ContainsKey("source_id") ? Convert.ToString(body["source_id"]) : "";
                     var candidate = GetChannelsCached(true).SelectMany(ch => ch.sources).FirstOrDefault(x => x.id == sourceId);
-                    if (candidate == null || candidate.quota_exhausted || candidate.node_count == 0)
+                    if (candidate == null || candidate.type == "browser_only" || candidate.quota_exhausted || candidate.node_count == 0)
                     {
                         WriteJson(resp, new { ok = false, error = "订阅不可用、已过期或流量耗尽，请刷新列表" });
                         return;

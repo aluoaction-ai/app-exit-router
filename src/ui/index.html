@@ -8,96 +8,219 @@
 <link rel="icon" type="image/png" sizes="64x64" href="/icon.png">
 <style>
   :root {
-    color-scheme:light;
-    --bg:#f6f6f6; --surface:#fff; --surface-glass:#ffffffee; --surface-hover:#f5f5f5;
-    --surface-subtle:#f4f4f4; --input-bg:#fff; --segment-track:#efefef; --segment-thumb:#fff;
-    --border:#e1e1e1; --border-strong:#d5d5d5; --divider:#eaeaea;
-    --text:#171717; --text-2:#474747; --text-3:#686868;
-    --blue-hover:#383838; --blue-tint:#efefef; --blue-tint-hover:#e6e6e6;
-    --shadow-card:0 2px 5px #00000004; --shadow-card-hover:0 4px 12px #00000009;
-    --shadow-btn:0 1px 2px #00000006; --shadow-modal:0 18px 70px #0002;
-    --backdrop:#0004; --toast-bg:#202020; --toast-text:#fff; --code-bg:#f6f6f6;
-    --blue:var(--text); --purple:var(--text-2);
-    --green:var(--text); --green-text:var(--text); --green-tint:var(--surface-subtle);
-    --orange:var(--text-3); --orange-text:var(--text); --orange-tint:var(--surface-subtle);
-    --red:var(--text); --red-text:var(--text); --red-tint:var(--surface-subtle); --red-tint-hover:var(--blue-tint-hover);
+    color-scheme: light;
+    /* Codex / ChatGPT Desktop Light Surface Palette */
+    --bg: #F7F8FA;
+    --surface: #FFFFFF;
+    --surface-glass: rgba(255, 255, 255, 0.88);
+    --surface-hover: #F1F4F9;
+    --surface-subtle: #F3F5F8;
+    --input-bg: #FFFFFF;
+    --segment-track: #ECEFF4;
+    --segment-thumb: #FFFFFF;
+    --border: #E2E6EE;
+    --border-strong: #CBD3E1;
+    --divider: #E9EDF4;
+
+    /* Crisp Ink Hierarchy */
+    --text: #0F172A;
+    --text-2: #475569;
+    --text-3: #64748B;
+
+    /* Vivid Semantic Indicators (Blue / Green / Red / Amber / Indigo) */
+    --blue: #2563EB;
+    --blue-hover: #1D4ED8;
+    --blue-text: #1D4ED8;
+    --blue-tint: rgba(37, 99, 235, 0.10);
+    --blue-tint-hover: rgba(37, 99, 235, 0.17);
+    --blue-border: rgba(37, 99, 235, 0.28);
+
+    --green: #10B981;
+    --green-text: #047857;
+    --green-tint: rgba(16, 185, 129, 0.12);
+    --green-border: rgba(16, 185, 129, 0.30);
+
+    --orange: #F59E0B;
+    --orange-text: #B45309;
+    --orange-tint: rgba(245, 158, 11, 0.13);
+    --orange-border: rgba(245, 158, 11, 0.32);
+
+    --red: #EF4444;
+    --red-text: #DC2626;
+    --red-tint: rgba(239, 68, 68, 0.10);
+    --red-tint-hover: rgba(239, 68, 68, 0.17);
+    --red-border: rgba(239, 68, 68, 0.28);
+
+    --purple: #6366F1;
+    --purple-text: #4F46E5;
+    --purple-tint: rgba(99, 102, 241, 0.11);
+    --purple-border: rgba(99, 102, 241, 0.28);
+
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.03);
+    --shadow-card-hover: 0 4px 18px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.05);
+    --shadow-btn: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.20);
+    --backdrop: rgba(15, 23, 42, 0.38);
+    --toast-bg: rgba(15, 23, 42, 0.92);
+    --toast-text: #F8FAFC;
+    --code-bg: #F1F5F9;
   }
-  html[data-theme=dark] {
-    color-scheme:dark;
-    --bg:#101010; --surface:#1b1b1b; --surface-glass:#161616f2; --surface-hover:#292929;
-    --surface-subtle:#252525; --input-bg:#171717; --segment-track:#121212; --segment-thumb:#363636;
-    --border:#323232; --border-strong:#404040; --divider:#303030;
-    --text:#f3f3f3; --text-2:#cecece; --text-3:#aaa;
-    --blue-hover:#ddd; --blue-tint:#2c2c2c; --blue-tint-hover:#383838;
-    --backdrop:#0009; --toast-bg:#eee; --toast-text:#181818; --code-bg:#121212;
+
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    /* Codex / ChatGPT Desktop Obsidian Dark Palette */
+    --bg: #0D0E12;
+    --surface: #15171E;
+    --surface-glass: rgba(18, 20, 27, 0.88);
+    --surface-hover: #212533;
+    --surface-subtle: #1B1E28;
+    --input-bg: #111319;
+    --segment-track: #101218;
+    --segment-thumb: #262B3A;
+    --border: #252A38;
+    --border-strong: #353C4F;
+    --divider: #222634;
+
+    --text: #F1F5F9;
+    --text-2: #CBD5E1;
+    --text-3: #8D99AE;
+
+    --blue: #3B82F6;
+    --blue-hover: #60A5FA;
+    --blue-text: #60A5FA;
+    --blue-tint: rgba(59, 130, 246, 0.16);
+    --blue-tint-hover: rgba(59, 130, 246, 0.24);
+    --blue-border: rgba(59, 130, 246, 0.36);
+
+    --green: #22C55E;
+    --green-text: #4ADE80;
+    --green-tint: rgba(34, 197, 94, 0.16);
+    --green-border: rgba(34, 197, 94, 0.34);
+
+    --orange: #FBBF24;
+    --orange-text: #FCD34D;
+    --orange-tint: rgba(245, 158, 11, 0.17);
+    --orange-border: rgba(251, 191, 36, 0.34);
+
+    --red: #F87171;
+    --red-text: #FCA5A5;
+    --red-tint: rgba(239, 68, 68, 0.17);
+    --red-tint-hover: rgba(239, 68, 68, 0.26);
+    --red-border: rgba(248, 113, 113, 0.36);
+
+    --purple: #818CF8;
+    --purple-text: #A5B4FC;
+    --purple-tint: rgba(129, 140, 248, 0.16);
+    --purple-border: rgba(129, 140, 248, 0.34);
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 20px rgba(0, 0, 0, 0.20);
+    --shadow-card-hover: 0 8px 26px rgba(0, 0, 0, 0.34);
+    --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.26);
+    --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.60);
+    --backdrop: rgba(0, 0, 0, 0.62);
+    --toast-bg: rgba(241, 245, 249, 0.94);
+    --toast-text: #0F172A;
+    --code-bg: #101218;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif;
     background: var(--bg);
-    background-attachment: fixed;
     color: var(--text);
     -webkit-font-smoothing: antialiased;
     font-size: 13px;
-    line-height: 1.45;
+    line-height: 1.48;
     user-select: none;
     overflow-x: hidden;
   }
 
-  /* Custom macOS-style slim scrollbars */
+  button, input, select { font-family: inherit; }
+  button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  /* Slim Scrollbars */
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.28); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.48); border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.30); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.52); border: 2px solid transparent; background-clip: content-box; }
 
-  /* Unified macOS Glass Toolbar */
+  /* Codex-Style Top Glass Header */
   .toolbar {
     position: sticky; top: 0; z-index: 40;
     background: var(--surface-glass);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
     border-bottom: 1px solid var(--border);
   }
   .toolbar-inner {
-    max-width: 1120px; margin: 0 auto;
-    padding: 11px 22px;
+    max-width: 1280px; margin: 0 auto;
+    padding: 10px clamp(16px, 2.2vw, 28px);
     display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
   }
-  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
   .app-icon {
-    width: 36px; height: 36px; border-radius: 9px; flex-shrink: 0;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0,0,0,0.08);
-    object-fit: cover;
+    width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.16));
   }
   .brand-title {
     display: flex; align-items: center; gap: 8px;
-    font-size: 15.5px; font-weight: 650; letter-spacing: -0.02em; color: var(--text);
+    font-size: 15.5px; font-weight: 680; letter-spacing: -0.02em; color: var(--text);
   }
   .ver-pill {
-    font-size: 10.5px; font-weight: 600; color: var(--text-3);
-    background: var(--surface-subtle); border: 1px solid var(--border);
-    padding: 1px 7px; border-radius: 999px; font-variant-numeric: tabular-nums;
+    font-size: 10.5px; font-weight: 650;
+    color: var(--blue-text);
+    background: var(--blue-tint);
+    border: 1px solid var(--blue-border);
+    padding: 1px 7.5px; border-radius: 999px;
+    font-variant-numeric: tabular-nums;
   }
   .brand-status {
-    display: flex; align-items: center; gap: 6px;
-    font-size: 12px; color: var(--text-3); margin-top: 1px;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 550; color: var(--text-3); margin-top: 2px;
   }
   .status-dot {
-    width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
-    background: var(--green); box-shadow: 0 0 0 3px var(--green-tint);
+    width: 7.5px; height: 7.5px; border-radius: 50%; flex-shrink: 0;
+    background: var(--green);
+    box-shadow: 0 0 0 3.5px var(--green-tint);
   }
-  .status-dot.paused { background: var(--orange); box-shadow: 0 0 0 3px var(--orange-tint); }
-  .status-dot.err { background: var(--red); box-shadow: 0 0 0 3px var(--red-tint); }
+  .status-dot.paused { background: var(--orange); box-shadow: 0 0 0 3.5px var(--orange-tint); }
+  .status-dot.err { background: var(--red); box-shadow: 0 0 0 3.5px var(--red-tint); }
+  #statusDot:not(.paused):not(.err) + #statusText { color: var(--green-text); }
+  #statusDot.paused + #statusText { color: var(--orange-text); }
+  #statusDot.err + #statusText { color: var(--red-text); }
 
-  .toolbar-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-  /* macOS Native Buttons */
+  /* Two-State Light/Dark Pill Switch */
+  .theme-pill {
+    display: inline-flex; align-items: center; padding: 2px; gap: 2px;
+    background: var(--segment-track); border: 1px solid var(--border);
+    border-radius: 9px; height: 32px;
+  }
+  .theme-opt {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 26px; padding: 0 9px; border-radius: 7px; border: none;
+    background: transparent; color: var(--text-3);
+    font-size: 11.8px; font-weight: 580; cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .theme-opt:hover { color: var(--text); }
+  .theme-opt.active {
+    background: var(--segment-thumb); color: var(--text); font-weight: 640;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+  }
+  .theme-opt svg { width: 13px; height: 13px; }
+
+  /* Crisp Codex Buttons */
   .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    height: 30px; padding: 0 11px; border-radius: 8px;
-    font-size: 12.2px; font-weight: 500; font-family: inherit;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5.5px;
+    height: 32px; padding: 0 12px; border-radius: 8.5px;
+    font-size: 12.4px; font-weight: 560;
     border: 1px solid var(--border-strong);
     background: var(--surface); color: var(--text);
     box-shadow: var(--shadow-btn);
@@ -105,28 +228,34 @@
   }
   .btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
   .btn:active { transform: scale(0.98); }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+  .btn:disabled { opacity: 0.48; cursor: not-allowed; transform: none; }
   .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
-  .btn-icon { width: 30px; padding: 0; }
+  .btn-icon { width: 32px; padding: 0; }
 
   .btn-primary {
     background: var(--blue); border-color: transparent; color: #FFFFFF;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+    box-shadow: 0 1px 3px rgba(37, 99, 235, 0.30), inset 0 0.5px 0 rgba(255, 255, 255, 0.25);
   }
   .btn-primary:hover { background: var(--blue-hover); color: #FFFFFF; }
 
+  .btn-success {
+    background: var(--green); border-color: transparent; color: #FFFFFF;
+    box-shadow: 0 1px 3px rgba(16, 185, 129, 0.28);
+  }
+  .btn-success:hover { filter: brightness(0.95); color: #FFFFFF; }
+
   .btn-tinted {
-    background: var(--blue-tint); border-color: transparent; color: var(--blue); box-shadow: none;
+    background: var(--blue-tint); border-color: var(--blue-border); color: var(--blue-text); box-shadow: none;
   }
   .btn-tinted:hover { background: var(--blue-tint-hover); }
 
   .btn-warn {
-    background: var(--orange-tint); border-color: transparent; color: var(--orange-text); box-shadow: none;
+    background: var(--orange-tint); border-color: var(--orange-border); color: var(--orange-text); box-shadow: none;
   }
   .btn-warn:hover { filter: brightness(0.96); }
 
   .btn-danger-soft {
-    background: var(--red-tint); border-color: transparent; color: var(--red-text); box-shadow: none;
+    background: var(--red-tint); border-color: var(--red-border); color: var(--red-text); box-shadow: none;
   }
   .btn-danger-soft:hover { background: var(--red-tint-hover); }
 
@@ -135,31 +264,31 @@
   }
   .btn-ghost:hover { background: var(--surface-subtle); color: var(--text); }
 
-  .btn-sm { height: 26px; padding: 0 9px; font-size: 11.8px; border-radius: 7px; }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7.5px; }
   .btn-sm svg { width: 13px; height: 13px; }
 
   .upd-badge {
-    position: absolute; top: -3px; right: -3px; width: 8px; height: 8px;
+    position: absolute; top: -3px; right: -3px; width: 8.5px; height: 8.5px;
     border-radius: 50%; background: var(--red); border: 1.5px solid var(--surface);
     display: none;
   }
 
-  /* Main Container */
+  /* Main Cascading Container */
   .container {
-    max-width: 1120px; margin: 0 auto;
-    padding: 16px 22px 30px;
-    display: flex; flex-direction: column; gap: 18px;
+    max-width: 1280px; margin: 0 auto;
+    padding: 16px clamp(16px, 2.2vw, 28px) 32px;
+    display: flex; flex-direction: column; gap: 16px;
   }
 
-  /* Slim macOS Status Ribbon */
+  /* Telemetry Strip */
   .status-ribbon {
-    display: grid; grid-template-columns: repeat(4, 1fr);
+    display: grid; grid-template-columns: 1.05fr 1.55fr 1.15fr 0.95fr;
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 14px; box-shadow: var(--shadow-card); overflow: hidden;
   }
-  @media (max-width: 820px) { .status-ribbon { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 860px) { .status-ribbon { grid-template-columns: repeat(2, 1fr); } }
   .metric {
-    padding: 11px 16px; position: relative; min-width: 0;
+    padding: 12px 18px; position: relative; min-width: 0;
     transition: background 0.14s ease;
   }
   .metric:not(:last-child)::after {
@@ -169,88 +298,176 @@
   .metric.clickable { cursor: pointer; }
   .metric.clickable:hover { background: var(--surface-hover); }
   .metric-k {
-    font-size: 11px; font-weight: 500; color: var(--text-3);
-    display: flex; align-items: center; gap: 5px; margin-bottom: 3px;
+    font-size: 11.3px; font-weight: 600; color: var(--text-3);
+    display: flex; align-items: center; gap: 6px; margin-bottom: 3px;
   }
+  .metric-dot { width: 6.5px; height: 6.5px; border-radius: 50%; flex-shrink: 0; }
+  .metric-dot.green { background: var(--green); }
+  .metric-dot.blue { background: var(--blue); }
+  .metric-dot.purple { background: var(--purple); }
+  .metric-dot.orange { background: var(--orange); }
   .metric-v {
-    font-size: 14.5px; font-weight: 650; color: var(--text); letter-spacing: -0.01em;
+    font-size: 15.5px; font-weight: 680; color: var(--text); letter-spacing: -0.015em;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    font-variant-numeric: tabular-nums;
+    font-variant-numeric: tabular-nums; line-height: 1.4;
   }
-  .metric-v.accent { color: var(--blue); font-size: 13px; font-weight: 600; }
+  .metric-v.accent { color: var(--blue-text); }
   .metric-sub {
-    font-size: 11px; color: var(--text-3); margin-top: 2px;
+    font-size: 11.5px; color: var(--text-3); margin-top: 2px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     font-variant-numeric: tabular-nums;
   }
+  .signal-ok { color: var(--green-text) !important; font-weight: 600; }
+  .signal-bad { color: var(--red-text) !important; font-weight: 600; }
+  .signal-warn { color: var(--orange-text) !important; font-weight: 600; }
+  .speed-down { color: var(--green-text); }
+  .speed-up { color: var(--blue-text); margin-left: 8px; }
 
-  /* Section Header */
+  /* Cascading Level Headers (01 -> 02 -> 03) */
   .sec-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     flex-wrap: wrap; margin-bottom: 10px; padding: 0 2px;
   }
   .sec-title-wrap { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .step-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 22px; min-width: 28px; padding: 0 7px; border-radius: 7px;
+    font-size: 11px; font-weight: 750; letter-spacing: 0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .step-badge.s1 { background: var(--blue); color: #FFFFFF; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28); }
+  .step-badge.s2 { background: var(--green); color: #FFFFFF; box-shadow: 0 2px 6px rgba(16, 185, 129, 0.28); }
+  .step-badge.s3 { background: var(--purple); color: #FFFFFF; box-shadow: 0 2px 6px rgba(99, 102, 241, 0.28); }
   .sec-title {
-    font-size: 15px; font-weight: 650; letter-spacing: -0.02em; color: var(--text);
+    font-size: 14.8px; font-weight: 680; letter-spacing: -0.02em; color: var(--text);
   }
   .layer-pill {
     display: inline-flex; align-items: center; gap: 5px;
-    font-size: 11px; font-weight: 550; padding: 2.5px 9px; border-radius: 999px;
-    background: var(--blue-tint); color: var(--blue);
+    font-size: 11.2px; font-weight: 620; padding: 2.5px 9px; border-radius: 999px;
+    background: var(--blue-tint); color: var(--blue-text); border: 1px solid var(--blue-border);
   }
-  .layer-pill.green { background: var(--green-tint); color: var(--green-text); }
-  .sec-hint { font-size: 11.5px; color: var(--text-3); }
+  .layer-pill.green { background: var(--green-tint); color: var(--green-text); border-color: var(--green-border); }
+  .layer-pill.warn { background: var(--orange-tint); color: var(--orange-text); border-color: var(--orange-border); }
+  .layer-pill.bad { background: var(--red-tint); color: var(--red-text); border-color: var(--red-border); }
+  .sec-hint { font-size: 11.8px; color: var(--text-3); }
 
-  /* MIDDLE LAYER: Country-Locked Route Cards */
-  .routes-grid {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 13px;
-  }
-  @media (max-width: 920px) { .routes-grid { grid-template-columns: repeat(2, 1fr); } }
-  @media (max-width: 640px) { .routes-grid { grid-template-columns: 1fr; } }
-
-  .route-card {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 16px; padding: 15px 16px;
+  /* LEVEL 01: Parent VPN Channel & Sub-Subscription Card */
+  .parent-channel-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--blue);
+    border-radius: 14px;
+    padding: 13px 16px;
     box-shadow: var(--shadow-card);
     display: flex; flex-direction: column; gap: 11px;
+  }
+  .parent-top-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .parent-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .parent-pickers {
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap; flex: 1; min-width: 280px;
+  }
+  .parent-step-label {
+    font-size: 11.5px; font-weight: 620; color: var(--text-2);
+    background: var(--surface-subtle); border: 1px solid var(--divider);
+    padding: 4px 9px; border-radius: 7px; white-space: nowrap;
+  }
+  .cascade-arrow { color: var(--blue); font-weight: 700; font-size: 13px; flex-shrink: 0; }
+  .parent-pickers select.mac-select.ch-sel { width: clamp(180px, 20vw, 245px); }
+  .parent-pickers select.mac-select.sub-sel { flex: 1; min-width: 210px; }
+
+  .quota-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.3px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+    background: var(--green-tint); color: var(--green-text); border: 1px solid var(--green-border);
+  }
+  .quota-chip.bad { background: var(--red-tint); color: var(--red-text); border-color: var(--red-border); }
+  .quota-chip.warn { background: var(--orange-tint); color: var(--orange-text); border-color: var(--orange-border); }
+
+  .health-alert {
+    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 13px; border-radius: 10px;
+    background: var(--red-tint); border: 1px solid var(--red-border);
+    color: var(--red-text); font-size: 12.3px; font-weight: 580;
+  }
+  .health-alert.warn {
+    background: var(--orange-tint); border-color: var(--orange-border);
+    color: var(--orange-text);
+  }
+  .health-alert.show { display: flex; }
+
+  /* LEVEL 02: Country-Locked Route Cards */
+  .routes-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+  }
+  @media (max-width: 960px) { .routes-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 620px) { .routes-grid { grid-template-columns: 1fr; } }
+
+  .route-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--green);
+    border-radius: 15px;
+    padding: 15px 16px;
+    box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; gap: 11px; min-width: 0;
     transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
   }
-  .route-card:hover { box-shadow: var(--shadow-card-hover); }
+  .route-card:hover { box-shadow: var(--shadow-card-hover); transform: translateY(-1px); }
+  .route-card.state-slow { border-top-color: var(--orange); }
+  .route-card.state-bad { border-top-color: var(--red); }
+  .route-card.state-idle { border-top-color: var(--border-strong); }
 
-  .rc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .rc-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .rc-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .rc-squircle {
-    width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+    width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center; color: #FFFFFF;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12), inset 0 0.5px 0 rgba(255,255,255,0.35);
+    background: linear-gradient(135deg, #6366F1, #4F46E5);
+    box-shadow: 0 3px 9px rgba(79, 70, 229, 0.25), inset 0 0.5px 0 rgba(255,255,255,0.35);
   }
-  .rc-squircle {background:var(--text);color:var(--surface);box-shadow:none}
+  .rc-squircle.gpt {
+    background: linear-gradient(135deg, #10B981, #059669);
+    box-shadow: 0 3px 9px rgba(16, 185, 129, 0.28), inset 0 0.5px 0 rgba(255,255,255,0.35);
+  }
+  .rc-squircle.gemini {
+    background: linear-gradient(135deg, #3B82F6, #6366F1);
+    box-shadow: 0 3px 9px rgba(59, 130, 246, 0.28), inset 0 0.5px 0 rgba(255,255,255,0.35);
+  }
+  .rc-squircle.browser {
+    background: linear-gradient(135deg, #0EA5E9, #0284C7);
+    box-shadow: 0 3px 9px rgba(14, 165, 233, 0.28), inset 0 0.5px 0 rgba(255,255,255,0.35);
+  }
   .rc-squircle svg { width: 18px; height: 18px; }
 
   .rc-name-wrap { min-width: 0; }
   .rc-name {
-    font-size: 14px; font-weight: 650; letter-spacing: -0.015em; color: var(--text);
+    font-size: 14.2px; font-weight: 680; letter-spacing: -0.015em; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .rc-apps {
-    display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 3px;
+    display: flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+    overflow: hidden; white-space: nowrap; margin-top: 2px; max-width: 100%;
   }
   .app-chip {
-    font-size: 10.5px; color: var(--text-3);
-    background: var(--surface-subtle); padding: 1px 6px; border-radius: 5px;
-    font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    font-size: 11px; color: var(--text-3);
+    overflow: hidden; text-overflow: ellipsis; min-width: 0;
   }
+  .app-chip + .app-chip::before { content: "· "; color: var(--border-strong); }
 
   .latency-pill {
-    display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
-    font-size: 11px; font-weight: 600; padding: 3px 8.5px; border-radius: 999px;
-    background: var(--green-tint); color: var(--green-text);
+    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+    font-size: 11.4px; font-weight: 640; padding: 3px 9px; border-radius: 999px;
+    background: var(--green-tint); color: var(--green-text); border: 1px solid var(--green-border);
     font-variant-numeric: tabular-nums;
   }
-  .latency-pill.slow { background: var(--orange-tint); color: var(--orange-text); }
-  .latency-pill.bad { background: var(--red-tint); color: var(--red-text); }
-  .latency-pill.idle { background: var(--surface-subtle); color: var(--text-3); }
-  .latency-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .latency-pill.slow { background: var(--orange-tint); color: var(--orange-text); border-color: var(--orange-border); }
+  .latency-pill.bad { background: var(--red-tint); color: var(--red-text); border-color: var(--red-border); }
+  .latency-pill.idle { background: var(--surface-subtle); color: var(--text-3); border-color: var(--border); }
+  .latency-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: currentColor; }
 
   /* Locked Country Strip inside Card */
   .country-lock-bar {
@@ -260,47 +477,52 @@
   }
   .country-lock-left {
     display: flex; align-items: center; gap: 7px; min-width: 0;
-    font-size: 12px; font-weight: 600; color: var(--text);
+    font-size: 12.2px; font-weight: 640; color: var(--text);
   }
+  .lock-icon-mini { width: 12.5px; height: 12.5px; color: var(--blue); flex-shrink: 0; }
   .country-lock-count {
-    font-size: 11px; font-weight: 500; color: var(--text-3);
-  }
-  .country-edit-link {
-    font-size: 11px; font-weight: 550; color: var(--blue);
-    background: transparent; border: none; padding: 2px 6px; border-radius: 6px;
-    cursor: pointer; font-family: inherit; flex-shrink: 0; transition: background 0.14s;
-  }
-  .country-edit-link:hover { background: var(--blue-tint); }
-
-  /* Current Fixed Node Well */
-  .node-well {
-    padding: 9px 11px; border-radius: 10px;
-    background: var(--surface-subtle);
-    display: flex; flex-direction: column; gap: 4px;
-  }
-  .node-well-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    font-size: 11px; color: var(--text-3);
-  }
-  .node-tier {
-    font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
-    background: var(--blue-tint); color: var(--blue);
-  }
-  .node-tier.edge { background: var(--surface); color: var(--text-3); border: 1px solid var(--border); }
-  .node-well-name {
-    font-size: 13px; font-weight: 600; color: var(--text);
+    font-size: 11.2px; font-weight: 520; color: var(--text-3);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .country-edit-link {
+    font-size: 11.4px; font-weight: 600; color: var(--blue-text);
+    background: var(--blue-tint); border: 1px solid transparent;
+    padding: 2.5px 8px; border-radius: 6.5px;
+    cursor: pointer; flex-shrink: 0; transition: all 0.14s;
+  }
+  .country-edit-link:hover { background: var(--blue-tint-hover); border-color: var(--blue-border); }
 
-  /* Same-Country Switcher + Clean Lag Controls */
+  /* Current Pinned Node Well */
+  .node-well {
+    padding: 8px 10px; border-radius: 9.5px;
+    background: var(--bg); border: 1px solid var(--divider);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .node-well-left { min-width: 0; flex: 1; }
+  .node-well-k { font-size: 10.6px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.02em; }
+  .node-well-name {
+    font-size: 12.8px; font-weight: 640; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px;
+  }
+  .node-well-name.bad { color: var(--red-text); }
+  .node-tier {
+    font-size: 10.4px; font-weight: 650; padding: 2px 7px; border-radius: 6px; flex-shrink: 0;
+    background: var(--blue-tint); color: var(--blue-text); border: 1px solid var(--blue-border);
+  }
+  .node-tier.edge { background: var(--surface); color: var(--text-3); border-color: var(--border); }
+  .node-tier.indep { background: var(--purple-tint); color: var(--purple-text); border-color: var(--purple-border); }
+
+  /* Same-Country Switcher + Clear Lag Controls */
   .rc-controls {
     display: flex; align-items: center; gap: 7px; margin-top: auto;
+    padding-top: 2px;
   }
+  .card-node-sel { flex: 1; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 
-  /* macOS Native-styled Select & Input */
+  /* Native-styled Select & Input */
   select.mac-select, input.mac-input {
-    height: 30px; border-radius: 8px; padding: 0 9px;
-    font-size: 12.2px; font-family: inherit;
+    height: 32px; border-radius: 8.5px; padding: 0 10px;
+    font-size: 12.4px;
     background: var(--input-bg); color: var(--text);
     border: 1px solid var(--border-strong);
     outline: none; transition: border-color 0.14s, box-shadow 0.14s;
@@ -308,7 +530,7 @@
   select.mac-select {
     padding-right: 26px; cursor: pointer;
     appearance: none; -webkit-appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2386868B' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 8px center;
     min-width: 0;
   }
@@ -316,74 +538,79 @@
     border-color: var(--blue);
     box-shadow: 0 0 0 3px var(--blue-tint);
   }
-  .rc-controls select.mac-select { flex: 1; }
 
-  /* SVG Flag Badge */
+  /* Full-Color Crisp SVG Country Flags */
   .flag-svg {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 20px; height: 14px; border-radius: 3px; overflow: hidden; flex-shrink: 0;
-    box-shadow: 0 0 0 0.6px rgba(0, 0, 0, 0.14);
+    width: 21px; height: 15px; border-radius: 3.5px; overflow: hidden; flex-shrink: 0;
+    box-shadow: 0 0 0 0.7px rgba(15, 23, 42, 0.16);
   }
-  .flag-svg svg { width: 20px; height: 14px; display: block; }
+  .flag-svg svg { width: 21px; height: 15px; display: block; }
 
-  /* BOTTOM LAYER: Rule Lock Center */
+  /* LEVEL 03: Bottom Rule Lock & App Routing Center */
   .bottom-panel {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 16px; box-shadow: var(--shadow-card);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--purple);
+    border-radius: 15px;
+    box-shadow: var(--shadow-card);
     overflow: hidden;
   }
   .bottom-head {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 11px 16px; border-bottom: 1px solid var(--divider);
+    padding: 12px 16px; border-bottom: 1px solid var(--divider);
     background: var(--surface);
   }
 
-  /* macOS Segmented Control */
+  /* Segmented Control */
   .segmented {
     display: inline-flex; align-items: center; gap: 2px; padding: 3px;
-    background: var(--segment-track); border-radius: 10px;
+    background: var(--segment-track); border: 1px solid var(--divider); border-radius: 10px;
   }
   .seg-btn {
     display: inline-flex; align-items: center; gap: 6px;
-    height: 27px; padding: 0 12px; border-radius: 7.5px; border: none;
+    height: 30px; padding: 0 12px; border-radius: 7.5px; border: none;
     background: transparent; color: var(--text-2);
-    font-size: 12.2px; font-weight: 550; font-family: inherit;
+    font-size: 12.5px; font-weight: 560;
     cursor: pointer; transition: all 0.16s ease; white-space: nowrap;
   }
   .seg-btn:hover { color: var(--text); }
   .seg-btn.active {
-    background: var(--segment-thumb); color: var(--text); font-weight: 600;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+    background: var(--segment-thumb); color: var(--text); font-weight: 650;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
   }
-  .seg-btn svg { width: 13.5px; height: 13.5px; }
+  .seg-btn.active svg { color: var(--blue); }
+  .seg-btn svg { width: 14px; height: 14px; }
   .seg-count {
-    font-size: 10.5px; font-weight: 600; padding: 0 5.5px; border-radius: 999px;
-    background: var(--segment-track); color: var(--text-3);
+    font-size: 10.6px; font-weight: 650; padding: 0.5px 6px; border-radius: 999px;
+    background: var(--surface-subtle); color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
-  .seg-btn.active .seg-count { background: var(--blue-tint); color: var(--blue); }
+  .seg-btn.active .seg-count { background: var(--blue-tint); color: var(--blue-text); }
 
   .tab-pane { padding: 14px 16px 16px; }
   .tab-pane.hidden { display: none; }
 
   /* Rule Composer Bar */
   .composer-bar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    display: grid; grid-template-columns: minmax(0, 1.05fr) 32px minmax(0, 0.95fr) minmax(0, 1.35fr) minmax(0, 0.85fr) auto;
+    align-items: center; gap: 8px;
     padding: 10px 12px; border-radius: 12px; margin-bottom: 12px;
     background: var(--surface-subtle); border: 1px solid var(--divider);
   }
-  .composer-bar select.mac-select { flex: 0 1 195px; }
-  .composer-bar input.mac-input.proc { width: 165px; font-family: ui-monospace, "SF Mono", Consolas, monospace; }
-  .composer-bar input.mac-input.note { width: 130px; flex: 1; min-width: 100px; }
+  .composer-bar > :is(input.mac-input, select.mac-select) { min-width: 0; width: 100%; }
+  .composer-bar input.proc { font-family: ui-monospace, "SF Mono", Consolas, monospace; }
+  @media (max-width: 860px) { .composer-bar { grid-template-columns: 1fr 32px 1fr; } }
+  @media (max-width: 580px) { .composer-bar { grid-template-columns: 1fr; } }
 
-  /* Clean macOS Table */
-  .table-wrap { max-height: 360px; overflow: auto; border-radius: 10px; border: 1px solid var(--divider); }
+  /* Clean Table */
+  .table-wrap { max-height: 360px; overflow: auto; border-radius: 11px; border: 1px solid var(--divider); }
   table.mac-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.mac-table thead th {
     position: sticky; top: 0; z-index: 2;
     background: var(--surface-subtle); color: var(--text-3);
-    font-size: 11.2px; font-weight: 600; text-align: left;
-    padding: 8px 12px; border-bottom: 1px solid var(--divider);
+    font-size: 11.4px; font-weight: 650; text-align: left;
+    padding: 8.5px 12px; border-bottom: 1px solid var(--divider);
   }
   table.mac-table tbody td {
     padding: 9px 12px; border-bottom: 1px solid var(--divider);
@@ -391,89 +618,93 @@
   }
   table.mac-table tbody tr:last-child td { border-bottom: none; }
   table.mac-table tbody tr:hover td { background: var(--surface-hover); }
-  table.mac-table tbody tr.editing-row td {
-    background: var(--blue-tint);
-  }
+  table.mac-table tbody tr.editing-row td { background: var(--blue-tint); }
 
-  .proc-cell { display: inline-flex; align-items: center; gap: 7px; font-family: ui-monospace, "SF Mono", Consolas, monospace; font-weight: 600; font-size: 12.3px; }
-  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
-  .live-dot.off { background: var(--border-strong); }
+  .proc-cell { display: inline-flex; align-items: center; gap: 7.5px; font-family: ui-monospace, "SF Mono", Consolas, monospace; font-weight: 620; font-size: 12.3px; }
+  .live-dot { width: 7.5px; height: 7.5px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2.5px var(--green-tint); flex-shrink: 0; }
+  .live-dot.off { background: var(--border-strong); box-shadow: none; }
 
   .target-badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 3px 9px; border-radius: 8px; font-size: 12px; font-weight: 550;
+    display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 3.5px 9.5px; border-radius: 8px; font-size: 12px; font-weight: 580;
     background: var(--surface-subtle); border: 1px solid var(--divider); color: var(--text);
+    max-width: 100%;
   }
-  .target-badge.direct { background: var(--green-tint); border-color: transparent; color: var(--green-text); }
-  .target-badge.node { background: var(--blue-tint); border-color: transparent; color: var(--blue); }
+  .target-badge.direct { background: var(--green-tint); border-color: var(--green-border); color: var(--green-text); }
+  .target-badge.node { background: var(--blue-tint); border-color: var(--blue-border); color: var(--blue-text); }
+  .target-badge.indep { background: var(--purple-tint); border-color: var(--purple-border); color: var(--purple-text); }
+  .target-badge.bad { background: var(--red-tint); border-color: var(--red-border); color: var(--red-text); }
   .target-country-tag {
-    font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
-    background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
+    font-size: 10.5px; font-weight: 640; padding: 1px 6px; border-radius: 5px;
+    background: var(--blue-tint); color: var(--blue-text);
   }
+  .row-actions { display: inline-flex; align-items: center; gap: 6px; }
 
-  .row-actions { display: inline-flex; align-items: center; gap: 5px; }
-
-  /* Route Country Lock Editor (Tab 2) */
+  /* Route Country Lock Editor */
   .lock-intro {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-    font-size: 12px; color: var(--text-2); margin-bottom: 12px;
+    font-size: 12.2px; color: var(--text-2); margin-bottom: 12px;
+    padding: 9px 12px; border-radius: 10px;
+    background: var(--blue-tint); border: 1px solid var(--blue-border);
   }
   .lock-list { display: flex; flex-direction: column; gap: 9px; margin-bottom: 14px; }
   .lock-row {
     display: grid;
-    grid-template-columns: minmax(175px, 1.15fr) minmax(150px, 0.95fr) minmax(210px, 1.35fr) auto;
+    grid-template-columns: minmax(175px, 1.12fr) minmax(165px, 0.98fr) minmax(215px, 1.38fr) auto;
     gap: 10px; align-items: center;
-    padding: 11px 13px; border-radius: 12px;
+    padding: 12px 14px; border-radius: 12px;
     background: var(--surface-subtle); border: 1px solid var(--divider);
     transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
   }
   @media (max-width: 900px) { .lock-row { grid-template-columns: 1fr 1fr; } }
   .lock-row.highlight {
     border-color: var(--blue);
-    box-shadow: 0 0 0 3px var(--blue-tint);
+    box-shadow: 0 0 0 3.5px var(--blue-tint);
     background: var(--surface);
   }
-  .lock-row.dirty { border-color: var(--blue); }
+  .lock-row.dirty { border-color: var(--orange); box-shadow: 0 0 0 2.5px var(--orange-tint); }
   .lock-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .lock-field label {
-    font-size: 10.8px; font-weight: 600; color: var(--text-3);
+    font-size: 11px; font-weight: 640; color: var(--text-3);
     display: flex; align-items: center; gap: 6px;
   }
   .builtin-tag {
-    font-size: 9.8px; padding: 0.5px 5px; border-radius: 4px;
-    background: var(--surface); border: 1px solid var(--border); color: var(--text-3);
+    font-size: 10px; font-weight: 620; padding: 0.5px 6px; border-radius: 5px;
+    background: var(--blue-tint); color: var(--blue-text);
   }
+  .builtin-tag.custom { background: var(--purple-tint); color: var(--purple-text); }
   .lock-row input.mac-input, .lock-row select.mac-select { width: 100%; }
-  .lock-row-btns { display: flex; align-items: flex-end; gap: 6px; padding-top: 17px; }
+  .lock-row-btns { display: flex; align-items: flex-end; gap: 6px; padding-top: 18px; }
 
   .add-line-box {
-    padding: 12px 13px; border-radius: 12px;
-    border: 1px dashed var(--border-strong); background: transparent;
+    padding: 13px 14px; border-radius: 12px;
+    border: 1.5px dashed var(--blue-border);
+    background: var(--surface-subtle);
   }
-  .add-line-title { font-size: 12.2px; font-weight: 600; color: var(--text); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+  .add-line-title { font-size: 12.5px; font-weight: 650; color: var(--text); margin-bottom: 9px; display: flex; align-items: center; gap: 6px; }
   .add-line-grid {
-    display: grid; grid-template-columns: minmax(160px, 1.1fr) minmax(145px, 0.9fr) minmax(200px, 1.3fr) auto;
-    gap: 8px; align-items: center;
+    display: grid; grid-template-columns: minmax(165px, 1.1fr) minmax(155px, 0.95fr) minmax(205px, 1.3fr) auto;
+    gap: 9px; align-items: center;
   }
   @media (max-width: 900px) { .add-line-grid { grid-template-columns: 1fr 1fr; } }
 
   /* Connections & Logs */
   .conns-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-  .search-wrap { position: relative; flex: 1; max-width: 320px; }
-  .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 13.5px; height: 13.5px; color: var(--text-3); pointer-events: none; }
-  .search-wrap input { width: 100%; padding-left: 29px; }
+  .search-wrap { position: relative; flex: 1; max-width: 340px; }
+  .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--text-3); pointer-events: none; }
+  .search-wrap input { width: 100%; padding-left: 30px; }
 
-  td.host-cell { color: var(--blue); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 11.8px; }
-  td.chain-cell { color: var(--green-text); font-size: 12px; font-weight: 500; }
+  td.host-cell { color: var(--blue-text); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 11.8px; }
+  td.chain-cell { color: var(--green-text); font-size: 12px; font-weight: 560; }
 
   .log-box {
     background: var(--code-bg); border: 1px solid var(--divider); border-radius: 10px;
     padding: 12px 14px; max-height: 340px; overflow: auto;
     font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 11.6px;
-    color: var(--text-2); line-height: 1.55; white-space: pre-wrap; user-select: text;
+    color: var(--text-2); line-height: 1.56; white-space: pre-wrap; user-select: text;
   }
 
-  /* macOS Sheet Modals */
+  /* Sheet Modals */
   .modal-backdrop {
     position: fixed; inset: 0; z-index: 90;
     background: var(--backdrop); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
@@ -493,249 +724,123 @@
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--divider);
   }
-  .modal-head h2 { font-size: 15px; font-weight: 650; letter-spacing: -0.015em; display: flex; align-items: center; gap: 7px; }
+  .modal-head h2 { font-size: 15.2px; font-weight: 680; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; }
 
-  .src-card {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 11px 13px; border-radius: 11px; margin-bottom: 8px;
-    background: var(--surface-subtle); border: 1px solid var(--divider);
-  }
-  .src-title { font-size: 12.8px; font-weight: 600; color: var(--text); }
-  .src-path { font-size: 11px; color: var(--text-3); margin-top: 2px; word-break: break-all; font-family: ui-monospace, Consolas, monospace; }
-
-  .setting-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 12px 0; border-bottom: 1px solid var(--divider);
-  }
-  .setting-row:last-of-type { border-bottom: none; }
-  .setting-name { font-size: 13px; font-weight: 600; color: var(--text); }
-  .setting-desc { font-size: 11.5px; color: var(--text-3); margin-top: 2px; line-height: 1.45; }
-
-  /* Authentic iOS / macOS Toggle Switch */
-  .mac-switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
-  .mac-switch input { opacity: 0; width: 0; height: 0; }
-  .mac-slider {
-    position: absolute; inset: 0; border-radius: 999px; cursor: pointer;
-    background: rgba(120, 120, 120, 0.28); transition: background 0.2s ease;
-  }
-  .mac-slider::before {
-    content: ""; position: absolute; left: 2px; top: 2px;
-    width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.22), 0 0.5px 1px rgba(0,0,0,0.1);
-    transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-  .mac-switch input:checked + .mac-slider { background: var(--green); }
-  .mac-switch input:checked + .mac-slider::before { transform: translateX(18px); }
-
-  /* Parent VPN Channel & Multi-Subscription Bar (Master Layer) */
-  .parent-channel-card {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 16px; padding: 13px 16px;
-    box-shadow: var(--shadow-card);
-    display: flex; flex-direction: column; gap: 10px;
-  }
-  .parent-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-  }
-  .parent-pickers {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 280px;
-  }
-  .parent-step-label {
-    font-size: 11px; font-weight: 600; color: var(--text-3);
-    background: var(--surface-subtle); border: 1px solid var(--divider);
-    padding: 3px 8px; border-radius: 7px; white-space: nowrap;
-  }
-  .parent-pickers select.mac-select.ch-sel { width: 185px; }
-  .parent-pickers select.mac-select.sub-sel { flex: 1; min-width: 220px; max-width: 390px; }
-  .quota-chip {
-    display: inline-flex; align-items: center; gap: 5px;
-    font-size: 11.2px; font-weight: 550; padding: 2.5px 9px; border-radius: 999px;
-    background: var(--green-tint); color: var(--green-text);
-  }
-  .quota-chip.bad { background: var(--red-tint); color: var(--red-text); }
-  .quota-chip.warn { background: var(--orange-tint); color: var(--orange-text); }
-
-  .health-alert {
-    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 10px 13px; border-radius: 11px;
-    background: var(--red-tint); border: 1px solid var(--border-strong);
-    color: var(--red-text); font-size: 12.2px; font-weight: 550;
-  }
-  .health-alert.warn {
-    background: var(--orange-tint); border-color: var(--border-strong);
-    color: var(--orange-text);
-  }
-  .health-alert.show { display: flex; }
-
-  /* Master-Detail macOS Sheet for VPN Channels & Sub-Subscriptions */
-  .modal-sheet.wide { width: 820px; max-width: 94vw; padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: 86vh; }
-  .modal-sheet.wide .modal-head { padding: 15px 20px 12px; margin-bottom: 0; }
-  .master-detail { display: grid; grid-template-columns: 230px 1fr; min-height: 440px; max-height: calc(86vh - 108px); overflow: hidden; }
-  @media (max-width: 720px) { .master-detail { grid-template-columns: 1fr; } }
+  /* Master-Detail VPN Channels Sheet */
+  .modal-sheet.wide { width: 860px; max-width: 94vw; padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: 86vh; }
+  .modal-sheet.wide .modal-head { padding: 14px 20px 12px; margin-bottom: 0; }
+  .master-detail { display: grid; grid-template-columns: 225px minmax(0, 1fr); height: min(550px, 66vh); overflow: hidden; }
+  @media (max-width: 720px) { .master-detail { grid-template-columns: 1fr; grid-template-rows: 160px 1fr; } }
   .md-sidebar {
     background: var(--surface-subtle); border-right: 1px solid var(--divider);
     padding: 12px 10px; display: flex; flex-direction: column; gap: 5px; overflow-y: auto;
   }
   .md-side-title {
-    font-size: 10.8px; font-weight: 650; color: var(--text-3);
+    font-size: 11px; font-weight: 680; color: var(--text-3);
     padding: 2px 8px 6px; letter-spacing: 0.02em;
   }
   .ch-item {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; border-radius: 9px; border: none; background: transparent;
-    color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 550;
-    cursor: pointer; text-align: left; transition: background 0.14s;
+    padding: 8.5px 10px; border-radius: 9.5px; border: 1px solid transparent; background: transparent;
+    color: var(--text); font-size: 12.6px; font-weight: 560;
+    cursor: pointer; text-align: left; transition: all 0.14s;
   }
-  .ch-item:hover { background: var(--segment-track); }
-  .ch-item.selected { background: var(--blue); color: #FFFFFF; }
-  .ch-item-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .ch-item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ch-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
-  .ch-dot.off { background: var(--text-3); opacity: 0.45; }
-  .ch-item.selected .ch-dot { background: #FFFFFF; opacity: 1; }
+  .ch-item:hover { background: var(--surface-hover); }
+  .ch-item.selected { background: var(--blue); color: #FFFFFF; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28); }
+  .ch-item-left { display: flex; align-items: center; gap: 7.5px; min-width: 0; }
+  .ch-item-name { overflow-wrap: anywhere; }
+  .ch-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+  .ch-dot.off { background: var(--border-strong); }
+  .ch-item.selected .ch-dot { background: #4ADE80; }
+  .ch-item.selected .ch-dot.off { background: rgba(255, 255, 255, 0.55); }
   .ch-badge {
-    font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
-    background: var(--segment-track); color: var(--text-2); flex-shrink: 0;
+    font-size: 10.6px; font-weight: 640; padding: 1.5px 6.5px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text-2); flex-shrink: 0;
   }
-  .ch-badge.bad { background: var(--red-tint); color: var(--red-text); }
-  .ch-item.selected .ch-badge { background: rgba(255,255,255,0.22); color: #FFFFFF; }
+  .ch-badge.ok { background: var(--green-tint); border-color: var(--green-border); color: var(--green-text); }
+  .ch-badge.bad { background: var(--red-tint); border-color: var(--red-border); color: var(--red-text); }
+  .ch-item.selected .ch-badge { background: rgba(255,255,255,0.22); border-color: transparent; color: #FFFFFF; }
 
-  .md-detail { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
-  .md-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--divider); }
-  .md-detail-title { font-size: 14px; font-weight: 650; color: var(--text); }
+  .md-detail { padding: 15px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+  .md-detail > * { flex-shrink: 0; }
+  .md-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 9px; border-bottom: 1px solid var(--divider); }
+  .md-detail-title { font-size: 14.2px; font-weight: 680; color: var(--text); }
 
   .sub-card {
-    padding: 12px 14px; border-radius: 12px;
+    padding: 13px 14px; border-radius: 12px;
     background: var(--surface-subtle); border: 1px solid var(--divider);
-    display: flex; flex-direction: column; gap: 8px;
+    display: flex; flex-direction: column; gap: 9px; min-width: 0;
   }
-  .sub-card.active { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-tint); background: var(--surface); }
-  .sub-card.exhausted { border-color: var(--border-strong); }
-  .sub-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-  .sub-card-name { font-size: 13.2px; font-weight: 650; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sub-card.active { border-color: var(--blue); box-shadow: 0 0 0 2.5px var(--blue-tint); background: var(--surface); }
+  .sub-card.exhausted { border-color: var(--red-border); }
+  .sub-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .sub-card-name { font-size: 13.4px; font-weight: 660; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .sub-card-meta { font-size: 11.2px; color: var(--text-3); margin-top: 2px; word-break: break-all; }
   .quota-bar-wrap { display: flex; flex-direction: column; gap: 4px; }
-  .quota-bar-track { height: 5px; border-radius: 999px; background: var(--segment-track); overflow: hidden; }
+  .quota-bar-track { height: 6px; border-radius: 999px; background: var(--segment-track); overflow: hidden; }
   .quota-bar-fill { height: 100%; border-radius: 999px; background: var(--green); }
   .quota-bar-fill.warn { background: var(--orange); }
   .quota-bar-fill.bad { background: var(--red); }
-  .sub-countries { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .sub-countries { display: flex; align-items: center; gap: 5.5px; flex-wrap: wrap; }
   .country-mini {
-    display: inline-flex; align-items: center; gap: 4px;
-    font-size: 11px; color: var(--text-2);
+    display: inline-flex; align-items: center; gap: 4.5px;
+    font-size: 11.2px; font-weight: 540; color: var(--text-2);
     background: var(--surface); border: 1px solid var(--border);
-    padding: 1.5px 6.5px; border-radius: 6px;
+    padding: 2px 7px; border-radius: 6.5px;
   }
   .md-footer {
     padding: 10px 18px; border-top: 1px solid var(--divider); background: var(--surface-subtle);
-    font-size: 11.5px; color: var(--text-3); display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 11.6px; color: var(--text-3); display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
   .add-sub-form { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
   .form-field { display: flex; flex-direction: column; gap: 4px; }
-  .form-field label { font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+  .form-field label { font-size: 11.6px; font-weight: 620; color: var(--text-2); }
 
-  /* Floating macOS Toast */
+  /* Settings */
+  .appearance { padding: 4px 0 14px; border-bottom: 1px solid var(--divider); }
+  .mode-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 0; border-bottom: 1px solid var(--divider);
+  }
+  .setting-row:last-of-type { border-bottom: none; }
+  .setting-name { font-size: 13px; font-weight: 630; color: var(--text); }
+  .setting-desc { font-size: 11.6px; color: var(--text-3); margin-top: 2px; line-height: 1.45; }
+
+  /* Toggle Switch */
+  .mac-switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
+  .mac-switch input { opacity: 0; width: 0; height: 0; }
+  .mac-slider {
+    position: absolute; inset: 0; border-radius: 999px; cursor: pointer;
+    background: var(--border-strong); transition: background 0.2s ease;
+  }
+  .mac-slider::before {
+    content: ""; position: absolute; left: 2px; top: 2px;
+    width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+    transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .mac-switch input:checked + .mac-slider { background: var(--green); }
+  .mac-switch input:checked + .mac-slider::before { transform: translateX(18px); }
+
+  /* Toast */
   .toast {
     position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(10px);
     background: var(--toast-bg); color: var(--toast-text);
     backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-    padding: 9px 16px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+    padding: 9px 17px; border-radius: 999px; font-size: 12.6px; font-weight: 560;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
     opacity: 0; pointer-events: none; transition: all 0.22s ease; z-index: 200;
     max-width: 86vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-
   .empty-state { text-align: center; padding: 26px 12px; color: var(--text-3); font-size: 12.5px; }
-  /* Monochrome controls use text and shape to distinguish warning states. */
-  .app-icon,.flag-svg {filter:grayscale(1)}
-  .app-icon {box-shadow:none}
-  .btn-primary,.btn-primary:hover,.ch-item.selected,.ch-item.selected .ch-badge {color:var(--surface)}
-  .ch-item.selected .ch-dot,.mac-switch input:checked + .mac-slider:before {background:var(--surface)}
-  .mac-switch input:focus-visible + .mac-slider {outline:2px solid var(--text);outline-offset:2px}
-  .ch-item.selected .ch-badge {background:transparent}
-  .latency-pill.bad,.quota-chip.bad,.health-alert.show {border:1px dashed var(--text-3);font-weight:600}
-  .latency-pill.bad .latency-dot {border-radius:1px;transform:rotate(45deg)}
-  .status-dot.err {border-radius:1px}
-  .btn-danger-soft {background:none;border-color:var(--border)}
-  .btn-danger-soft:hover {border-color:var(--text)}
-  .ch-item-name {white-space:normal;text-align:left;overflow-wrap:anywhere}
-  .sub-card-top {flex-wrap:wrap}
-  .rc-apps {max-width:100%}
-  .rc-name {text-overflow:ellipsis}
-  button, input, select {font-family:inherit}
-  button:focus-visible {outline:2px solid var(--blue);outline-offset:3px}
-  .toolbar-inner,.container {max-width:1320px;padding-inline:clamp(14px,2.1vw,30px)}
-  .container {gap:16px}
-  .status-ribbon {grid-template-columns:1.1fr 1.55fr 1fr 1fr}
-  .metric {padding:14px 20px}
-  .metric-v,.metric-v.accent {font-size:17px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.55}
-  .metric-k,.metric-sub,.sec-hint,.country-edit-link,.setting-desc,.parent-step-label {font-size:12px}
-  .parent-step-label {padding:0;border:none;background:none}
-  .parent-pickers {gap:12px;flex-wrap:nowrap}
-  .parent-pickers select.mac-select.ch-sel {width:clamp(176px,20vw,248px)}
-  .parent-pickers select.mac-select.sub-sel {min-width:100px;max-width:none}
-  .parent-row {display:grid;grid-template-columns:minmax(0,1fr) auto}
-  .parent-row>div:last-child {justify-content:flex-end}
-  .parent-channel-card {margin-top:-5px;padding:12px 18px}
-  .parent-row .btn {height:32px;padding-inline:14px;font-size:13px}
-  .parent-row .btn-tinted {color:white;background:var(--blue)}
-  [data-theme=dark] .parent-row .btn-tinted {color:var(--bg)}
-  .routes-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
-  .route-card {min-width:0;gap:14px;padding:16px}
-  .route-card:hover {border-color:color-mix(in srgb,var(--blue) 45%,var(--border))}
-  .rc-name {font-size:14px}
-  .rc-top {align-items:center}
-  .rc-apps {flex-wrap:nowrap;overflow:hidden;white-space:nowrap}
-  .app-chip {overflow:hidden;text-overflow:ellipsis;min-width:0;background:none;padding:0;font:11px 'Segoe UI',sans-serif}
-  .app-chip + .app-chip:before {content:'· ';color:var(--text-3)}
-  .country-lock-bar {background:none;border:none;padding:0}
-  .country-lock-left,.country-lock-count {font-size:12px}
-  .upstream {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font:600 14px Consolas,monospace;color:var(--text)}
-  .rc-controls {border-top:1px solid var(--divider);padding-top:12px}
-  .rc-controls .btn {font-size:12px;padding:0 9px}
-  .latency-pill {font-size:12px}
-  .btn,select.mac-select,input.mac-input {height:32px}
-  .btn-sm {height:27px}
-  .seg-btn {height:32px;font-size:13px}
-  .composer-bar {display:grid;grid-template-columns:minmax(0,1.1fr) 32px 1fr 1.35fr .9fr auto}
-  .composer-bar>:is(input.mac-input,select.mac-select) {min-width:0!important;width:100%!important}
-  .md-detail,.sub-card,.md-sidebar,.sub-card-top>div {min-width:0;overflow-wrap:anywhere}
-  .master-detail {min-height:0;height:min(540px,65vh);grid-template-columns:205px minmax(0,1fr)}
-  .md-detail>* {flex-shrink:0}
-  .appearance {padding:6px 0 15px;border-bottom:1px solid var(--divider)}
-  .mode-row {display:flex;align-items:center;justify-content:space-between}
-  .mode-row button {min-width:76px;justify-content:center}
-  @media(max-width:1060px){
-    .route-card {padding:12px}
-    .metric {padding:10px 12px}
-    .metric-v,.metric-v.accent {font-size:15px}
-    .rc-id {gap:7px}
-    .rc-top {gap:4px}
-    .rc-name {font-size:13px}
-    .latency-pill {font-size:11px;padding:3px 5px}
-    .parent-row:has(#activeQuotaChips:not(:empty)) {grid-template-columns:1fr}
-    .parent-row>div:last-child {justify-content:space-between}
-    .sec-hint#probeHint {display:none}
-    .rc-controls .btn svg {display:none}
-  }
-  @media(max-width:790px){
-    .routes-grid,.status-ribbon {grid-template-columns:repeat(2,minmax(0,1fr))}
-    .composer-bar {grid-template-columns:1fr 32px 1fr}
-    .parent-row {grid-template-columns:1fr}
-    .toolbar-actions {gap:4px}
-    .bottom-head {overflow-x:auto}
-  }
-  @media(max-width:580px){
-    .routes-grid,.composer-bar,.master-detail {grid-template-columns:1fr}
-    .parent-pickers {flex-wrap:wrap}
-    .master-detail {grid-template-rows:150px 1fr}
-  }
+  .berry-info { line-height: 1.75; font-size: 13px; color: var(--text-2); padding: 10px 0; }
 </style>
 </head>
 <body>
 
-<!-- Unified macOS Toolbar -->
+<!-- Codex-Style Top Header -->
 <header class="toolbar">
   <div class="toolbar-inner">
     <div class="brand">
@@ -743,7 +848,7 @@
       <div>
         <div class="brand-title">
           <span>IP出口稳定器</span>
-          <span class="ver-pill" id="verTag">v1.3.0</span>
+          <span class="ver-pill" id="verTag">v1.5.0</span>
         </div>
         <div class="brand-status">
           <span class="status-dot" id="statusDot"></span>
@@ -753,123 +858,165 @@
     </div>
     <div class="toolbar-actions">
       <button class="btn" id="btnProbe" onclick="probeNow()" title="只读测速，绝不切换 IP">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span>检测连通</span>
       </button>
       <button class="btn" id="btnUpdate" onclick="openUpdateModal()" title="检查 GitHub Releases 更新">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>检查更新</span>
         <span class="upd-badge" id="updDot"></span>
       </button>
       <button class="btn btn-warn" id="btnToggle" onclick="togglePause()">暂停代理</button>
-      <button class="btn btn-icon" id="btnTheme" onclick="toggleTheme()" title="切换白天 / 黑夜">
-        <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-      </button>
-      <button class="btn btn-icon" onclick="openSettingsModal()" title="客户端设置">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <div class="theme-pill" role="group" aria-label="亮暗主题切换">
+        <button class="theme-opt active" id="topThemeLight" onclick="setTheme('light',true)" title="切换为浅色主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <span>浅色</span>
+        </button>
+        <button class="theme-opt" id="topThemeDark" onclick="setTheme('dark',true)" title="切换为深色主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span>深色</span>
+        </button>
+      </div>
+      <button class="btn btn-icon" onclick="openSettingsModal()" title="客户端偏好设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
     </div>
   </div>
 </header>
 
 <main class="container">
-  <!-- Compact macOS Status Ribbon -->
+  <!-- Compact Telemetry Strip -->
   <section class="status-ribbon">
     <div class="metric">
-      <div class="metric-k">本地代理</div>
+      <div class="metric-k"><span class="metric-dot green"></span>本地代理端口</div>
       <div class="metric-v" id="kpiPort">127.0.0.1:7891</div>
       <div class="metric-sub" id="kpiSysProxy">系统代理：检查中...</div>
     </div>
-    <div class="metric clickable" onclick="openSourceModal()" title="点击切换节点来源">
-      <div class="metric-k">当前来源</div>
+    <div class="metric clickable" onclick="openSourceModal()" title="点击打开多 VPN 通道与订阅管理">
+      <div class="metric-k"><span class="metric-dot blue"></span>当前 VPN 通道与订阅</div>
       <div class="metric-v accent" id="kpiSource">自动扫描中...</div>
       <div class="metric-sub" id="kpiCountryCount">纯固定单 IP · 绝不自动跳 IP</div>
     </div>
     <div class="metric">
-      <div class="metric-k">代理恢复次数</div>
-      <div class="metric-v" id="kpiHijack">0 次</div>
+      <div class="metric-k"><span class="metric-dot purple"></span>实时代理速率 · 下行 / 上行</div>
+      <div class="metric-v" id="kpiHijack">—</div>
       <div class="metric-sub" id="kpiLastHijack">监听系统代理变化</div>
     </div>
     <div class="metric">
-      <div class="metric-k">最近连接</div>
+      <div class="metric-k"><span class="metric-dot orange"></span>活跃连接</div>
       <div class="metric-v" id="kpiConns">0 条</div>
       <div class="metric-sub" id="kpiUptime">运行 0 分钟</div>
     </div>
   </section>
 
-  <!-- PARENT LAYER: VPN Channel -> Sub-Subscription Selector (Master Layer) -->
+  <!-- LEVEL 01: Determine VPN Channel & Sub-Subscription -->
   <section class="parent-channel-card">
-    <div class="parent-row">
-      <div class="parent-pickers">
-        <span class="parent-step-label">VPN 通道</span>
-        <select class="mac-select ch-sel" id="quickChannelSel" onchange="onQuickChannelChange()" title="第一步：选择 VPN 通道（如 Clash Verge / 阡陌 / 自定义订阅库）"></select>
-        <span class="parent-step-label" id="sourceFieldLabel">订阅</span>
-        <select class="mac-select sub-sel" id="quickSubSel" onchange="onQuickSubChange()" title="第二步：选择该 VPN 通道下的具体机场小订阅"></select>
-        <button class="btn btn-primary btn-sm" id="btnQuickSwitch" onclick="applyQuickSwitch()" style="display:none">应用</button>
+    <div class="parent-top-line">
+      <div class="sec-title-wrap">
+        <span class="step-badge s1">01</span>
+        <h2 class="sec-title">确定 VPN 通道与订阅</h2>
+        <span class="layer-pill">先选通道 · 再选子订阅</span>
       </div>
       <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
         <span id="activeQuotaChips" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"></span>
-        <button class="btn btn-tinted btn-sm" onclick="openSourceModal()">管理订阅</button>
+        <button class="btn btn-tinted btn-sm" onclick="openSourceModal()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>管理多通道订阅</span>
+        </button>
+      </div>
+    </div>
+    <div class="parent-row">
+      <div class="parent-pickers">
+        <span class="parent-step-label">VPN 通道</span>
+        <select class="mac-select ch-sel" id="quickChannelSel" onchange="onQuickChannelChange()" title="第一步：选择 VPN 通道（Clash Verge / 阡陌星云 / 蓝莓加速 / 自定义订阅）"></select>
+        <span class="cascade-arrow">→</span>
+        <span class="parent-step-label" id="sourceFieldLabel">子订阅</span>
+        <select class="mac-select sub-sel" id="quickSubSel" onchange="onQuickSubChange()" title="第二步：选择该通道下的具体订阅"></select>
+        <button class="btn btn-primary btn-sm" id="btnQuickSwitch" onclick="applyQuickSwitch()" style="display:none">立即应用</button>
       </div>
     </div>
     <div class="health-alert" id="healthAlert">
       <span id="healthAlertText"></span>
-      <button class="btn btn-primary btn-sm" onclick="openSourceModal()">查看订阅</button>
+      <button class="btn btn-primary btn-sm" onclick="openSourceModal()">切换可用订阅</button>
     </div>
   </section>
 
-  <!-- MIDDLE LAYER: Same-Country Switching & Clear Lag -->
+  <!-- LEVEL 02: Country-Locked Exit Lines (Same-Country Switching & Clear Lag) -->
   <section>
     <div class="sec-head">
       <div class="sec-title-wrap">
-        <h2 class="sec-title">出口线路</h2>
-        <span id="routeSummary" class="layer-pill"></span>
+        <span class="step-badge s2">02</span>
+        <h2 class="sec-title">出口线路 · 定死国家与同国切换</h2>
+        <span id="routeSummary" class="layer-pill green">检测中</span>
       </div>
-      <span class="sec-hint" id="routeHint"></span>
+      <span class="sec-hint" id="routeHint">仅在锁定国家内手动换线或清卡顿 · 改国家请点「修改国家 ↓」</span>
     </div>
     <div class="routes-grid" id="routesGrid">
-      <div class="route-card"><div class="empty-state">正在读取固定出口线路...</div></div>
+      <div class="route-card state-idle"><div class="empty-state">正在读取固定出口线路...</div></div>
     </div>
   </section>
 
-  <!-- BOTTOM LAYER: Rule Lock Center -->
+  <!-- LEVEL 03: Bottom Country Lock Modification & Per-App Rules -->
   <section class="bottom-panel" id="bottomRulePanel">
     <div class="bottom-head">
-      <div class="segmented" role="tablist">
-        <button class="seg-btn active" id="seg-rules" onclick="switchTab('rules')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
-          <span>应用规则</span>
-          <span class="seg-count" id="cntRules">0</span>
-        </button>
-        <button class="seg-btn" id="seg-locks" onclick="switchTab('locks')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>线路设置</span>
-          <span class="seg-count" id="cntLocks">0</span>
-        </button>
-        <button class="seg-btn" id="seg-conns" onclick="switchTab('conns')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
-          <span>实时连接</span>
-          <span class="seg-count" id="cntConns">0</span>
-        </button>
-        <button class="seg-btn" id="seg-logs" onclick="switchTab('logs')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          <span>守护日志</span>
-        </button>
+      <div class="sec-title-wrap">
+        <span class="step-badge s3">03</span>
+        <div class="segmented" role="tablist">
+          <button class="seg-btn active" id="seg-locks" onclick="switchTab('locks')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>修改锁定国家</span>
+            <span class="seg-count" id="cntLocks">0</span>
+          </button>
+          <button class="seg-btn" id="seg-rules" onclick="switchTab('rules')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>应用分流规则</span>
+            <span class="seg-count" id="cntRules">0</span>
+          </button>
+          <button class="seg-btn" id="seg-conns" onclick="switchTab('conns')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+            <span>实时连接</span>
+            <span class="seg-count" id="cntConns">0</span>
+          </button>
+          <button class="seg-btn" id="seg-logs" onclick="switchTab('logs')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>守护日志</span>
+          </button>
+        </div>
       </div>
       <span class="sec-hint" id="probeHint">每 3 秒自动同步</span>
     </div>
 
-    <!-- TAB 1: Per-App Rules (Add + Inline Edit + Delete) -->
-    <div class="tab-pane" id="pane-rules">
+    <!-- TAB 1: Exit Line Country Lock Editor + Add Custom Line -->
+    <div class="tab-pane" id="pane-locks">
+      <div class="lock-intro">
+        <span>在此修改每条线路的 <b>锁定出口国家</b> 与 <b>默认固定节点</b>（支持直接选用蓝莓加速等跨通道同国节点）；保存后上方线路卡片将严格定死在目标国家，失效时阻止而不偷偷跨国跳 IP。</span>
+      </div>
+      <div class="lock-list" id="routeLocksList"></div>
+      <div class="add-line-box">
+        <div class="add-line-title">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>新增自定义国家锁定专线</span>
+        </div>
+        <div class="add-line-grid">
+          <input class="mac-input" type="text" id="newLineName" placeholder="专线名称，如 Telegram / Cursor 专线">
+          <select class="mac-select" id="newLineCountry" onchange="onNewLineCountryChange()"></select>
+          <select class="mac-select" id="newLineNode"></select>
+          <button class="btn btn-primary" onclick="createRouteLine()">创建专线</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: Per-App Rules (Add + Inline Edit + Delete) -->
+    <div class="tab-pane hidden" id="pane-rules">
       <div class="composer-bar">
         <select class="mac-select" id="selRunningProc" onchange="if(this.value) document.getElementById('inpProc').value=this.value" title="从当前运行中的软件快速选择">
           <option value="">选择运行中软件...</option>
         </select>
         <button class="btn btn-icon" onclick="loadProcesses(true)" title="刷新运行中进程">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         </button>
         <input class="mac-input proc" type="text" id="inpProc" placeholder="输入进程名" onkeydown="if(event.key==='Enter')addAppRule()">
-        <select class="mac-select" id="selRuleTarget" style="flex:1;min-width:210px"></select>
+        <select class="mac-select" id="selRuleTarget"></select>
         <input class="mac-input note" type="text" id="inpNote" placeholder="备注（可选）" onkeydown="if(event.key==='Enter')addAppRule()">
         <button class="btn btn-primary" onclick="addAppRule()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -890,28 +1037,8 @@
         </table>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-top:9px;padding:0 2px">
-        <span class="sec-hint">点击任意行右侧「修改」可直接变更软件绑定的出口专线或节点，热重载生效不中断其他软件网络。</span>
+        <span class="sec-hint">点击任意行右侧「修改」可直接变更软件绑定的出口专线或独立节点，热重载生效不中断其他软件网络。</span>
         <button class="btn btn-ghost btn-sm" onclick="resetDefaultRules()">恢复默认软件规则</button>
-      </div>
-    </div>
-
-    <!-- TAB 2: Exit Line Country Lock Editor + Add Custom Line -->
-    <div class="tab-pane hidden" id="pane-locks">
-      <div class="lock-intro">
-        <span>修改每条专线的 <b>锁定出口国家</b> 与 <b>默认固定节点</b>；保存后上方运行卡片将严格限定在所选国家内切换，绝不跨国跳 IP。</span>
-      </div>
-      <div class="lock-list" id="routeLocksList"></div>
-      <div class="add-line-box">
-        <div class="add-line-title">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>新增自定义国家锁定专线</span>
-        </div>
-        <div class="add-line-grid">
-          <input class="mac-input" type="text" id="newLineName" placeholder="专线名称，如 Telegram / Cursor 专线">
-          <select class="mac-select" id="newLineCountry" onchange="onNewLineCountryChange()"></select>
-          <select class="mac-select" id="newLineNode"></select>
-          <button class="btn btn-primary" onclick="createRouteLine()">创建专线</button>
-        </div>
       </div>
     </div>
 
@@ -943,15 +1070,15 @@
   </section>
 </main>
 
-<!-- Master-Detail VPN Channels & Multi-Subscription Window (母窗口) -->
+<!-- Master-Detail VPN Channels & Multi-Subscription Sheet -->
 <div class="modal-backdrop" id="sourceModal" onclick="if(event.target===this)closeModal('sourceModal')">
   <div class="modal-sheet wide">
     <div class="modal-head">
       <h2>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-        <span>管理通道与订阅</span>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        <span>多 VPN 通道与订阅管理</span>
       </h2>
-      <div style="display:flex;align-items:center;gap:6px">
+      <div style="display:flex;align-items:center;gap:7px">
         <button class="btn btn-sm" onclick="refreshChannelsModal(true)">重新扫描本机 VPN</button>
         <button class="btn btn-ghost btn-icon" onclick="closeModal('sourceModal')" title="关闭">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -965,7 +1092,7 @@
         <div style="margin-top:auto;padding-top:10px;border-top:1px solid var(--divider)">
           <button class="btn btn-tinted" style="width:100%" onclick="showAddSubPane()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            <span>添加订阅</span>
+            <span>添加自定义订阅</span>
           </button>
         </div>
       </aside>
@@ -974,7 +1101,7 @@
       </div>
     </div>
     <div class="md-footer">
-      <span>每个订阅独立保存节点选择。本地端口的出口由上游客户端决定。</span>
+      <span>支持 Clash Verge / 阡陌星云 / 蓝莓加速全节点原生接入，每个订阅独立记住固定节点。</span>
     </div>
   </div>
 </div>
@@ -984,7 +1111,7 @@
   <div class="modal-sheet">
     <div class="modal-head">
       <h2>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>检查 GitHub 更新</span>
       </h2>
       <button class="btn btn-ghost btn-icon" onclick="closeModal('updateModal')" title="关闭">
@@ -1009,10 +1136,13 @@
     </div>
     <div class="appearance">
       <div class="mode-row">
-        <div class="setting-name">明暗模式</div>
+        <div>
+          <div class="setting-name">外观主题</div>
+          <div class="setting-desc">提供浅色 / 深色两种主题，同步 Windows 标题栏。</div>
+        </div>
         <div class="segmented">
-          <button class="seg-btn" id="themeBtnLight" onclick="setTheme('light',true)">白天</button>
-          <button class="seg-btn" id="themeBtnDark" onclick="setTheme('dark',true)">黑夜</button>
+          <button class="seg-btn" id="themeBtnLight" onclick="setTheme('light',true)">浅色</button>
+          <button class="seg-btn" id="themeBtnDark" onclick="setTheme('dark',true)">深色</button>
         </div>
       </div>
     </div>
@@ -1042,19 +1172,17 @@
 <script>
 function request(url, options = {}) {
   const read = ['/api/status','/api/channels','/api/processes','/api/update/check'].includes(url);
-  return window.fetch(url, {...options, method:read ? 'GET' : 'POST',
-    headers:{...options.headers,'X-Requested-With':'IPExitStabilizer'}});
+  return window.fetch(url, {...options, method: read ? 'GET' : 'POST',
+    headers: {...options.headers, 'X-Requested-With': 'IPExitStabilizer'}});
 }
+
 let latestStatus = null;
 let pollSequence = 0, appearanceRevision = 0, pendingAppearance = 0;
 let appearanceQueue = Promise.resolve();
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') document.querySelectorAll('.modal-backdrop.open').forEach(m => closeModal(m.id));
-});
 let lastSig = {};
-let activeTab = 'rules';
-let editingRuleProc = null;   // Non-null while user is inline-editing a per-app rule row
-let dirtyLockIds = new Set(); // Track route-lock rows being edited so 3s polling never clobbers them
+let activeTab = 'locks';
+let editingRuleProc = null;
+let dirtyLockIds = new Set();
 let highlightedLockId = null;
 let channelsCache = [];
 let selectedModalChannelId = null;
@@ -1068,7 +1196,6 @@ function esc(s) {
 function jsArg(s) {
   return esc(JSON.stringify(String(s == null ? '' : s)));
 }
-
 function showToast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -1076,7 +1203,6 @@ function showToast(msg) {
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
 }
-
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
 document.addEventListener('keydown', e => {
@@ -1086,7 +1212,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* Crisp Inline SVG Country Flags (eliminates ugly Windows text flags like JP/US) */
+/* Full-Color Crisp SVG Country Flags */
 function flagSvg(code) {
   const c = String(code || '').toUpperCase();
   const map = {
@@ -1116,9 +1242,11 @@ function flagSvg(code) {
     MX: '<svg viewBox="0 0 20 14"><rect width="6.7" height="14" fill="#006847"/><rect x="6.7" width="6.6" height="14" fill="#FFFFFF"/><rect x="13.3" width="6.7" height="14" fill="#CE1126"/><circle cx="10" cy="7" r="1.4" fill="#8B5A2B"/></svg>',
     BR: '<svg viewBox="0 0 20 14"><rect width="20" height="14" fill="#009C3B"/><polygon points="10,2 17,7 10,12 3,7" fill="#FFDF00"/><circle cx="10" cy="7" r="2.4" fill="#002776"/></svg>',
     CL: '<svg viewBox="0 0 20 14"><rect width="20" height="7" fill="#FFFFFF"/><rect y="7" width="20" height="7" fill="#D52B1E"/><rect width="7" height="7" fill="#0039A6"/><circle cx="3.5" cy="3.5" r="1.4" fill="#FFFFFF"/></svg>',
-    EG: '<svg viewBox="0 0 20 14"><rect width="20" height="4.7" fill="#CE1126"/><rect y="4.7" width="20" height="4.6" fill="#FFFFFF"/><rect y="9.3" width="20" height="4.7" fill="#000000"/><circle cx="10" cy="7" r="1.3" fill="#C09300"/></svg>'
+    EG: '<svg viewBox="0 0 20 14"><rect width="20" height="4.7" fill="#CE1126"/><rect y="4.7" width="20" height="4.6" fill="#FFFFFF"/><rect y="9.3" width="20" height="4.7" fill="#000000"/><circle cx="10" cy="7" r="1.3" fill="#C09300"/></svg>',
+    PK: '<svg viewBox="0 0 20 14"><rect width="20" height="14" fill="#01411C"/><rect width="5" height="14" fill="#FFFFFF"/><circle cx="12.5" cy="7" r="3.2" fill="#FFFFFF"/><circle cx="13.5" cy="6.4" r="2.7" fill="#01411C"/></svg>',
+    ZA: '<svg viewBox="0 0 20 14"><rect width="20" height="7" fill="#E03C31"/><rect y="7" width="20" height="7" fill="#001489"/><polygon points="0,0 9,7 0,14" fill="#000000"/><path d="M0 1.4L7.8 7L0 12.6M8.5 7H20" stroke="#007749" stroke-width="3" fill="none"/></svg>'
   };
-  const inner = map[c] || '<svg viewBox="0 0 20 14"><rect width="20" height="14" fill="#007AFF"/><circle cx="10" cy="7" r="4.2" fill="none" stroke="#FFF" stroke-width="1.2"/><line x1="5.8" y1="7" x2="14.2" y2="7" stroke="#FFF" stroke-width="1"/></svg>';
+  const inner = map[c] || '<svg viewBox="0 0 20 14"><rect width="20" height="14" fill="#2563EB"/><circle cx="10" cy="7" r="4.2" fill="none" stroke="#FFF" stroke-width="1.2"/><line x1="5.8" y1="7" x2="14.2" y2="7" stroke="#FFF" stroke-width="1"/></svg>';
   return '<span class="flag-svg">' + inner + '</span>';
 }
 
@@ -1135,20 +1263,18 @@ function lineIconSvg(icon) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
 }
 
-/* Theme Handling (synced with native Win11 DWM title bar) */
+/* Theme Handling: Strictly Light & Dark, synced with Win11 DWM title bar */
 function applyThemeLocal(theme) {
   const t = (theme === 'dark') ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', t);
-  const icon = document.getElementById('themeIcon');
-  if (t === 'dark') {
-    icon.innerHTML = '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>';
-  } else {
-    icon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
-  }
-  document.getElementById('themeBtnLight').setAttribute('aria-pressed', t === 'light');
-  document.getElementById('themeBtnDark').setAttribute('aria-pressed', t === 'dark');
-  document.getElementById('themeBtnLight').classList.toggle('active', t === 'light');
-  document.getElementById('themeBtnDark').classList.toggle('active', t === 'dark');
+  ['topThemeLight', 'themeBtnLight'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.classList.toggle('active', t === 'light'); el.setAttribute('aria-pressed', t === 'light'); }
+  });
+  ['topThemeDark', 'themeBtnDark'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.classList.toggle('active', t === 'dark'); el.setAttribute('aria-pressed', t === 'dark'); }
+  });
 }
 
 function setTheme(theme, notify) {
@@ -1160,9 +1286,9 @@ function setTheme(theme, notify) {
       const r = await request('/api/settings/set?' + new URLSearchParams({theme}));
       const d = await r.json();
       if (!d.ok) throw new Error();
-      if (notify && revision === appearanceRevision) showToast('外观已保存');
+      if (notify && revision === appearanceRevision) showToast(theme === 'dark' ? '已切换至深色主题' : '已切换至浅色主题');
     } catch {
-      if (revision === appearanceRevision) showToast('保存失败，正在恢复原外观');
+      if (revision === appearanceRevision) showToast('主题保存失败，正在恢复原外观');
     } finally {
       if (--pendingAppearance === 0) { appearanceRevision++; refresh(); }
     }
@@ -1170,15 +1296,10 @@ function setTheme(theme, notify) {
   return appearanceQueue;
 }
 
-function toggleTheme() {
-  const cur = document.documentElement.getAttribute('data-theme');
-  setTheme(cur === 'dark' ? 'light' : 'dark', true);
-}
-
 /* Segmented Tabs */
 function switchTab(name) {
   activeTab = name;
-  ['rules', 'locks', 'conns', 'logs'].forEach(t => {
+  ['locks', 'rules', 'conns', 'logs'].forEach(t => {
     document.getElementById('seg-' + t).classList.toggle('active', t === name);
     document.getElementById('pane-' + t).classList.toggle('hidden', t !== name);
   });
@@ -1207,18 +1328,81 @@ function formatUptime(sec) {
   return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
 }
 
-/* Build Target Options HTML (used by both top add bar & inline rule edit!) */
+/* Cross-Channel Independent Exits & Target Builders */
+const browserGroup = 'Browser-JP-Direct', berryID = 'Exit-Blueberry';
+function choices() {
+  return channelsCache.flatMap(c => (c.sources || []).flatMap(src => (src.exits || []).map(x => ({
+    ...x,
+    group: c.kind === 'port' ? '本地端口' : c.name + (c.sources.length > 1 ? ' · ' + src.name : ''),
+    label: x.id === berryID ? '蓝莓加速 · 仅浏览器' : c.kind === 'port' ? x.name : c.name + ' · ' + x.name,
+    source: src.id
+  }))));
+}
+function exitLabel(id) {
+  return choices().find(x => x.id === id)?.label || '指定出口不可用 · 已阻止';
+}
+function channelOptions(selected, line) {
+  let html = '', group = '';
+  for (const x of choices()) {
+    if (line && x.id !== selected && (x.source === latestStatus.active_source_id ||
+        (x.id === berryID && line.id !== browserGroup) || (line.country === 'ANY' && x.ai_risk) ||
+        (x.country && line.country !== 'ANY' && line.country !== x.country))) continue;
+    if (group !== x.group) {
+      if (group) html += '</optgroup>';
+      group = x.group;
+      html += '<optgroup label="跨通道 · ' + esc(group) + '">';
+    }
+    html += '<option value="' + esc(x.id) + '"' + (selected === x.id ? ' selected' : '') + '>' + esc(x.label) + '</option>';
+  }
+  if (group) html += '</optgroup>';
+  if (selected?.startsWith('Exit-') && !choices().some(x => x.id === selected))
+    html += '<option selected disabled value="' + esc(selected) + '">指定出口不可用 · 已阻止</option>';
+  return html;
+}
+function exitSignature() { return JSON.stringify([latestStatus.line_exits, choices().map(x => x.id), latestStatus.active_source_id]); }
+
+async function setExit(line, exit, el) {
+  if (el) el.disabled = true;
+  showToast(exit === berryID ? '正在验证蓝莓网页连接…' : '正在应用独立出口规则…');
+  try {
+    const r = await request('/api/line-exit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ line, exit }) });
+    const result = await r.json();
+    if (result.ok) {
+      quickSelectedChannelId = '';
+      closeModal('sourceModal');
+      showToast(exit ? '已切换至独立跨通道出口' : '已恢复跟随当前通道');
+    } else showToast(result.error || '设置失败');
+  } catch { showToast('未收到结果，请检查当前线路'); }
+  finally {
+    if (el) { el.disabled = false; el.blur(); }
+    lastSig = {}; await refresh();
+    if (document.getElementById('berryState')) document.getElementById('berryState').textContent = latestStatus.berry_state;
+  }
+}
+
+async function checkBerry(el) {
+  el.disabled = true;
+  const status = document.getElementById('berryState');
+  status.textContent = '正在验证网页访问…';
+  try {
+    const result = await (await request('/api/blueberry/check', { method: 'POST' })).json();
+    status.className = result.ok ? 'signal-ok' : 'signal-bad';
+    status.textContent = result.ok ? '网页检测通过' : result.error;
+  } catch { status.textContent = '检测失败'; } finally { el.disabled = false; }
+}
+
 function buildTargetOptionsHtml(selectedVal) {
   const lines = (latestStatus && latestStatus.route_lines) || [];
-  const countries = (latestStatus && latestStatus.countries) || [];
-  let html = '<optgroup label="出口线路">';
+  const countries = latestStatus.source_type === 'local_port' ? [] : (latestStatus.countries || []);
+  let html = '<optgroup label="出口线路（国家锁定）">';
   lines.forEach(l => {
     const sel = (l.id === selectedVal) ? ' selected' : '';
-    html += `<option value="${esc(l.id)}"${sel}>${esc(l.name)} · ${latestStatus.source_type === 'local_port' ? '本地上游' : esc(l.country_name)}</option>`;
+    html += `<option value="${esc(l.id)}"${sel}>${esc(l.name)} · ${latestStatus.line_exits?.[l.id] ? esc(exitLabel(latestStatus.line_exits[l.id])) : latestStatus.source_type === 'local_port' ? '默认通道' : esc(l.country_name)}</option>`;
   });
   html += '</optgroup>';
   html += `<optgroup label="直连模式"><option value="DIRECT"${selectedVal === 'DIRECT' ? ' selected' : ''}>DIRECT · 强制国内直连</option></optgroup>`;
   countries.forEach(cg => {
+    if (latestStatus.source_type === 'local_port') return;
     if (!cg.nodes || !cg.nodes.length) return;
     const risk = cg.ai_risk ? ' · AI受限' : '';
     html += `<optgroup label="指定单节点 · ${esc(cg.name)} (${cg.count}${risk})">`;
@@ -1228,8 +1412,9 @@ function buildTargetOptionsHtml(selectedVal) {
     });
     html += '</optgroup>';
   });
-  // If selectedVal is some custom/legacy node not listed above, keep it selectable
-  const known = new Set(['DIRECT']);
+  html += channelOptions(selectedVal);
+  const known = new Set(['DIRECT', ...choices().map(x => x.id)]);
+  if (selectedVal?.startsWith('Exit-')) known.add(selectedVal);
   lines.forEach(l => known.add(l.id));
   countries.forEach(cg => (cg.nodes || []).forEach(n => known.add(n.name)));
   if (selectedVal && !known.has(selectedVal)) {
@@ -1244,6 +1429,11 @@ function renderTargetBadge(target) {
   }
   const lines = (latestStatus && latestStatus.route_lines) || [];
   const line = lines.find(l => l.id.toLowerCase() === String(target || '').toLowerCase());
+  const fixed = latestStatus.line_exits?.[target] || (target?.startsWith('Exit-') ? target : '');
+  if (fixed) {
+    const chObj = choices().find(x => x.id === fixed);
+    return `<span class="target-badge indep">${chObj?.country ? flagSvg(chObj.country) : ''}<span>${esc((line ? line.name + ' · ' : '') + exitLabel(fixed))}</span></span>`;
+  }
   if (line && latestStatus.source_type === 'local_port') return '<span class="target-badge">' + esc(line.name) + ' · 本地上游</span>';
   if (line) {
     return `<span class="target-badge">${flagSvg(line.country)}<span>${esc(line.name)}</span><span class="target-country-tag">锁定 ${esc(line.country_name)}</span></span>`;
@@ -1258,52 +1448,75 @@ function renderTargetBadge(target) {
   if (target === 'General-Proxy') return '<span class="target-badge">默认出口</span>';
   const desc = target === 'REJECT' ? '已阻止' : latestStatus.source_type === 'local_port'
     ? '原节点不可用 · 走本地上游' : '原节点不可用 · 已阻止';
-  return '<span class="target-badge node" title="' + esc(target) + '">' + desc + '</span>';
+  return '<span class="target-badge bad" title="' + esc(target) + '">' + desc + '</span>';
 }
 
-/* Render Middle Layer: Country-Locked Route Cards */
+/* LEVEL 02: Render Country-Locked Route Cards */
 function renderRouteCards() {
   const lines = (latestStatus && latestStatus.route_lines) || [];
   const grid = document.getElementById('routesGrid');
   const local = latestStatus.source_type === 'local_port';
-  document.getElementById('routeSummary').textContent = latestStatus.paused ? '已暂停' :
-    lines.filter(l => l.ok && l.node !== 'REJECT').length + ' / ' + lines.length + ' 连通';
-  document.getElementById('routeHint').textContent = local ? '出口由上游客户端决定，请保持其运行' : '手动切换同国节点 · 清理连接不会主动换节点';
+  const okLines = lines.filter(l => l.ok && l.node !== 'REJECT').length;
+  const sumEl = document.getElementById('routeSummary');
+  if (latestStatus.paused) {
+    sumEl.className = 'layer-pill warn';
+    sumEl.textContent = '守护已暂停';
+  } else if (lines.some(l => l.node === 'REJECT') || (lines.length && okLines === 0 && latestStatus.last_probe)) {
+    sumEl.className = 'layer-pill bad';
+    sumEl.textContent = okLines + ' / ' + lines.length + ' 连通 · 需关注';
+  } else {
+    sumEl.className = 'layer-pill green';
+    sumEl.textContent = okLines + ' / ' + lines.length + ' 连通正常';
+  }
   if (!lines.length) {
-    grid.innerHTML = '<div class="route-card"><div class="empty-state">尚未导入 VPN 节点，请点击「管理订阅」导入。</div></div>';
+    grid.innerHTML = '<div class="route-card state-idle"><div class="empty-state">尚未导入 VPN 节点，请在上方第 01 步选择通道或管理订阅。</div></div>';
     return;
   }
 
-  // Avoid disturbing an actively open dropdown
   const activeEl = document.activeElement;
-  if (activeEl && activeEl.classList && activeEl.classList.contains('card-node-sel')) {
-    return;
-  }
+  if (activeEl && activeEl.classList && activeEl.classList.contains('card-node-sel')) return;
 
-  const sig = JSON.stringify([local,latestStatus.paused,lines]);
+  const sig = exitSignature() + JSON.stringify([local, latestStatus.paused, lines]);
   if (lastSig['routeCards'] === sig) return;
   lastSig['routeCards'] = sig;
 
   grid.innerHTML = lines.map(l => {
-    let badgeCls = 'latency-pill idle', badgeText = '检测中';
+    let badgeCls = 'latency-pill idle', badgeText = '检测中', cardState = 'state-idle';
     if (l.ok === true) {
-      badgeCls = (l.ms && l.ms > 1500) ? 'latency-pill slow' : 'latency-pill';
+      if (l.ms && l.ms > 1500) { badgeCls = 'latency-pill slow'; cardState = 'state-slow'; }
+      else { badgeCls = 'latency-pill'; cardState = ''; }
       badgeText = l.ms ? (l.ms + ' ms') : '连通';
     } else if (l.ok === false) {
       badgeCls = 'latency-pill bad';
       badgeText = '超时·未换IP';
+      cardState = 'state-bad';
     }
+
+    const blocked = l.node === 'REJECT';
+    if (blocked) { badgeCls = 'latency-pill bad'; badgeText = '已阻止'; cardState = 'state-bad'; }
+    if (latestStatus.paused) { badgeCls = 'latency-pill idle'; badgeText = '已暂停'; cardState = 'state-idle'; }
 
     const appsHtml = (l.bound_apps && l.bound_apps.length)
       ? l.bound_apps.slice(0, 4).map(a => `<span class="app-chip">${esc(a)}</span>`).join('') +
         (l.bound_apps.length > 4 ? `<span class="app-chip">+${l.bound_apps.length - 4}</span>` : '')
       : `<span class="app-chip">${esc(l.description || '域名/自定义分流')}</span>`;
 
-    const blocked = l.node === 'REJECT';
-    if (blocked) { badgeCls = 'latency-pill bad'; badgeText = '已阻止'; }
-    if (latestStatus.paused) { badgeCls = 'latency-pill idle'; badgeText = '已暂停'; }
-    const lockText = local ? '本地上游' : (l.country === 'ANY' ? '不限国家' : esc(l.country_name));
+    const fixed = latestStatus.line_exits?.[l.id] || '';
+    const fixedObj = fixed ? choices().find(x => x.id === fixed) : null;
+    const displayFlagCode = fixedObj?.country ? fixedObj.country : l.country;
+    const lockText = fixed === berryID ? '仅浏览器' : fixed.startsWith('Exit-Local-') ? '本地端口' : local && !fixed ? '本地上游' : (l.country === 'ANY' ? '不限国家' : ('锁定 ' + esc(l.country_name)));
     const count = (l.options || []).filter(o => o !== 'REJECT').length;
+
+    const currentNodeDisplay = blocked
+      ? '原节点/国家不可用（已阻止防跳IP）'
+      : fixed ? exitLabel(fixed) : (l.node || '未配置');
+    const tierBadge = fixed
+      ? '<span class="node-tier indep">跨通道出口</span>'
+      : l.node_tier === 'core'
+        ? '<span class="node-tier">优选节点</span>'
+        : l.node_tier === 'edge'
+          ? '<span class="node-tier edge">常规节点</span>'
+          : '';
 
     const optsHtml = (l.options || []).map(opt => {
       if (opt === 'REJECT') return '<option value="" disabled selected>原节点不可用，请手动选择</option>';
@@ -1312,7 +1525,7 @@ function renderRouteCards() {
     }).join('');
 
     return `
-      <article class="route-card">
+      <article class="route-card ${cardState}">
         <div class="rc-top">
           <div class="rc-id">
             <div class="rc-squircle ${esc(l.icon || 'custom')}">${lineIconSvg(l.icon)}</div>
@@ -1326,35 +1539,47 @@ function renderRouteCards() {
 
         <div class="country-lock-bar">
           <div class="country-lock-left">
-            ${local ? '' : flagSvg(l.country)}
+            ${(local && !fixed) || fixed === berryID ? '' : flagSvg(displayFlagCode)}
+            <svg class="lock-icon-mini" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span>${lockText}</span>
-            <span class="country-lock-count">${local ? '· 外部管理' : '· ' + count + ' 个节点'}</span>
+            <span class="country-lock-count">${fixed ? '· 独立出口' : local ? '· 默认通道' : '· ' + count + ' 节点'}</span>
           </div>
-          ${local ? '' : '<button class="country-edit-link" onclick="jumpToRouteLock(' + jsArg(l.id) + ')">修改国家</button>'}
+          <button class="country-edit-link" onclick="jumpToRouteLock(${jsArg(l.id)})">修改国家 ↓</button>
         </div>
+
+        <div class="node-well">
+          <div class="node-well-left">
+            <div class="node-well-k">当前固定出口 IP 线路</div>
+            <div class="node-well-name ${blocked ? 'bad' : ''}" title="${esc(currentNodeDisplay)}">${esc(currentNodeDisplay)}</div>
+          </div>
+          ${tierBadge}
+        </div>
+
         <div class="rc-controls">
-          ${local ? '<span class="upstream" title="' + esc(l.node) + '">' + esc((l.node || '').replace(/^本地上游代理\((.*)\)$/, '$1')) + '</span>' :
-            '<select class="mac-select card-node-sel" aria-label="选择节点" title="' + esc(l.node) + '" onchange="selectNode(' + jsArg(l.id) + ', this.value)"' + (count ? '' : ' disabled') + '>' + (optsHtml || '<option>无可用节点</option>') + '</select>'}
-          <button class="btn" title="只清理经过此线路的连接" onclick="resetConn(${jsArg(l.id)}, ${jsArg(l.name)})">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-            <span>清理连接</span>
+          <select class="mac-select card-node-sel" aria-label="${esc(l.name)}出口" title="${esc(currentNodeDisplay)}"
+            onchange="this.value.startsWith('node:') ? selectNode(${jsArg(l.id)},this.value.slice(5)) : setExit(${jsArg(l.id)},this.value,this)">
+            ${fixed || local ? '<option value=""' + (!fixed ? ' selected' : '') + '>跟随当前通道 · ' + esc(latestStatus.independent_node || (latestStatus.source_label || '').replace('本地端口 · 127.0.0.1:', '端口 ')) + '</option>' : '<optgroup label="当前通道同国节点">' + optsHtml.replaceAll('value="', 'value="node:') + '</optgroup>'}
+            ${channelOptions(fixed, l)}
+          </select>
+          <button class="btn" title="仅清理此线路卡顿旧连接，绝不改变固定 IP" onclick="resetConn(${jsArg(l.id)}, ${jsArg(l.name)})">
+            <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>清卡顿</span>
           </button>
         </div>
       </article>`;
   }).join('');
 }
 
-/* Render Bottom Layer Tab 1: Per-App Rules (with full Inline Editing!) */
+/* LEVEL 03 Tab 2: Per-App Rules (Add + Inline Edit + Delete) */
 function renderAppRules(force) {
   if (!latestStatus) return;
-  // Never overwrite the table while user is actively editing a row unless forced!
   if (editingRuleProc !== null && !force) return;
 
   const rules = latestStatus.app_rules || [];
   const runningSet = new Set((latestStatus.running_processes || []).map(p => p.toLowerCase()));
   document.getElementById('cntRules').textContent = rules.length;
 
-  const sig = latestStatus.source_type + JSON.stringify(rules) + '|' + JSON.stringify(latestStatus.route_lines || []) + '|' + editingRuleProc + '|' + runningSet.size;
+  const sig = exitSignature() + latestStatus.source_type + JSON.stringify(rules) + '|' + JSON.stringify(latestStatus.route_lines || []) + '|' + editingRuleProc + '|' + runningSet.size;
   if (!force && lastSig['rulesTable'] === sig) return;
   lastSig['rulesTable'] = sig;
 
@@ -1404,16 +1629,9 @@ function renderAppRules(force) {
 function startEditRule(proc) {
   editingRuleProc = proc;
   renderAppRules(true);
-  setTimeout(() => {
-    const sel = document.getElementById('editRuleTarget');
-    if (sel) sel.focus();
-  }, 20);
+  setTimeout(() => { const sel = document.getElementById('editRuleTarget'); if (sel) sel.focus(); }, 20);
 }
-
-function cancelEditRule() {
-  editingRuleProc = null;
-  renderAppRules(true);
-}
+function cancelEditRule() { editingRuleProc = null; renderAppRules(true); }
 
 async function saveEditRule(oldProc) {
   const proc = document.getElementById('editRuleProc').value.trim();
@@ -1422,24 +1640,34 @@ async function saveEditRule(oldProc) {
   if (!proc) { showToast('进程名不能为空'); return; }
   showToast('正在热重载分软件规则（不影响其他软件网络）...');
   const r = await request('/api/app-rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'upsert', old_process: oldProc, process: proc, target: target, note: note })
   });
   const d = await r.json();
   if (d.ok) {
-    editingRuleProc = null;
-    lastSig = {};
+    editingRuleProc = null; lastSig = {};
     showToast('规则已修改并热重载生效：' + proc);
     await refresh();
-  } else {
-    showToast('修改失败：' + (d.error || '未知错误'));
-  }
+  } else showToast('修改失败：' + (d.error || '未知错误'));
 }
 
-/* Render Bottom Layer Tab 2: Route Line Country-Lock Rules */
+/* LEVEL 03 Tab 1: Route Line Country-Lock Rules */
+function routeCountries() {
+  const groups = latestStatus.source_type === 'local_port' ? [] : (latestStatus.countries || []).map(c => ({ ...c, nodes: [...c.nodes] }));
+  for (const x of choices().filter(x => x.country && x.source !== latestStatus.active_source_id)) {
+    let g = groups.find(c => c.code === x.country);
+    if (!g) {
+      let name = x.country;
+      try { name = new Intl.DisplayNames('zh-CN', { type: 'region' }).of(x.country); } catch {}
+      groups.push(g = { code: x.country, name, nodes: [], count: 0, ai_risk: !!x.ai_risk });
+    }
+    g.nodes.push({ name: x.id, label: x.label, ai_risk: x.ai_risk });
+    g.count++;
+  }
+  return groups;
+}
 function buildCountryOptionsHtml(selectedCode) {
-  const countries = (latestStatus && latestStatus.countries) || [];
+  const countries = routeCountries();
   let html = '';
   const hasSelected = countries.some(c => c.code === selectedCode);
   countries.forEach(c => {
@@ -1453,23 +1681,18 @@ function buildCountryOptionsHtml(selectedCode) {
   html += `<option value="ANY"${selectedCode === 'ANY' ? ' selected' : ''}>不限国家（全部洁净节点）</option>`;
   return html;
 }
-
 function getNodesForCountry(code) {
-  const countries = (latestStatus && latestStatus.countries) || [];
-  if (!code || code === 'ANY') {
-    const all = (latestStatus && latestStatus.all_nodes_meta) || [];
-    return all.filter(n => !n.ai_risk);
-  }
+  const countries = routeCountries();
+  if (!code || code === 'ANY') return countries.flatMap(c => c.nodes).filter(n => !n.ai_risk);
   const cg = countries.find(c => c.code === code);
   return cg ? (cg.nodes || []) : [];
 }
-
 function buildNodesOptionsForCountry(code, selectedNode) {
   const nodes = getNodesForCountry(code);
   if (!nodes.length) return '<option value="">该国家暂无节点</option>';
-  return nodes.map((n, idx) => {
+  return (selectedNode && !nodes.some(n => n.name === selectedNode) ? '<option value="" selected disabled>选择同国节点</option>' : '') + nodes.map((n, idx) => {
     const sel = selectedNode ? (n.name === selectedNode) : (idx === 0);
-    return `<option value="${esc(n.name)}"${sel ? ' selected' : ''}>${esc(n.name)}</option>`;
+    return `<option value="${esc(n.name)}"${sel ? ' selected' : ''}>${esc(n.label || n.name)}</option>`;
   }).join('');
 }
 
@@ -1478,23 +1701,22 @@ function renderRouteLocks(force) {
   const lines = latestStatus.route_lines || [];
   document.getElementById('cntLocks').textContent = lines.length;
 
-  // Never clobber while user is actively editing inside pane-locks or has unsaved changes
   const pane = document.getElementById('pane-locks');
-  if (!force && (dirtyLockIds.size > 0 || (pane && pane.contains(document.activeElement)))) {
-    return;
-  }
+  if (!force && (dirtyLockIds.size > 0 || (pane && pane.contains(document.activeElement)))) return;
 
-  const sig = JSON.stringify(lines) + '|' + JSON.stringify(latestStatus.countries || []);
+  const sig = exitSignature() + JSON.stringify(lines) + '|' + JSON.stringify(latestStatus.countries || []);
   if (!force && lastSig['routeLocks'] === sig) return;
   lastSig['routeLocks'] = sig;
 
   const box = document.getElementById('routeLocksList');
   box.innerHTML = lines.map(l => {
     const hl = (highlightedLockId === l.id) ? ' highlight' : '';
+    const fixed = latestStatus.line_exits?.[l.id] || '';
+    const activeNodeVal = fixed || l.node;
     return `
       <div class="lock-row${hl}" id="lock-row-${esc(l.id)}">
         <div class="lock-field">
-          <label>专线名称 ${l.builtin ? '<span class="builtin-tag">内置主力</span>' : '<span class="builtin-tag">自定义</span>'}</label>
+          <label>${flagSvg(l.country)} 专线名称 ${l.builtin ? '<span class="builtin-tag">内置主力</span>' : '<span class="builtin-tag custom">自定义</span>'}</label>
           <input class="mac-input" type="text" id="lock-name-${esc(l.id)}" value="${esc(l.name)}" oninput="markLockDirty(${jsArg(l.id)})">
         </div>
         <div class="lock-field">
@@ -1506,27 +1728,23 @@ function renderRouteLocks(force) {
         <div class="lock-field">
           <label>默认锁定节点（严格同国）</label>
           <select class="mac-select" id="lock-node-${esc(l.id)}" onchange="markLockDirty(${jsArg(l.id)})">
-            ${buildNodesOptionsForCountry(l.country, l.node)}
+            ${buildNodesOptionsForCountry(l.country, activeNodeVal)}
           </select>
         </div>
         <div class="lock-row-btns">
-          <button class="btn btn-primary btn-sm" id="lock-save-${esc(l.id)}" onclick="saveRouteLock(${jsArg(l.id)})">保存</button>
+          <button class="btn btn-primary btn-sm" id="lock-save-${esc(l.id)}" onclick="saveRouteLock(${jsArg(l.id)})">保存生效</button>
           ${l.builtin ? '' : `<button class="btn btn-danger-soft btn-sm" onclick="deleteRouteLine(${jsArg(l.id)}, ${jsArg(l.name)})">删除</button>`}
         </div>
       </div>`;
   }).join('');
 
-  // Sync the "Add Custom Line" country & node selectors
   const newCountrySel = document.getElementById('newLineCountry');
   const prevC = newCountrySel.value || 'SG';
   const prevNode = document.getElementById('newLineNode').value;
-  const countries = latestStatus.countries || [];
+  const countries = routeCountries();
   const defaultC = countries.some(c => c.code === prevC) ? prevC : (countries[0] ? countries[0].code : 'JP');
   newCountrySel.innerHTML = buildCountryOptionsHtml(defaultC);
   document.getElementById('newLineNode').innerHTML = buildNodesOptionsForCountry(defaultC, prevNode);
-  const local = latestStatus.source_type === 'local_port';
-  pane.querySelectorAll('input,select,button').forEach(el => el.disabled = local);
-  pane.querySelector('.lock-intro span').textContent = local ? '本地端口由上游客户端选择出口。切换至节点订阅后，即可编辑国家和节点。' : '按节点名称识别国家。固定节点失效时会阻止该线路，直到你重新选择。';
 }
 
 function markLockDirty(id) {
@@ -1534,14 +1752,11 @@ function markLockDirty(id) {
   const row = document.getElementById('lock-row-' + id);
   if (row) row.classList.add('dirty');
 }
-
 function onLockCountryChange(id) {
   markLockDirty(id);
   const code = document.getElementById('lock-country-' + id).value;
-  const nodeSel = document.getElementById('lock-node-' + id);
-  nodeSel.innerHTML = buildNodesOptionsForCountry(code, '');
+  document.getElementById('lock-node-' + id).innerHTML = buildNodesOptionsForCountry(code, '');
 }
-
 function onNewLineCountryChange() {
   const code = document.getElementById('newLineCountry').value;
   document.getElementById('newLineNode').innerHTML = buildNodesOptionsForCountry(code, '');
@@ -1554,19 +1769,15 @@ async function saveRouteLock(id) {
   if (!name) { showToast('专线名称不能为空'); return; }
   showToast('正在保存国家锁定规则并热重载...');
   const r = await request('/api/route-lines', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'update', id: id, name: name, country: country, selected_node: node })
   });
   const d = await r.json();
   if (d.ok) {
-    dirtyLockIds.delete(id);
-    lastSig = {};
-    showToast('已更新线路设置：' + name + ' 锁定在 ' + country);
+    dirtyLockIds.delete(id); lastSig = {};
+    showToast('已更新锁定国家：' + name + ' → ' + country);
     await refresh();
-  } else {
-    showToast('保存失败：' + (d.error || '未知错误'));
-  }
+  } else showToast('保存失败：' + (d.error || '未知错误'));
 }
 
 async function createRouteLine() {
@@ -1576,37 +1787,30 @@ async function createRouteLine() {
   if (!name) { showToast('请先输入自定义专线名称'); return; }
   showToast('正在创建自定义国家锁定专线...');
   const r = await request('/api/route-lines', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'add', name: name, country: country, selected_node: node })
   });
   const d = await r.json();
   if (d.ok) {
     document.getElementById('newLineName').value = '';
     lastSig = {};
-    showToast('已创建专线「' + name + '」，现在可在上方控制或在分软件规则中绑定');
+    showToast('已创建专线「' + name + '」，现在可在第 02 步切换或在应用规则中绑定');
     await refresh();
-  } else {
-    showToast('创建失败：' + (d.error || '未知错误'));
-  }
+  } else showToast('创建失败：' + (d.error || '未知错误'));
 }
 
 async function deleteRouteLine(id, name) {
   if (!confirm('确定删除自定义专线「' + name + '」吗？\n绑定到该专线的软件将自动切回默认浏览器专线。')) return;
   const r = await request('/api/route-lines', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'delete', id: id })
   });
   const d = await r.json();
   if (d.ok) {
-    dirtyLockIds.delete(id);
-    lastSig = {};
+    dirtyLockIds.delete(id); lastSig = {};
     showToast('已删除专线：' + name);
     await refresh();
-  } else {
-    showToast('删除失败：' + (d.error || '未知错误'));
-  }
+  } else showToast('删除失败：' + (d.error || '未知错误'));
 }
 
 /* Connections Table */
@@ -1626,10 +1830,9 @@ function renderConns() {
     : '<tr><td colspan="3" class="empty-state">暂无匹配的活跃连接</td></tr>';
 }
 
-/* Sync Top Composer Target Select */
 function syncComposerTargets() {
-  if (document.activeElement.id === "selRuleTarget") return;
-  const sig = JSON.stringify(latestStatus.route_lines || []) + '|' + JSON.stringify(latestStatus.countries || []);
+  if (document.activeElement && document.activeElement.id === 'selRuleTarget') return;
+  const sig = exitSignature() + JSON.stringify(latestStatus.route_lines || []) + '|' + JSON.stringify(latestStatus.countries || []);
   if (lastSig['composerTargets'] === sig) return;
   lastSig['composerTargets'] = sig;
   const sel = document.getElementById('selRuleTarget');
@@ -1651,19 +1854,38 @@ async function refresh() {
       applyThemeLocal(d.settings.theme);
     }
 
-    document.getElementById('verTag').textContent = 'v' + (d.version || '1.3.0');
+    document.getElementById('verTag').textContent = 'v' + (d.version || '1.5.0');
     document.getElementById('kpiPort').textContent = d.proxy_addr || '127.0.0.1:7891';
-    document.getElementById('kpiSysProxy').textContent = d.sys_proxy_ok ? '系统代理：已接管' : '系统代理：未接管';
-    document.getElementById('kpiSource').textContent = d.source_label || '点击选择 VPN 通道与订阅';
+    document.getElementById('kpiSysProxy').textContent = d.sys_proxy_ok ? '● 系统代理：已接管' : '● 系统代理：未接管';
+    document.getElementById('kpiSysProxy').className = 'metric-sub ' + (d.paused ? 'signal-warn' : d.sys_proxy_ok ? 'signal-ok' : 'signal-bad');
+    document.getElementById('kpiSource').textContent = d.independent_node ? ('独立运行 · ' + d.independent_node) : (d.source_label || '点击选择 VPN 通道与订阅');
+    document.getElementById('kpiSource').title = d.independent_node || d.source_label || '';
+
     const local = d.source_type === 'local_port';
-    document.getElementById('kpiSource').title = d.source_label || '';
     const cc = (d.countries || []).length;
     const nc = (d.all_nodes || []).length;
-    document.getElementById('kpiCountryCount').textContent = local ? '由上游客户端管理出口' : nc ? (`已识别 ${cc} 个国家/地区 · 共 ${nc} 节点`) : '当前订阅 0 可用节点 · 请切换备用订阅';
-    document.getElementById('kpiHijack').textContent = (d.hijacks_blocked || 0) + ' 次';
-    document.getElementById('kpiLastHijack').textContent = d.last_hijack ? ('最近: ' + d.last_hijack) : '监听系统代理变化';
+    document.getElementById('kpiCountryCount').textContent = local ? '本地上游模式 · 支持跨通道指定同国出口' : nc ? (`已识别 ${cc} 个国家/地区 · 共 ${nc} 节点`) : '当前订阅 0 可用节点 · 请切换备用订阅';
+
+    const t = d.traffic || {};
+    const speed = document.getElementById('kpiHijack');
+    const bad = !d.port_alive || !d.sys_proxy_ok || d.all_lines_down || d.active_quota_exhausted;
+    const rate = v => v >= 1048576 ? (v / 1048576).toFixed(1) + ' MB/s' : v >= 1024 ? Math.round(v / 1024) + ' KB/s' : v + ' B/s';
+    if (d.paused) {
+      speed.className = 'metric-v signal-warn';
+      speed.textContent = '已暂停';
+    } else if (!d.port_alive) {
+      speed.className = 'metric-v signal-bad';
+      speed.textContent = '内核未就绪';
+    } else if (t.valid) {
+      speed.className = 'metric-v';
+      speed.innerHTML = `<span class="speed-down">↓ ${esc(rate(t.down))}</span><span class="speed-up">↑ ${esc(rate(t.up))}</span>`;
+    } else {
+      speed.className = 'metric-v';
+      speed.textContent = '采样中...';
+    }
+    document.getElementById('kpiLastHijack').textContent = '代理恢复 ' + (d.hijacks_blocked || 0) + ' 次' + (d.last_hijack ? ' · ' + d.last_hijack : '');
     document.getElementById('kpiConns').textContent = (d.conns ? d.conns.length : 0) + ' 条';
-    document.getElementById('kpiUptime').textContent = '运行 ' + formatUptime(d.uptime_sec || 0);
+    document.getElementById('kpiUptime').textContent = '已连续运行 ' + formatUptime(d.uptime_sec || 0);
     document.getElementById('probeHint').textContent = '最近检测 ' + (d.last_probe || '—') + ' · 每 3 秒同步';
     document.getElementById('repoFooter').textContent = 'GitHub: ' + (d.repo || 'aluoaction-ai/app-exit-router');
 
@@ -1674,7 +1896,7 @@ async function refresh() {
       dot.className = 'status-dot paused';
       st.textContent = '守护已暂停';
       btnToggle.textContent = '恢复代理';
-      btnToggle.className = 'btn btn-primary';
+      btnToggle.className = 'btn btn-success';
     } else if (d.active_quota_exhausted || nc === 0) {
       dot.className = 'status-dot err';
       st.textContent = '当前订阅不可用';
@@ -1686,14 +1908,13 @@ async function refresh() {
       btnToggle.textContent = '暂停代理';
       btnToggle.className = 'btn btn-warn';
     } else if (d.all_lines_down) {
-      dot.className = 'status-dot paused';
+      dot.className = 'status-dot err';
       st.textContent = '所有线路检测超时';
       btnToggle.textContent = '暂停代理';
       btnToggle.className = 'btn btn-warn';
     } else {
-      dot.className = 'status-dot';
-      st.textContent = d.sys_proxy_ok ? '代理守护中' : '等待系统代理接管';
-      if (!d.sys_proxy_ok) dot.className = 'status-dot paused';
+      dot.className = d.sys_proxy_ok ? 'status-dot' : 'status-dot paused';
+      st.textContent = d.sys_proxy_ok ? '代理守护中 · 固定 IP 稳定' : '等待系统代理接管';
       btnToggle.textContent = '暂停代理';
       btnToggle.className = 'btn btn-warn';
     }
@@ -1707,7 +1928,6 @@ async function refresh() {
       renderParentChannelBar();
     }
     renderHealthAlert(d);
-
     renderRouteCards();
     syncComposerTargets();
     renderAppRules(false);
@@ -1743,8 +1963,7 @@ async function addAppRule() {
   if (!proc) { showToast('请先选择或输入软件进程名（例如 ChatGPT.exe）'); return; }
   showToast('正在保存并热重载规则...');
   const r = await request('/api/app-rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'upsert', process: proc, target: target, note: note })
   });
   const d = await r.json();
@@ -1754,13 +1973,12 @@ async function addAppRule() {
     lastSig = {};
     showToast('已保存并生效：' + proc);
     await refresh();
-  }
+  } else showToast(d.error || '保存失败');
 }
 
 async function delAppRule(proc) {
   const r = await request('/api/app-rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'delete', process: proc })
   });
   if ((await r.json()).ok) {
@@ -1772,15 +1990,13 @@ async function delAppRule(proc) {
 }
 
 async function resetDefaultRules() {
-  if (!confirm('确定将分软件列表恢复为默认规则（ChatGPT / Codex / Gemini / Antigravity / 浏览器组）吗？\n不会改动你已设定的线路设置配置。')) return;
+  if (!confirm('确定将分软件列表恢复为默认规则（ChatGPT / Codex / Gemini / Antigravity / 浏览器组）吗？\n不会改动你已设定的国家锁定配置。')) return;
   const r = await request('/api/app-rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'reset' })
   });
   if ((await r.json()).ok) {
-    editingRuleProc = null;
-    lastSig = {};
+    editingRuleProc = null; lastSig = {};
     showToast('已恢复默认软件规则并热重载生效');
     await refresh();
   }
@@ -1797,8 +2013,7 @@ async function selectNode(group, node) {
     setTimeout(refresh, 350);
   } else {
     showToast(d.error || '切换失败');
-    lastSig = {};
-    refresh();
+    lastSig = {}; refresh();
   }
 }
 
@@ -1815,7 +2030,7 @@ async function probeNow() {
   try {
     const r = await request('/api/probe');
     await refresh();
-    showToast(r.ok ? '检测完成' : '检测失败');
+    showToast(r.ok ? '连通性检测完成（只读未换 IP）' : '检测失败');
   } catch { showToast('本地服务连接失败'); }
   finally { b.disabled = false; }
 }
@@ -1838,7 +2053,7 @@ function copyLogs() {
   }
 }
 
-/* Parent Bar: Quick 2-Step VPN Channel -> Sub-Subscription Selector */
+/* LEVEL 01: Quick 2-Step VPN Channel -> Sub-Subscription Selector */
 function renderHealthAlert(d) {
   const box = document.getElementById('healthAlert');
   const txt = document.getElementById('healthAlertText');
@@ -1847,10 +2062,10 @@ function renderHealthAlert(d) {
     txt.textContent = d.source_warning;
   } else if (d.all_lines_down && !d.paused && d.port_alive && !(d.route_lines || []).some(l => l.node === 'REJECT')) {
     box.className = 'health-alert warn show';
-    txt.textContent = '线路检测超时，请检查上游客户端或订阅余量。';
+    txt.textContent = '当前全部出口检测超时，请检查上游客户端或切换备用订阅（如蓝莓加速全节点）。';
   } else if ((d.route_lines || []).some(l => l.node === 'REJECT')) {
     box.className = 'health-alert warn show';
-    txt.textContent = '部分线路的国家或固定节点不可用，已阻止这些线路。请手动选择可用节点。';
+    txt.textContent = '部分线路锁定的国家或节点不可用，已阻止防跳 IP，请手动选择可用节点或改国家。';
   } else {
     box.className = 'health-alert';
   }
@@ -1864,7 +2079,7 @@ function renderParentChannelBar() {
   const activeCh = (latestStatus && latestStatus.active_channel) || '';
   const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
 
-  const sig = JSON.stringify(channelsCache.map(c => ({ id: c.id, n: c.name, h: c.healthy_count, t: c.total_count, s: (c.sources || []).map(x => x.id + ':' + x.node_count + ':' + x.quota_exhausted + ':' + x.quota_text) }))) + '|' + activeCh + '|' + activeSubId + '|' + quickSelectedChannelId;
+  const sig = JSON.stringify(channelsCache.map(c => ({ id: c.id, n: c.name, h: c.healthy_count, t: c.total_count, s: (c.sources || []).map(x => x.id + ':' + x.node_count + ':' + x.quota_exhausted + ':' + x.quota_text) }))) + '|' + latestStatus.berry_state + '|' + activeCh + '|' + activeSubId + '|' + quickSelectedChannelId;
   if (lastSig['parentBar'] === sig) return;
   lastSig['parentBar'] = sig;
 
@@ -1874,9 +2089,9 @@ function renderParentChannelBar() {
   }
 
   chSel.innerHTML = channelsCache.map(c => {
-    const tag = c.total_count > 0 ? (` (${c.healthy_count}/${c.total_count})`) : ' (空)';
+    const tag = c.kind === 'browser_only' ? ' · 浏览器' : c.total_count > 0 ? (` (${c.healthy_count}/${c.total_count} 可用)`) : ' (空)';
     const sel = (c.id === quickSelectedChannelId) ? ' selected' : '';
-    return `<option value="${esc(c.id)}"${sel}>${esc(c.kind === 'port' ? '本地代理' : c.name)}${tag}</option>`;
+    return `<option value="${esc(c.id)}"${sel}>${esc(c.kind === 'port' ? '本地代理端口' : c.name)}${tag}</option>`;
   }).join('');
 
   populateQuickSubSelect();
@@ -1886,7 +2101,7 @@ function renderParentChannelBar() {
 function populateQuickSubSelect() {
   const subSel = document.getElementById('quickSubSel');
   const previous = subSel.value;
-  document.getElementById("sourceFieldLabel").textContent = quickSelectedChannelId === "local_port" ? "端口" : "订阅";
+  document.getElementById('sourceFieldLabel').textContent = quickSelectedChannelId === 'local_port' ? '监听端口' : '子订阅';
   const ch = channelsCache.find(c => c.id === quickSelectedChannelId);
   const subs = ch ? (ch.sources || []) : [];
   const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
@@ -1899,7 +2114,7 @@ function populateQuickSubSelect() {
   }
 
   subSel.innerHTML = subs.map(s => {
-    const statusTxt = s.type === 'local_port' ? '本地上游' : s.quota_exhausted
+    const statusTxt = s.type === 'browser_only' ? (latestStatus.berry_state || '待检测') : s.type === 'local_port' ? '本地上游' : s.quota_exhausted
       ? (s.quota_hints && s.quota_hints.length ? ('⚠ ' + s.quota_hints[0]) : '⚠ 流量耗尽/0节点')
       : (s.node_count + ' 节点');
     const curMark = s.active ? '✓ ' : '';
@@ -1921,6 +2136,7 @@ function onQuickSubChange() {
   const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
   const btn = document.getElementById('btnQuickSwitch');
   renderActiveQuotaChips();
+  btn.textContent = chosenId === berryID ? '用于浏览器组' : '立即应用';
   btn.disabled = !!findSubById(chosenId)?.quota_exhausted;
   btn.style.display = (chosenId && chosenId !== activeSubId) ? '' : 'none';
 }
@@ -1937,6 +2153,7 @@ function renderActiveQuotaChips() {
     } else {
       if (activeSub.quota_text) chips.push(`<span class="quota-chip">${esc(activeSub.quota_text)}</span>`);
       else if (activeSub.quota_hints && activeSub.quota_hints.length) chips.push(`<span class="quota-chip">${esc(activeSub.quota_hints[0])}</span>`);
+      else if (activeSub.type === 'blueberry_dir') chips.push(`<span class="quota-chip">原生 VLESS+REALITY · ${activeSub.node_count} 节点</span>`);
       if (activeSub.expire_text) chips.push(`<span class="quota-chip">到期 ${esc(activeSub.expire_text)}</span>`);
     }
   }
@@ -1952,7 +2169,7 @@ async function applyQuickSwitch() {
   await switchToSubSource(sub);
 }
 
-/* Master-Detail Parent Modal: VPN Channels & Multi-Subscription Manager */
+/* Master-Detail Modal */
 async function openSourceModal() {
   document.getElementById('sourceModal').classList.add('open');
   modalShowAddForm = false;
@@ -1982,7 +2199,6 @@ function selectModalChannel(chId) {
   renderMasterSidebar();
   renderDetailSources();
 }
-
 function showAddSubPane() {
   modalShowAddForm = true;
   renderMasterSidebar();
@@ -1993,12 +2209,12 @@ function renderMasterSidebar() {
   const box = document.getElementById('mdChannelList');
   box.innerHTML = channelsCache.map(c => {
     const sel = (!modalShowAddForm && c.id === selectedModalChannelId) ? ' selected' : '';
-    const bad = (c.total_count > 0 && c.healthy_count === 0) ? ' bad' : '';
-    const countTxt = c.total_count > 0 ? `${c.healthy_count}/${c.total_count}` : '0';
+    const bad = c.kind !== 'browser_only' && (c.total_count > 0 && c.healthy_count === 0) ? ' bad' : (c.healthy_count > 0 ? ' ok' : '');
+    const countTxt = c.kind === 'browser_only' ? '网页' : c.total_count > 0 ? `${c.healthy_count}/${c.total_count}` : '0';
     return `
       <button class="ch-item${sel}" onclick="selectModalChannel(${jsArg(c.id)})">
         <span class="ch-item-left">
-          <span class="ch-dot ${c.running ? '' : 'off'}" title="${c.running ? '客户端运行中' : '未运行'}"></span>
+          <span class="ch-dot ${c.running ? '' : 'off'}" title="${c.running ? '客户端运行中' : '本地配置可用'}"></span>
           <span class="ch-item-name">${esc(c.name)}</span>
         </span>
         <span class="ch-badge${bad}">${esc(countTxt)}</span>
@@ -2022,18 +2238,28 @@ function renderDetailSources() {
     pane.innerHTML = '<div class="empty-state">请从左侧选择一个 VPN 通道。</div>';
     return;
   }
+  if (ch.kind === 'browser_only') {
+    pane.innerHTML = `<div class="md-detail-title">蓝莓加速 · 仅浏览器</div>
+      <div class="berry-info">只为浏览器组处理网页请求，其他应用保留各自出口。<br>按需启动本机蓝莓内核并检测连通性。</div>
+      <p id="berryState">${esc(latestStatus.berry_state || '待检测')}</p>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" onclick="checkBerry(this)">检测网页</button>
+        <button class="btn btn-primary" onclick="setExit(browserGroup,berryID,this)">用于浏览器组</button>
+      </div>`;
+    return;
+  }
   const subs = ch.sources || [];
   let html = `
     <div class="md-detail-head">
       <div>
-        <div class="md-detail-title">第二步 · ${esc(ch.name)}（${subs.length} 个子订阅）</div>
-        <div class="sec-hint">${ch.kind === 'port' ? '请保持上游客户端运行，仅开启一个客户端的系统代理。' : ch.running ? '客户端运行中，请避免同时开启两个系统代理。' : '本地已保存配置，无需启动原客户端即可直接读取节点'}</div>
+        <div class="md-detail-title">第二步 · ${esc(ch.name)}（${subs.length} 个订阅）</div>
+        <div class="sec-hint">${ch.id === 'blueberry' ? '已直接解析蓝莓加速订阅目录全部节点，支持作为主通道或任意线路的同国独立出口。' : ch.kind === 'port' ? '可接管本地代理端口，并支持给每条线路或软件指定独立同国出口。' : ch.running ? '客户端运行中，请避免与本工具同时开启系统代理冲突。' : '本地配置已同步，无需启动原客户端即可直接加载全部节点。'}</div>
       </div>
       ${ch.kind === 'custom' ? '<button class="btn btn-primary btn-sm" onclick="showAddSubPane()">+ 新增订阅</button>' : ''}
     </div>`;
 
   if (!subs.length) {
-    html += '<div class="empty-state">该通道下暂无订阅，点击左下角「添加订阅」即可粘贴机场链接或本地 YAML。</div>';
+    html += '<div class="empty-state">该通道下暂无订阅，点击左下角「添加自定义订阅」即可粘贴机场链接或本地 YAML。</div>';
     pane.innerHTML = html;
     return;
   }
@@ -2045,7 +2271,7 @@ function renderDetailSources() {
       const fillCls = s.quota_percent >= 95 ? ' bad' : (s.quota_percent >= 80 ? ' warn' : '');
       quotaHtml = `
         <div class="quota-bar-wrap">
-          <div style="display:flex;justify-content:space-between;font-size:11.2px;color:var(--text-2)">
+          <div style="display:flex;justify-content:space-between;font-size:11.3px;color:var(--text-2)">
             <span>${esc(s.quota_text)}</span>
             <span>${s.expire_text ? ('到期 ' + esc(s.expire_text)) : ('已用 ' + s.quota_percent + '%')}</span>
           </div>
@@ -2061,20 +2287,21 @@ function renderDetailSources() {
 
     const unusable = (s.node_count === 0 || s.quota_exhausted);
     const disabledAttr = unusable ? ' disabled title="当前订阅无可用节点或流量已耗尽"' : '';
-    const useLabel = s.active ? '重新应用' : (unusable ? '流量耗尽 / 不可用' : '启用');
+    const useLabel = s.active ? '重新应用' : (unusable ? '流量耗尽 / 不可用' : '立即启用');
 
     return `
       <div class="sub-card${cls}">
         <div class="sub-card-top">
-          <div style="min-width:0">
+          <div style="min-width:0;flex:1">
             <div class="sub-card-name">
               <span>${esc(s.name)}</span>
               ${s.active ? '<span class="layer-pill">使用中</span>' : ''}
-              ${s.type === 'local_port' ? '' : s.quota_exhausted ? '<span class="quota-chip bad">流量异常 / 不可用</span>' : `<span class="layer-pill green">${s.node_count} 节点</span>`}
+              ${s.type === 'local_port' ? '<span class="layer-pill">本地上游</span>' : s.quota_exhausted ? '<span class="quota-chip bad">流量异常 / 不可用</span>' : `<span class="layer-pill green">${s.node_count} 节点</span>`}
+              ${s.type === 'blueberry_dir' ? '<span class="layer-pill">VLESS+REALITY 原生</span>' : ''}
             </div>
             <div class="sub-card-meta">${esc(s.type === 'local_port' ? ('上游端口 127.0.0.1:' + s.port) : (s.path || ''))}${s.updated_at ? (' · 更新于 ' + esc(s.updated_at)) : ''}</div>
           </div>
-          <div style="display:flex;gap:5px;flex-shrink:0">
+          <div style="display:flex;gap:6px;flex-shrink:0">
             ${s.refreshable ? `<button class="btn btn-sm" onclick="refreshSavedSub(${jsArg(s.id)})">刷新节点</button>` : ''}
             ${s.removable && !s.active ? `<button class="btn btn-danger-soft btn-sm" onclick="deleteSavedSub(${jsArg(s.id)}, ${jsArg(s.name)})">删除</button>` : ''}
             <button class="btn ${s.active ? '' : 'btn-primary'} btn-sm"${disabledAttr} onclick="switchToSubId(${jsArg(s.id)})">${esc(useLabel)}</button>
@@ -2096,7 +2323,7 @@ function renderAddSubPane() {
     </div>
     <div class="add-sub-form">
       <div class="form-field">
-        <label>所属 VPN 通道分组名称（可归入自定义分组，方便多个机场分类管理）</label>
+        <label>所属 VPN 通道分组名称</label>
         <input class="mac-input" type="text" id="addSubChannel" value="我的自定义订阅" placeholder="例如：主力机场 / 备用机场 / 我的自定义订阅">
       </div>
       <div class="form-field">
@@ -2113,22 +2340,21 @@ function renderAddSubPane() {
         </label>
         <button class="btn btn-primary" onclick="saveNewSub()">保存并验证节点</button>
       </div>
-      <div class="sec-hint">订阅链接和节点配置保存在本机，请勿分享配置文件。</div>
+      <div class="sec-hint">订阅链接与节点配置仅保存在本机，绝不上传或外传。</div>
     </div>`;
 }
 
 async function switchToSubId(subId) {
   const sub = findSubById(subId);
-  if (!sub) return;
-  await switchToSubSource(sub);
+  if (sub) await switchToSubSource(sub);
 }
 
 async function switchToSubSource(s) {
+  if (s.type === 'browser_only') return setExit(browserGroup, berryID, document.getElementById('btnQuickSwitch'));
   showToast('正在切换至「' + s.channel_name + ' · ' + s.name + '」并保持国家锁定...');
   const r = await request('/api/channels/switch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({source_id:s.id})
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source_id: s.id })
   });
   const d = await r.json();
   if (d.ok) {
@@ -2138,9 +2364,7 @@ async function switchToSubSource(s) {
     closeModal('sourceModal');
     showToast('已切换至「' + s.name + '」');
     await refresh();
-  } else {
-    showToast(d.error || '切换失败');
-  }
+  } else showToast(d.error || '切换失败');
 }
 
 async function saveNewSub() {
@@ -2152,28 +2376,23 @@ async function saveNewSub() {
   const type = /^https?:\/\//i.test(val) ? 'subscription_url' : 'local_file';
   showToast('正在下载校验订阅节点...');
   const r = await request('/api/sources/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ channel_name: chName, name: name, type: type, value: val, activate: activate })
   });
   const d = await r.json();
   if (d.ok) {
-    lastSig = {};
-    modalShowAddForm = false;
+    lastSig = {}; modalShowAddForm = false;
     showToast(activate ? '订阅已保存并立即切换生效！' : '已保存到多订阅库');
     if (activate) closeModal('sourceModal');
     else await refreshChannelsModal(true);
     await refresh();
-  } else {
-    showToast('保存失败：' + (d.error || '请检查链接或文件路径'));
-  }
+  } else showToast('保存失败：' + (d.error || '请检查链接或文件路径'));
 }
 
 async function refreshSavedSub(subId) {
   showToast('正在拉取远端最新节点并校验流量...');
   const r = await request('/api/sources/refresh', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: subId })
   });
   const d = await r.json();
@@ -2182,16 +2401,13 @@ async function refreshSavedSub(subId) {
     showToast('远端订阅已刷新并热重载生效！');
     await refreshChannelsModal(true);
     await refresh();
-  } else {
-    showToast('刷新失败：' + (d.error || '未知错误'));
-  }
+  } else showToast('刷新失败：' + (d.error || '未知错误'));
 }
 
 async function deleteSavedSub(subId, name) {
   if (!confirm('确定从自定义订阅库中移除「' + name + '」吗？')) return;
   const r = await request('/api/sources/delete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: subId })
   });
   const d = await r.json();
@@ -2199,9 +2415,7 @@ async function deleteSavedSub(subId, name) {
     showToast('已删除订阅：' + name);
     await refreshChannelsModal(true);
     await refresh();
-  } else {
-    showToast(d.error || '删除失败');
-  }
+  } else showToast(d.error || '删除失败');
 }
 
 async function openUpdateModal() {
@@ -2231,7 +2445,7 @@ async function openUpdateModal() {
 }
 
 async function installUpdate() {
-  document.getElementById('updateBody').innerHTML = '<div style="color:var(--blue);font-weight:550">正在从 GitHub 下载最新安装包并执行零断网平滑更新，稍后自动重启界面...</div>';
+  document.getElementById('updateBody').innerHTML = '<div style="color:var(--blue-text);font-weight:580">正在从 GitHub 下载最新安装包并执行零断网平滑更新，稍后自动重启界面...</div>';
   const r = await request('/api/update/install', { method: 'POST' });
   const d = await r.json();
   if (!d.ok) {

@@ -22,7 +22,7 @@ namespace IPExitStabilizerSetup
     public class SetupForm : Form
     {
         private const string AppName = "IP出口稳定器";
-        private const string AppVersion = "1.3.0";
+        private const string AppVersion = "1.5.0";
         private TextBox _txtDir;
         private CheckBox _chkDesktop;
         private CheckBox _chkAutoStart;
@@ -63,8 +63,8 @@ namespace IPExitStabilizerSetup
             };
             var lblSub = new Label
             {
-                Text = "安装后自动扫描本机 VPN 客户端（阡陌星云、Clash Verge 等），\n按国家定死独立固定出口 IP，支持同国线路切换与分软件规则编辑。",
-                ForeColor = Color.FromArgb(110, 110, 115),
+                Text = "安装后自动扫描本机 VPN 客户端（Clash Verge、阡陌星云、蓝莓加速等），\n按国家定死独立固定出口 IP，支持同国线路切换与分软件规则编辑。",
+                ForeColor = Color.FromArgb(100, 116, 139),
                 Location = new Point(26, 58),
                 Size = new Size(480, 42)
             };
@@ -127,7 +127,7 @@ namespace IPExitStabilizerSetup
                 Location = new Point(362, 330),
                 Size = new Size(140, 34),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(25, 25, 25),
+                BackColor = Color.FromArgb(37, 99, 235),
                 ForeColor = Color.White,
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold)
             };
@@ -164,7 +164,7 @@ namespace IPExitStabilizerSetup
                     BeginInvoke(new Action(() =>
                     {
                         _progress.Value = 100;
-                        _lblStatus.ForeColor = Color.FromArgb(45, 45, 45);
+                        _lblStatus.ForeColor = Color.FromArgb(5, 150, 105);
                         _lblStatus.Text = "安装成功。";
                         MessageBox.Show(AppName + " 安装完成！\n\n已安装至：" + targetDir + "\n原有规则与偏好设置已保留。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                         Close();
@@ -400,7 +400,7 @@ namespace IPExitStabilizerSetup
                     if (uk != null)
                     {
                         uk.SetValue("DisplayName", "IP出口稳定器");
-                        uk.SetValue("DisplayVersion", "1.3.0");
+                        uk.SetValue("DisplayVersion", "1.5.0");
                         uk.SetValue("Publisher", "aluoaction-ai");
                         uk.SetValue("DisplayIcon", exePath + ",0");
                         uk.SetValue("InstallLocation", targetDir);

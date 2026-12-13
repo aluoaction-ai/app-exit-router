@@ -13,7 +13,7 @@ foreach ($file in "YamlDotNet.dll","mihomo.exe") {
 Copy-Item -LiteralPath "$root\dist\app\data" -Destination $work -Recurse
 $src = [IO.File]::ReadAllText("$root\src\AppState.cs").Replace("= 7891;", "= 27891;").Replace("= 19091;", "= 29091;").Replace("= 19092;", "= 29092;")
 [IO.File]::WriteAllText("$work\AppState.cs",$src)
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:System.Web.Extensions.dll "/r:$work\YamlDotNet.dll" "/out:$work\Regression.exe" "$work\AppState.cs" "$root\src\ProxyEngine.cs" "$root\src\ProxyGuard.cs" "$root\src\ApiServer.cs" "$root\src\Updater.cs" "$PSScriptRoot\Regression.cs"
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:System.Web.Extensions.dll "/r:$work\YamlDotNet.dll" "/out:$work\Regression.exe" "$work\AppState.cs" "$root\src\ProxyEngine.cs" "$root\src\ChannelRoutes.cs" "$root\src\ProxyGuard.cs" "$root\src\ApiServer.cs" "$root\src\Updater.cs" "$PSScriptRoot\Regression.cs"
 if ($LASTEXITCODE) { throw "Compilation failed" }
 & "$work\Regression.exe"
 if ($LASTEXITCODE) { throw "Test failed in $work" }
