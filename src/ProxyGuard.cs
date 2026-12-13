@@ -162,6 +162,33 @@ namespace AppExitRouter
         [DllImport("iphlpapi.dll")]
         static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sorted, int family, int kind, int reserved);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryFullProcessImageNameW(IntPtr hProcess, int flags, System.Text.StringBuilder exeName, ref int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr hObject);
+
+        private static string TryGetProcessImagePath(int pid)
+        {
+            IntPtr h = OpenProcess(0x1000u, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h != IntPtr.Zero)
+            {
+                try
+                {
+                    var sb = new System.Text.StringBuilder(1024);
+                    int cap = sb.Capacity;
+                    if (QueryFullProcessImageNameW(h, 0, sb, ref cap))
+                        return sb.ToString();
+                }
+                finally { CloseHandle(h); }
+            }
+            using (var process = System.Diagnostics.Process.GetProcessById(pid))
+                return process.MainModule.FileName;
+        }
+
         // IPv4 TCP_TABLE_OWNER_PID_LISTENER. Both listeners must belong to our bundled core.
         public static bool OwnsCore()
         {
@@ -182,8 +209,7 @@ namespace AppExitRouter
                     if (port == AppMeta.MihomoApiPort) api = Marshal.ReadInt32(table, offset + 20);
                 }
                 if (proxy <= 0 || proxy != api) return false;
-                using (var process = System.Diagnostics.Process.GetProcessById(proxy))
-                    return string.Equals(process.MainModule.FileName, ProxyEngine.FindMihomoExecutable(), StringComparison.OrdinalIgnoreCase);
+                return string.Equals(TryGetProcessImagePath(proxy), ProxyEngine.FindMihomoExecutable(), StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }
             finally { Marshal.FreeHGlobal(table); }

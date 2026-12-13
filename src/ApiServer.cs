@@ -585,6 +585,13 @@ namespace AppExitRouter
                     return;
                 }
 
+                if (path == "/api/codex/repair")
+                {
+                    var res = CodexRepair.RunDetailed();
+                    WriteJson(resp, new { ok = res.Ok, changed = res.Changed, message = res.Message, backup = res.BackupDir ?? "", error = res.Ok ? "" : res.Message });
+                    return;
+                }
+
                 if (path == "/api/update/check")
                 {
                     _lastUpdateCheck = Updater.CheckForUpdates();

@@ -7,30 +7,53 @@ namespace AppExitRouter
     internal static class Program
     {
         [STAThread]
-        static void Main(string[] args)
+        static int Main(string[] args)
         {
             NativeWin.SetCurrentProcessExplicitAppUserModelID(AppMeta.AppUserModelId);
 
             bool startInTray = false;
             bool attachOnly = false;
+            bool repairCodex = false;
             if (args != null)
             {
                 foreach (var a in args)
                 {
                     if (string.Equals(a, "--attach-running", StringComparison.OrdinalIgnoreCase)) attachOnly = true;
+                    if (string.Equals(a, "--repair-codex", StringComparison.OrdinalIgnoreCase)) repairCodex = true;
                     if (a != null && a.Equals("--tray", StringComparison.OrdinalIgnoreCase))
                         startInTray = true;
                 }
             }
 
+            if (repairCodex)
+            {
+                try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { }
+                var res = CodexRepair.RunDetailed(false);
+                Console.WriteLine(res.Message);
+                return res.Ok ? 0 : 1;
+            }
+
             bool createdNew;
-            using (var mutex = new Mutex(true, "Global\\AppExitRouter_SingleInstance_v1", out createdNew))
-            using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\AppExitRouter_ShowWindowEvent_v1"))
+            Mutex mutex = null;
+            EventWaitHandle showEvent = null;
+            try
+            {
+                mutex = new Mutex(true, "Global\\AppExitRouter_SingleInstance_v1", out createdNew);
+                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\AppExitRouter_ShowWindowEvent_v1");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // An elevated instance already owns the global single-instance kernel objects.
+                return 0;
+            }
+
+            using (mutex)
+            using (showEvent)
             {
                 if (!createdNew)
                 {
                     if (!startInTray) showEvent.Set();
-                    return;
+                    return 0;
                 }
 
                 Logger.Info("=== " + AppMeta.AppName + " v" + AppMeta.Version + " 启动 ===");
@@ -62,6 +85,7 @@ namespace AppExitRouter
 
                 Logger.Info("=== " + AppMeta.AppName + " 已退出 ===");
             }
+            return 0;
         }
     }
 }

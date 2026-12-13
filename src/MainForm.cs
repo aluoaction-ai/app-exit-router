@@ -319,11 +319,18 @@ namespace AppExitRouter
             menu.Items.Add(itemReload);
             menu.Items.Add(itemToggle);
             var repair = new ToolStripMenuItem("修复 ChatGPT 应用代理…");
-            repair.Click += (s,e) =>
+            repair.Click += async (s, e) =>
             {
-                if (MessageBox.Show("请完全退出 ChatGPT 桌面版。将先在本机备份其私有注册表，仅移除已确认的 ProxyEnable=0 覆盖项。不会更改系统代理。\r\n继续检查并修复吗？",
-                    AppMeta.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                    MessageBox.Show(CodexRepair.Run(), AppMeta.AppName);
+                if (MessageBox.Show("请完全退出 ChatGPT 桌面版。将先在本机备份其私有注册表，仅移除已确认的 ProxyEnable=0 覆盖项（完整保留账号数据与文件权限），不会更改系统代理。\r\n继续检查并修复吗？",
+                    AppMeta.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+                repair.Enabled = false;
+                try
+                {
+                    var message = await Task.Run(() => CodexRepair.Run());
+                    MessageBox.Show(this, message, AppMeta.AppName);
+                }
+                finally { repair.Enabled = true; }
             };
             menu.Items.Add(repair);
             menu.Items.Add(new ToolStripSeparator());

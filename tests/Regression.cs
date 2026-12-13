@@ -78,6 +78,73 @@ class Regression
                         !CodexRepair.ClearDisabledOverride(root),"private hive repair only once");
                 }
             }
+            // Offline offreg.dll repair tests (including Windows 11 MSIX Helium v1.6 flags=0x2 differencing hive)
+            var offDir = Path.Combine(AppMeta.BaseDir, "codex-offline-test");
+            Directory.CreateDirectory(offDir);
+            var offHive = Path.Combine(offDir, "User.dat");
+            using (var root = CodexRepair.OpenPrivate(offHive))
+            {
+                using (var key = root.CreateSubKey(CodexRepair.KeyPath))
+                {
+                    key.SetValue("ProxyEnable", 0);
+                    key.SetValue("ProxyServer", "127.0.0.1:9999");
+                    key.SetValue("ProxyOverride", "keep");
+                }
+            }
+            var bk1 = Path.Combine(AppMeta.BaseDir, "codex-bk1"); Directory.CreateDirectory(bk1);
+            Check(!CodexRepair.ClearDisabledOverrideFile(offHive, bk1, false), "offline preserve other app proxy");
+            using (var root = CodexRepair.OpenPrivate(offHive))
+            using (var key = root.OpenSubKey(CodexRepair.KeyPath, true))
+            {
+                key.SetValue("ProxyServer", AppMeta.ProxyAddr);
+                key.SetValue("AutoConfigURL", "https://example.invalid/");
+            }
+            var bk2 = Path.Combine(AppMeta.BaseDir, "codex-bk2"); Directory.CreateDirectory(bk2);
+            Check(!CodexRepair.ClearDisabledOverrideFile(offHive, bk2, false), "offline preserve PAC");
+            using (var root = CodexRepair.OpenPrivate(offHive))
+            using (var key = root.OpenSubKey(CodexRepair.KeyPath, true))
+            {
+                key.DeleteValue("AutoConfigURL");
+            }
+            // Convert test hive header into a Windows 11 MSIX Helium differencing hive (ver=1.6, flags=0x2)
+            byte[] hb = File.ReadAllBytes(offHive);
+            Buffer.BlockCopy(BitConverter.GetBytes(6u), 0, hb, 24, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(2u), 0, hb, 0x90, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(CodexRepair.ComputeHeaderChecksum(hb)), 0, hb, 0x1FC, 4);
+            File.WriteAllBytes(offHive, hb);
+            var bk3 = Path.Combine(AppMeta.BaseDir, "codex-bk3"); Directory.CreateDirectory(bk3);
+            Check(CodexRepair.ClearDisabledOverrideFile(offHive, bk3, false), "offline helium v1.6 differencing hive repair");
+            var postHdr = CodexRepair.ValidateCleanHiveHeader(offHive);
+            Check(postHdr.MajorVersion == 1 && postHdr.MinorVersion == 6 && postHdr.Flags == 2u, "helium v1.6 flags=0x2 preserved");
+            var bk4 = Path.Combine(AppMeta.BaseDir, "codex-bk4"); Directory.CreateDirectory(bk4);
+            Check(!CodexRepair.ClearDisabledOverrideFile(offHive, bk4, false), "offline helium repair idempotent");
+            // Dirty hive (seq1 != seq2) must be rejected safely
+            var dirtyHive = Path.Combine(offDir, "Dirty.dat");
+            byte[] db = File.ReadAllBytes(offHive);
+            uint s1 = BitConverter.ToUInt32(db, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(s1 + 1u), 0, db, 8, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(CodexRepair.ComputeHeaderChecksum(db)), 0, db, 0x1FC, 4);
+            File.WriteAllBytes(dirtyHive, db);
+            bool dirtyRejected = false;
+            var bk5 = Path.Combine(AppMeta.BaseDir, "codex-bk5"); Directory.CreateDirectory(bk5);
+            try { CodexRepair.ClearDisabledOverrideFile(dirtyHive, bk5, false); }
+            catch (IOException) { dirtyRejected = true; }
+            Check(dirtyRejected, "offline rejects dirty uncommitted hive");
+            // Newer LOG1 must be rejected safely
+            var logTestDir = Path.Combine(AppMeta.BaseDir, "codex-log-test");
+            Directory.CreateDirectory(logTestDir);
+            var logTestHive = Path.Combine(logTestDir, "User.dat");
+            File.Copy(offHive, logTestHive);
+            byte[] fakeLog = new byte[512];
+            fakeLog[0] = (byte)'r'; fakeLog[1] = (byte)'e'; fakeLog[2] = (byte)'g'; fakeLog[3] = (byte)'f';
+            Buffer.BlockCopy(BitConverter.GetBytes(postHdr.Seq1 + 2u), 0, fakeLog, 4, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(postHdr.Seq1 + 2u), 0, fakeLog, 8, 4);
+            File.WriteAllBytes(Path.Combine(logTestDir, "User.dat.LOG1"), fakeLog);
+            bool newerLogRejected = false;
+            var bk6 = Path.Combine(AppMeta.BaseDir, "codex-bk6"); Directory.CreateDirectory(bk6);
+            try { CodexRepair.ClearDisabledOverrideFile(logTestHive, bk6, false); }
+            catch (IOException) { newerLogRejected = true; }
+            Check(newerLogRejected, "offline rejects newer uncommitted LOG1");
             Check(ProxyGuard.ValidateWinInetStructLayout(), "WinINet per-connection struct layout");
             Check(ProxyEngine.ExtractNodesAndHintsFromYaml("proxies:\n"+Node("套餐流量已用完")+Node("US 1")).QuotaExhausted, "mixed exhausted");
             var berryDir = Path.Combine(AppMeta.BaseDir, "berry-fixture");

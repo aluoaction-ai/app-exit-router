@@ -1043,6 +1043,13 @@
       </div>
       <label class="mac-switch"><input type="checkbox" id="chkAutoStart" onchange="saveSetting('auto_start', this.checked)"><span class="mac-slider"></span></label>
     </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-name">ChatGPT 桌面版代理修复</div>
+        <div class="setting-desc">若 ChatGPT 左下角头像/用户名灰白或显示断连，先完全退出 ChatGPT 后点此清理其私有配置中的禁用代理残留（自动备份，不改系统代理）。</div>
+      </div>
+      <button class="btn btn-sm" id="btnCodexRepair" onclick="repairCodexApp()">检测并修复</button>
+    </div>
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--divider);display:flex;justify-content:space-between;align-items:center;gap:10px">
       <button class="btn btn-sm" onclick="restartCore()" title="仅在代理内核异常时使用；会短暂重连代理">重启内置代理内核</button>
       <span class="sec-hint" id="repoFooter">GitHub: aluoaction-ai/app-exit-router</span>
@@ -1893,6 +1900,26 @@ async function restartCore() {
   const result = await (await request('/api/restart')).json();
   if (!result.ok) showToast(result.error || '重启失败');
   setTimeout(refresh, 1000);
+}
+
+async function repairCodexApp() {
+  if (!confirm('请先保存工作并完全退出 ChatGPT 桌面版。\n将自动备份其私有注册表，仅移除已确认的 ProxyEnable=0 覆盖项（完整保留账号数据与文件权限），不会改动系统代理。\n继续检查并修复吗？')) return;
+  const btn = document.getElementById('btnCodexRepair');
+  if (btn) { btn.disabled = true; btn.textContent = '修复中...'; }
+  try {
+    const resp = await request('/api/codex/repair');
+    if (resp.status === 404) {
+      alert('当前后台主程序仍为旧版本（尚未重启到 v1.6.1），请先点击顶部「检查更新」升级或使用新版安装包更新后再试。');
+      return;
+    }
+    const r = await resp.json();
+    alert(r.message || r.error || '操作完成');
+    if (r.ok) showToast(r.changed ? 'ChatGPT 应用代理修复完成，可重新打开验证' : '未发现异常禁用项，已保留原样');
+  } catch (e) {
+    alert('请求失败：' + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '检测并修复'; }
+  }
 }
 
 function copyLogs() {
