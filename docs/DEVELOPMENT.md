@@ -18,15 +18,22 @@
    - `mihomo.exe`（开源 Mihomo x64 内核）
    - `geoip.dat`、`geosite.dat`、`Country.mmdb`
 
+## 1.3.0 变更
+
+- 构建脚本校验并打包 YamlDotNet 16.3.0 的 .NET Framework 版本，首次构建需要连接 NuGet，也可以提前准备 build/YamlDotNet-16.3.0.zip。
+- 界面写操作使用 POST 和 X-Requested-With 请求头，值为 IPExitStabilizer。旧的 GET 写请求已停用。
+- 使用 --attach-running 启动时只核对运行中的内核、策略组和已选节点，未匹配时暂停接管并提示。此路径不重新加载现网 YAML。
+- 构建后运行 tests/run.ps1。测试在独立目录调用安装器的文件安装流程，并用临时配置和独立端口验证内核。不写入系统代理、注册表自启动或桌面快捷方式。
+
 ## 一键构建
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version "1.0.0"
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version "1.3.0"
 ```
 
 构建产物会生成在 `dist\`：
 - `dist\app\` — 绿色免安装目录（包含 `IPExitStabilizer.exe` 与运行依赖）
-- `dist\IP出口稳定器-Setup-v1.0.0.exe` — 单文件自解压安装包（可直接分发给小白双击安装，也用于 GitHub Releases 自动更新）
+- `dist\IP出口稳定器-Setup-v1.3.0.exe` — 单文件自解压安装包（可直接分发给小白双击安装，也用于 GitHub Releases 自动更新）
 
 ## 架构数据流
 

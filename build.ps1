@@ -3,7 +3,7 @@
   and packages a single-file self-extracting installer: dist\IP出口稳定器-Setup-v<Version>.exe
 #>
 param(
-    [string]$Version = "1.2.0",
+    [string]$Version = "1.3.0",
     [switch]$CopyToDesktop
 )
 
@@ -18,8 +18,27 @@ $Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $Csc)) { throw "csc.exe not found at $Csc" }
 
 Write-Host "=== [1/4] Preparing dist\app ===" -ForegroundColor Cyan
-if (Test-Path $Dist) { Remove-Item $Dist -Recurse -Force }
+if (Test-Path $Dist) {
+    $old = Get-Item -LiteralPath $Dist -Force
+    if ($old.Parent.FullName -ne $Root -or $old.Name -ne "dist" -or $old.LinkType) { throw "Unexpected dist path" }
+    Remove-Item -LiteralPath $old.FullName -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path "$AppOut\ui", "$AppOut\data" | Out-Null
+
+# Pin the net47 parser, shipped with the desktop app. No NuGet client needed.
+$yamlZip = Join-Path $Root "build\YamlDotNet-16.3.0.zip"
+New-Item -ItemType Directory -Force -Path (Split-Path $yamlZip) | Out-Null
+if (!(Test-Path $yamlZip)) {
+    Invoke-WebRequest -UseBasicParsing "https://api.nuget.org/v3-flatcontainer/yamldotnet/16.3.0/yamldotnet.16.3.0.nupkg" -OutFile $yamlZip
+}
+if ((Get-FileHash $yamlZip).Hash -ne 'E068BCC1243C46C8BFDFE2F27A026BFFF03CDE7C67D9F37C2CDD70BD24A9DFD4') { throw "YamlDotNet checksum mismatch" }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$pkg = [IO.Compression.ZipFile]::OpenRead($yamlZip)
+try {
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($pkg.GetEntry("lib/net47/YamlDotNet.dll"), "$AppOut\YamlDotNet.dll")
+} finally { $pkg.Dispose() }
+
+Copy-Item -LiteralPath "$Root\YamlDotNet-LICENSE.txt" -Destination $AppOut
 
 # Locate WebView2 DLLs (from vendor\, existing install, or installed Python pywebview)
 $wvSearch = @(
@@ -115,6 +134,7 @@ $cscArgs = @(
     "/r:System.Drawing.dll",
     "/r:System.Windows.Forms.dll",
     "/r:System.Web.Extensions.dll",
+    "/r:$AppOut\YamlDotNet.dll",
     "/r:$wvCore",
     "/r:$wvForms"
 ) + $srcFiles

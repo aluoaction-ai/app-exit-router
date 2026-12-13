@@ -12,10 +12,12 @@ namespace AppExitRouter
             NativeWin.SetCurrentProcessExplicitAppUserModelID(AppMeta.AppUserModelId);
 
             bool startInTray = false;
+            bool attachOnly = false;
             if (args != null)
             {
                 foreach (var a in args)
                 {
+                    if (string.Equals(a, "--attach-running", StringComparison.OrdinalIgnoreCase)) attachOnly = true;
                     if (a != null && a.Equals("--tray", StringComparison.OrdinalIgnoreCase))
                         startInTray = true;
                 }
@@ -44,11 +46,12 @@ namespace AppExitRouter
                 );
 
                 // Start core engine, proxy guard, and local API
+                if (attachOnly) guard.InitializeFromSystem();
                 api.Start();
                 guard.Start();
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    try { engine.InitializeAndStart(); }
+                    try { engine.InitializeAndStart(attachOnly); }
                     catch (Exception ex) { Logger.Info("引擎初始化异常: " + ex.Message); }
                 });
 

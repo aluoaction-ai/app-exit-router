@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.2.0";
+        public const string Version = "1.3.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -46,15 +46,7 @@ namespace AppExitRouter
                 File.WriteAllText(tmp, content ?? "", new UTF8Encoding(false));
                 if (File.Exists(path))
                 {
-                    try
-                    {
-                        File.Replace(tmp, path, null, true);
-                    }
-                    catch
-                    {
-                        File.Copy(tmp, path, true);
-                        try { File.Delete(tmp); } catch { }
-                    }
+                    File.Replace(tmp, path, null, true);
                 }
                 else
                 {
@@ -211,7 +203,7 @@ namespace AppExitRouter
             return s;
         }
 
-        public static UserSettings SaveSettings(UserSettings s)
+        public static UserSettings SaveSettings(UserSettings s, bool updateStartup = false)
         {
             lock (_lock)
             {
@@ -220,12 +212,13 @@ namespace AppExitRouter
                     if (string.IsNullOrEmpty(s.theme) || (s.theme != "light" && s.theme != "dark"))
                         s.theme = "light";
                     SafeFile.WriteAllTextAtomic(AppMeta.SettingsPath, Json.Serialize(s));
-                    ApplyAutoStart(s.auto_start);
+                    if (updateStartup) ApplyAutoStart(s.auto_start);
                     Logger.Info("设置已保存: 最小化到托盘=" + s.minimize_to_tray + ", 开机自启动=" + s.auto_start + ", 外观=" + s.theme);
                 }
                 catch (Exception ex)
                 {
                     Logger.Info("SaveSettings 失败: " + ex.Message);
+                    throw;
                 }
             }
             return s;
@@ -253,25 +246,6 @@ namespace AppExitRouter
             {
                 Logger.Info("ApplyAutoStart 失败: " + ex.Message);
             }
-        }
-
-        public static void SyncUserEnvProxy()
-        {
-            try
-            {
-                string proxyUrl = "http://" + AppMeta.ProxyAddr;
-                string noProxy = "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.local,.zhihu.com,.zhimg.com,.jd.com,.360buyimg.com,100ime-iat-api.xfyun.cn";
-                using (var k = Registry.CurrentUser.OpenSubKey("Environment", true))
-                {
-                    if (k == null) return;
-                    k.SetValue("HTTP_PROXY", proxyUrl, RegistryValueKind.String);
-                    k.SetValue("HTTPS_PROXY", proxyUrl, RegistryValueKind.String);
-                    k.SetValue("NODE_USE_ENV_PROXY", "1", RegistryValueKind.String);
-                    k.SetValue("NO_PROXY", noProxy, RegistryValueKind.String);
-                    k.DeleteValue("ALL_PROXY", false);
-                }
-            }
-            catch { }
         }
 
         public static List<RouteLineRule> DefaultRouteLines()
@@ -369,7 +343,7 @@ namespace AppExitRouter
                             if (cfg.selected_nodes == null) cfg.selected_nodes = new Dictionary<string, string>();
                             if (cfg.source_selected_nodes == null) cfg.source_selected_nodes = new Dictionary<string, Dictionary<string, string>>();
                             if (cfg.saved_sources == null) cfg.saved_sources = new List<SavedSubscription>();
-                            if (cfg.app_rules == null || cfg.app_rules.Count == 0) cfg.app_rules = DefaultAppRules();
+                            if (cfg.app_rules == null) cfg.app_rules = DefaultAppRules();
                             if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
                             // Backfill active_source_id for v1.0/v1.1 configs
                             if (string.IsNullOrEmpty(cfg.active_source_id) && !string.IsNullOrEmpty(cfg.source_type))
@@ -405,6 +379,7 @@ namespace AppExitRouter
                 catch (Exception ex)
                 {
                     Logger.Info("SaveRouterConfig 失败: " + ex.Message);
+                    throw;
                 }
             }
         }

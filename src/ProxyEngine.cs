@@ -1,4 +1,5 @@
 using System;
+using YamlDotNet.RepresentationModel;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -265,7 +266,15 @@ namespace AppExitRouter
         private Thread _probeThread;
         private int _mihomoRestarts = 0;
 
-        public RouterConfig RouterCfg { get { return _routerCfg; } }
+        private int _revision;
+        private readonly string _controllerSecret = Guid.NewGuid().ToString("N");
+        internal object ConfigLock { get { return _cfgLock; } }
+        private static T Copy<T>(T value)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            return serializer.Deserialize<T>(serializer.Serialize(value));
+        }
+        public RouterConfig RouterCfg { get { lock (_cfgLock) return Copy(_routerCfg); } }
         public int MihomoRestarts { get { return _mihomoRestarts; } }
 
         static ProxyEngine()
@@ -278,6 +287,11 @@ namespace AppExitRouter
         {
             _guard = guard;
             _routerCfg = StateStore.LoadRouterConfig();
+            if (File.Exists(AppMeta.ConfigPath))
+            {
+                var line = File.ReadLines(AppMeta.ConfigPath).Take(32).FirstOrDefault(x => Regex.IsMatch(x, "^secret: [a-f0-9]{32}$"));
+                if (line != null) _controllerSecret = line.Substring(8);
+            }
         }
 
         public ProbeSnapshot GetProbeSnapshot()
@@ -315,7 +329,7 @@ namespace AppExitRouter
         {
             lock (_cfgLock)
             {
-                return new List<AppRouteRule>(_routerCfg.app_rules);
+                return Copy(_routerCfg.app_rules);
             }
         }
 
@@ -374,7 +388,7 @@ namespace AppExitRouter
 
         private static void PopulateQuotaFields(VpnSubSourceDto dto, long upload, long download, long total, long expire)
         {
-            long used = Math.Max(0, upload) + Math.Max(0, download);
+            long used = (long)Math.Min((decimal)long.MaxValue, (decimal)Math.Max(0, upload) + Math.Max(0, download));
             dto.quota_used_bytes = used;
             dto.quota_total_bytes = total;
             if (total > 0)
@@ -398,56 +412,17 @@ namespace AppExitRouter
             if (!File.Exists(indexPath)) return map;
             try
             {
-                var lines = File.ReadAllLines(indexPath, Encoding.UTF8);
-                ClashVergeProfileMeta cur = null;
-                bool inExtra = false;
-                Action flush = () =>
+                foreach (var item in ReadList(File.ReadAllText(indexPath), "items").OfType<YamlMappingNode>())
                 {
-                    if (cur != null && !string.IsNullOrEmpty(cur.File))
-                        map[cur.File] = cur;
-                    cur = null;
-                    inExtra = false;
-                };
-
-                foreach (string rawLine in lines)
-                {
-                    string line = rawLine.TrimEnd();
-                    if (Regex.IsMatch(line, @"^-\s+uid\s*:"))
-                    {
-                        flush();
-                        cur = new ClashVergeProfileMeta();
-                        continue;
-                    }
-                    if (cur == null) continue;
-                    string t = line.Trim();
-                    if (t == "extra:") { inExtra = true; continue; }
-                    if (!line.StartsWith("    ") && !t.StartsWith("upload:") && !t.StartsWith("download:") && !t.StartsWith("total:") && !t.StartsWith("expire:"))
-                        inExtra = false;
-
-                    var kv = Regex.Match(t, @"^([a-zA-Z0-9_-]+)\s*:\s*(.*)$");
-                    if (!kv.Success) continue;
-                    string k = kv.Groups[1].Value;
-                    string v = kv.Groups[2].Value.Trim().Trim('\'', '"');
-                    if (v == "null" || v == "~") v = "";
-
-                    if (inExtra)
-                    {
-                        long lv;
-                        if (k == "upload" && long.TryParse(v, out lv)) cur.Upload = lv;
-                        else if (k == "download" && long.TryParse(v, out lv)) cur.Download = lv;
-                        else if (k == "total" && long.TryParse(v, out lv)) cur.Total = lv;
-                        else if (k == "expire" && long.TryParse(v, out lv)) cur.Expire = lv;
-                    }
-                    else
-                    {
-                        long lv;
-                        if (k == "name" && !string.IsNullOrEmpty(v)) cur.Name = v;
-                        else if (k == "file" && !string.IsNullOrEmpty(v)) cur.File = v;
-                        else if (k == "url" && !string.IsNullOrEmpty(v)) cur.HasUrl = true;
-                        else if (k == "updated" && long.TryParse(v, out lv)) cur.Updated = lv;
-                    }
+                    var extra = Field(item, "extra") as YamlMappingNode;
+                    var file = Value(item, "file");
+                    if (file.Length == 0) continue;
+                    map[file] = new ClashVergeProfileMeta {
+                        File = file, Name = Value(item, "name"), HasUrl = Value(item, "url").Length > 0,
+                        Updated = Number(item, "updated"), Upload = Number(extra, "upload"),
+                        Download = Number(extra, "download"), Total = Number(extra, "total"), Expire = Number(extra, "expire")
+                    };
                 }
-                flush();
             }
             catch { }
             return map;
@@ -513,14 +488,14 @@ namespace AppExitRouter
                 activeSourceId = _routerCfg.active_source_id ?? "";
                 activeSourcePath = _routerCfg.source_path ?? "";
                 activeChannelId = _routerCfg.active_channel ?? "";
-                savedCopy = new List<SavedSubscription>(_routerCfg.saved_sources);
+                savedCopy = Copy(_routerCfg.saved_sources);
             }
 
             Func<VpnSubSourceDto, bool> isActiveDto = dto =>
             {
                 if (!string.IsNullOrEmpty(activeSourceId) && dto.id.Equals(activeSourceId, StringComparison.OrdinalIgnoreCase))
                     return true;
-                if (dto.type == "local_file" && !string.IsNullOrEmpty(activeSourcePath) &&
+                if (string.IsNullOrEmpty(activeSourceId) && dto.type == "local_file" && !string.IsNullOrEmpty(activeSourcePath) &&
                     dto.path.Equals(activeSourcePath, StringComparison.OrdinalIgnoreCase))
                     return true;
                 return false;
@@ -563,9 +538,9 @@ namespace AppExitRouter
                     try
                     {
                         var fi = new FileInfo(f);
-                        if (fi.Length < 300) continue;
+                        if (fi.Length > MaxYamlBytes) continue;
                         string text = File.ReadAllText(f, Encoding.UTF8);
-                        if (!text.Contains("proxies:")) continue;
+
 
                         var parsed = ExtractNodesAndHintsFromYaml(text);
                         // Keep profiles that have EITHER valid nodes OR quota/exhausted hints (so exhausted airports are clearly visible!)
@@ -760,10 +735,6 @@ namespace AppExitRouter
             @"剩余|到期|官网|套餐|流量|重置|过期|通知|群组|WiFi|免认证|订阅|更新|Traffic|Expire|用完|倍率|带x的节点|按倍数|节点说明|客服|账号|账户|邮箱|微信|购买|续费|充值|请前往|防失联|失联|公告|教程|联系",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        private static readonly Regex DummyServerRe = new Regex(
-            @"server\s*:\s*['""]?(127\.0\.0\.1|0\.0\.0\.0|localhost|1\.1\.1\.1|8\.8\.8\.8|example\.com)['""]?(?:\s|,|\}|$)",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
         private static readonly Regex QuotaHintRe = new Regex(
             @"剩余|到期|套餐|流量|用完|过期|重置|Traffic|Expire|GB|TB|MB|已失效|欠费|停用",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -793,92 +764,118 @@ namespace AppExitRouter
             return ExtractNodesAndHintsFromYaml(yamlText).Nodes;
         }
 
+        const int MaxYamlBytes = 8 * 1024 * 1024;
+
+        static YamlNode Field(YamlMappingNode obj, string key)
+        {
+            YamlNode found;
+            return obj != null && obj.Children.TryGetValue(new YamlScalarNode(key), out found) ? found : null;
+        }
+
+        static string Value(YamlMappingNode obj, string key)
+        {
+            var scalar = Field(obj, key) as YamlScalarNode;
+            return scalar == null ? "" : (scalar.Value ?? "").Trim();
+        }
+
+        static long Number(YamlMappingNode obj, string key)
+        {
+            long n;
+            return long.TryParse(Value(obj, key), out n) ? Math.Max(0, n) : 0;
+        }
+
+        static IEnumerable<YamlNode> ReadList(string yaml, string key)
+        {
+            if (string.IsNullOrWhiteSpace(yaml) || yaml.Length > MaxYamlBytes) return new YamlNode[0];
+            var parser = new YamlDotNet.Core.Parser(new StringReader(yaml));
+            int depth = 0, events = 0;
+            while (parser.MoveNext())
+            {
+                depth += parser.Current.NestingIncrease;
+                if (depth > 48 || ++events > 400000) throw new InvalidDataException();
+            }
+            var stream = new YamlStream();
+            stream.Load(new StringReader(yaml));
+            if (stream.Documents.Count != 1) return new YamlNode[0];
+            var list = Field(stream.Documents[0].RootNode as YamlMappingNode, key) as YamlSequenceNode;
+            if (list == null) return new YamlNode[0];
+            return list.Children;
+        }
+
+        // Emit only the selected mapping as flow YAML. Limit expansion of aliases.
+        static void EmitNode(YamlNode node, StringBuilder output, int depth)
+        {
+            if (depth > 32 || output.Length > MaxYamlBytes) throw new InvalidDataException();
+            var scalar = node as YamlScalarNode;
+            if (scalar != null)
+            {
+                string v = scalar.Value ?? "";
+                if (scalar.Style == YamlDotNet.Core.ScalarStyle.Plain &&
+                    Regex.IsMatch(v, @"^(?:true|false|null|[0-9]+)$")) output.Append(v);
+                else output.Append(YamlQuote(v));
+                return;
+            }
+            var map = node as YamlMappingNode;
+            bool comma = false;
+            if (map != null)
+            {
+                output.Append('{');
+                foreach (var pair in map.Children)
+                {
+                    if (comma) output.Append(", ");
+                    comma = true;
+                    output.Append(YamlQuote(((YamlScalarNode)pair.Key).Value)).Append(": ");
+                    EmitNode(pair.Value, output, depth + 1);
+                }
+                output.Append('}');
+            }
+            else
+            {
+                output.Append('[');
+                foreach (var child in ((YamlSequenceNode)node).Children)
+                {
+                    if (comma) output.Append(", ");
+                    comma = true;
+                    EmitNode(child, output, depth + 1);
+                }
+                output.Append(']');
+            }
+        }
+
         public static ParsedYamlInfo ExtractNodesAndHintsFromYaml(string yamlText)
         {
             var info = new ParsedYamlInfo();
-            var seenNames = new HashSet<string>(StringComparer.Ordinal);
-            var seenHints = new HashSet<string>(StringComparer.Ordinal);
-            if (string.IsNullOrEmpty(yamlText)) return info;
-
-            var lines = yamlText.Replace("\r\n", "\n").Split('\n');
-            int startIdx = -1;
-            for (int i = 0; i < lines.Length; i++)
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int size = 0;
+            try
             {
-                if (Regex.IsMatch(lines[i], @"^\s*proxies\s*:\s*$"))
+                foreach (var item in ReadList(yamlText, "proxies").OfType<YamlMappingNode>())
                 {
-                    startIdx = i + 1;
-                    break;
-                }
-            }
-            if (startIdx < 0) return info;
-
-            var blockLines = new List<string>();
-            Action flushBlock = () =>
-            {
-                if (blockLines.Count == 0) return;
-                string joined = string.Join("\n", blockLines.ToArray());
-                var mName = Regex.Match(joined, @"name\s*:\s*['""]?([^,'""\n\}]+)['""]?");
-                if (mName.Success)
-                {
-                    string name = mName.Groups[1].Value.Trim();
-                    if (!string.IsNullOrEmpty(name))
+                    string name = Value(item, "name"), server = Value(item, "server");
+                    if (name.Length == 0 || name.Any(char.IsControl)) continue;
+                    if (JunkNodeRe.IsMatch(name) || ExhaustedHintRe.IsMatch(name))
                     {
-                        if (JunkNodeRe.IsMatch(name) || DummyServerRe.IsMatch(joined))
+                        if ((QuotaHintRe.IsMatch(name) || ExhaustedHintRe.IsMatch(name)) && !info.QuotaHints.Contains(name))
                         {
-                            if (QuotaHintRe.IsMatch(name) && !seenHints.Contains(name))
-                            {
-                                seenHints.Add(name);
-                                info.QuotaHints.Add(name);
-                                if (ExhaustedHintRe.IsMatch(name))
-                                    info.QuotaExhausted = true;
-                            }
+                            info.QuotaHints.Add(name);
+                            if (ExhaustedHintRe.IsMatch(name)) info.QuotaExhausted = true;
                         }
-                        else if (!seenNames.Contains(name))
-                        {
-                            seenNames.Add(name);
-                            int baseIndent = 0;
-                            foreach (char ch in blockLines[0]) { if (ch == ' ') baseIndent++; else break; }
-                            var sb = new StringBuilder();
-                            foreach (var bl in blockLines)
-                            {
-                                string stripped = bl.Length >= baseIndent ? bl.Substring(baseIndent) : bl.TrimStart();
-                                sb.Append("  ").Append(stripped).Append("\n");
-                            }
-                            var spec = CountryCatalog.Detect(name);
-                            info.Nodes.Add(new ParsedNode
-                            {
-                                Name = name,
-                                RawYamlBlock = sb.ToString().TrimEnd('\n'),
-                                CountryCode = spec.Code,
-                                CountryName = spec.Name,
-                                AiRisk = spec.AiRisk,
-                                Tier = DetectTier(name)
-                            });
-                        }
+                        continue;
                     }
-                }
-                blockLines.Clear();
-            };
-
-            for (int i = startIdx; i < lines.Length; i++)
-            {
-                string line = lines[i];
-                if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith("#")) continue;
-                if (!line.StartsWith(" ") && !line.StartsWith("\t") && !line.StartsWith("-") && line.Contains(":"))
-                    break;
-
-                string trimmed = line.TrimStart();
-                if (trimmed.StartsWith("- "))
-                {
-                    flushBlock();
-                    blockLines.Add(line);
-                }
-                else if (blockLines.Count > 0)
-                {
-                    blockLines.Add(line);
+                    if (server.Length == 0 || Value(item, "type").Length == 0 ||
+                        (server == "127.0.0.1" && (Number(item, "port") == AppMeta.ProxyPort || Number(item, "port") == AppMeta.MihomoApiPort || Number(item, "port") == AppMeta.UiPort)) ||
+                        Regex.IsMatch(server, @"^(?:0\.0\.0\.0|example\.com|::)$", RegexOptions.IgnoreCase) ||
+                        !seen.Add(name)) continue;
+                    var block = new StringBuilder("  - ");
+                    EmitNode(item, block, 0);
+                    size += block.Length;
+                    if (size > MaxYamlBytes) throw new InvalidDataException();
+                    var spec = CountryCatalog.Detect(name);
+                    info.Nodes.Add(new ParsedNode { Name = name, RawYamlBlock = block.ToString(),
+                        CountryCode = spec.Code, CountryName = spec.Name, AiRisk = spec.AiRisk, Tier = DetectTier(name) });
                 }
             }
-            flushBlock();
+            catch (Exception) { return new ParsedYamlInfo(); }
             return info;
         }
 
@@ -902,7 +899,7 @@ namespace AppExitRouter
 
         private static string YamlQuote(string s)
         {
-            return "\"" + (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            return Json.Serialize(s ?? "").Replace("\u0085", "\\u0085").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029");
         }
 
         private void SyncLiveSelectionsBeforeMigration()
@@ -919,7 +916,7 @@ namespace AppExitRouter
                 string now;
                 List<string> opts;
                 ReadGroupInfo(gid, out now, out opts);
-                if (!string.IsNullOrEmpty(now) && now != "未连接" && now != "未配置")
+                if (now != "REJECT" && !string.IsNullOrEmpty(now) && now != "未连接" && now != "未配置")
                 {
                     if (!_routerCfg.selected_nodes.ContainsKey(gid) || string.IsNullOrEmpty(_routerCfg.selected_nodes[gid]))
                     {
@@ -987,92 +984,103 @@ namespace AppExitRouter
             }
         }
 
-        public bool InitializeAndStart()
+        // Hand over the UI only. Query live groups, never PUT a config or start a second core.
+        public bool AttachRunningCore()
         {
-            Directory.CreateDirectory(AppMeta.DataDir);
-            Directory.CreateDirectory(AppMeta.SubsDir);
-            CopyGeoDataIfMissing();
-
-            bool mihomoAlreadyAlive = ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 200);
-            if (mihomoAlreadyAlive)
+            lock (_cfgLock)
             {
-                Logger.Info("检测到本机 Mihomo 代理已在运行 (端口 " + AppMeta.ProxyPort + ")，采用零断网无缝接管模式。");
-                SyncLiveSelectionsBeforeMigration();
-            }
-
-            EnsureRouteLinesMigrated();
-            BackfillActiveChannelMeta();
-
-            bool needDiscover = string.IsNullOrEmpty(_routerCfg.source_type) ||
-                                (_routerCfg.source_type == "local_file" && !File.Exists(_routerCfg.source_path));
-            if (needDiscover)
-            {
-                var channels = DiscoverChannels();
-                var best = channels.SelectMany(c => c.sources)
-                    .Where(s => s.node_count > 0 && !s.quota_exhausted)
-                    .OrderBy(s => s.priority)
-                    .FirstOrDefault();
-
-                if (best != null)
+                if (!ProxyGuard.OwnsCore()) return false;
+                var cfg = Copy(_routerCfg);
+                string ignored;
+                if (!RebuildConfigYaml(out ignored)) return false;
+                _routerCfg = cfg;
+                foreach (var line in GetProbeSnapshot().route_lines)
                 {
-                    Logger.Info("自动发现可用 VPN 通道与订阅: " + best.label + " (" + best.node_count + " 节点)");
-                    _routerCfg.active_channel = best.channel_id;
-                    _routerCfg.active_channel_name = best.channel_name;
-                    _routerCfg.active_source_id = best.id;
-                    _routerCfg.source_type = best.type;
-                    _routerCfg.source_label = best.label;
-                    _routerCfg.source_path = best.path;
-                    _routerCfg.upstream_port = best.port;
-                    StateStore.SaveRouterConfig(_routerCfg);
-                }
-                else
-                {
-                    Logger.Info("未自动发现可用 VPN 订阅，等待用户在界面「VPN 通道与多订阅」选择或导入。");
-                }
-            }
-
-            if (!string.IsNullOrEmpty(_routerCfg.source_type))
-            {
-                string yamlText;
-                if (RebuildConfigYaml(out yamlText))
-                {
-                    if (mihomoAlreadyAlive)
+                    string current;
+                    List<string> options;
+                    ReadGroupInfo(line.id, out current, out options);
+                    if (current != line.node || !options.SequenceEqual(line.options))
                     {
-                        if (HotReloadMihomo(yamlText))
-                        {
-                            ApplySavedNodeSelections();
-                        }
-                    }
-                    else
-                    {
-                        StartMihomo();
-                        if (WaitForPort(AppMeta.ProxyPort, 8000))
-                        {
-                            ApplySavedNodeSelections();
-                        }
-                    }
-
-                    // Only lock Windows system proxy when port 7891 is ACTUALLY alive (never trap user on a dead port!)
-                    if (ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 250))
-                    {
-                        _guard.EnforceSystemProxy(true, "");
-                        StateStore.SyncUserEnvProxy();
+                        Logger.Info("运行中线路与已保存配置不匹配，未更改内核");
+                        return false;
                     }
                 }
-                else
+                _guard.Ready = true;
+                Logger.Info("管理界面已连接原有内核，未重载线路或改写代理配置");
+                return true;
+            }
+        }
+
+        public bool InitializeAndStart(bool attachOnly = false)
+        {
+            if (attachOnly)
+            {
+                if (!AttachRunningCore())
                 {
-                    // Active subscription has 0 valid nodes (e.g. airport traffic exhausted!)
-                    // NEVER silently switch to another airport without user consent, and NEVER trap system proxy on dead 7891!
-                    Logger.Info("当前订阅无可用节点（可能流量已用完），已保持系统原有网络代理不变，等待用户手动切换 VPN 通道/订阅。");
+                    lock (_probeLock) _probe.source_warning = "无法核对现有线路。已保留运行中的代理和设置。";
+                    return false;
                 }
             }
-
+            else InitializeConfiguration();
             _running = true;
             _watchdogThread = new Thread(WatchdogLoop) { IsBackground = true, Name = "MihomoWatchdog" };
             _watchdogThread.Start();
             _probeThread = new Thread(ProbeLoop) { IsBackground = true, Name = "ReadOnlyProbe" };
             _probeThread.Start();
             return true;
+        }
+
+        private void InitializeConfiguration()
+        {
+            Directory.CreateDirectory(AppMeta.DataDir);
+            Directory.CreateDirectory(AppMeta.SubsDir);
+            CopyGeoDataIfMissing();
+
+            lock (_cfgLock)
+            {
+                bool mihomoAlreadyAlive = ProxyGuard.OwnsCore();
+                if (mihomoAlreadyAlive)
+                {
+                    Logger.Info("检测到本机 Mihomo 代理已在运行 (端口 " + AppMeta.ProxyPort + ")，采用零断网无缝接管模式。");
+                    SyncLiveSelectionsBeforeMigration();
+                }
+
+                EnsureRouteLinesMigrated();
+                BackfillActiveChannelMeta();
+
+                bool needDiscover = string.IsNullOrEmpty(_routerCfg.source_type);
+                if (needDiscover)
+                {
+                    var channels = DiscoverChannels();
+                    var best = channels.SelectMany(c => c.sources)
+                        .Where(s => s.node_count > 0 && !s.quota_exhausted)
+                        .OrderBy(s => s.priority)
+                        .FirstOrDefault();
+
+                    if (best != null)
+                    {
+                        Logger.Info("自动发现可用 VPN 通道与订阅: " + best.label + " (" + best.node_count + " 节点)");
+                        _routerCfg.active_channel = best.channel_id;
+                        _routerCfg.active_channel_name = best.channel_name;
+                        _routerCfg.active_source_id = best.id;
+                        _routerCfg.source_type = best.type;
+                        _routerCfg.source_label = best.label;
+                        _routerCfg.source_path = best.path;
+                        _routerCfg.upstream_port = best.port;
+                    }
+                    else
+                    {
+                        Logger.Info("未自动发现可用 VPN 订阅，等待用户在界面「VPN 通道与多订阅」选择或导入。");
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(_routerCfg.source_type))
+                {
+                    string error = ChangeConfig(() => "", true);
+                    if (error.Length != 0) Logger.Info(error);
+                }
+            }
+
         }
 
         private void CopyGeoDataIfMissing()
@@ -1121,14 +1129,22 @@ namespace AppExitRouter
             return any;
         }
 
+        private static bool Exhausted(long ul, long dl, long total, long expire)
+        {
+            var dto = new VpnSubSourceDto();
+            PopulateQuotaFields(dto, ul, dl, total, expire);
+            return dto.quota_exhausted;
+        }
+
         private static string DownloadSubscriptionYaml(string url, out string rawYaml, out long upload, out long download, out long total, out long expire)
         {
             rawYaml = null;
             upload = 0; download = 0; total = 0; expire = 0;
-            if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || (uri.Scheme != "https" && uri.Scheme != "http"))
                 return "请输入有效的 http/https 订阅链接";
 
-            Exception lastErr = null;
+            var clock = Stopwatch.StartNew();
             // Try direct first, then local 7891 proxy, then active system proxy if any
             var proxyCandidates = new List<WebProxy> { null };
             if (ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 120))
@@ -1143,23 +1159,33 @@ namespace AppExitRouter
             {
                 try
                 {
-                    using (var wc = new WebClient { Encoding = Encoding.UTF8 })
+                    int left = 15000 - (int)clock.ElapsedMilliseconds;
+                    if (left < 1) break;
+                    var req = (HttpWebRequest)WebRequest.Create(uri);
+                    req.Proxy = px;
+                    req.Timeout = req.ReadWriteTimeout = Math.Min(6000, left);
+                    req.UserAgent = "clash-verge/v2.5.10";
+                    using (var timer = new Timer(_ => req.Abort(), null, left, Timeout.Infinite))
+                    using (var response = (HttpWebResponse)req.GetResponse())
+                    using (var input = response.GetResponseStream())
+                    using (var buffer = new MemoryStream())
                     {
-                        wc.Headers.Add("User-Agent", "clash-verge/v2.5.10");
-                        wc.Proxy = px;
-                        string body = wc.DownloadString(url.Trim());
-                        if (!string.IsNullOrEmpty(body) && body.Contains("proxies:"))
+                        byte[] chunk = new byte[16384];
+                        int count;
+                        while ((count = input.Read(chunk, 0, chunk.Length)) > 0)
                         {
-                            rawYaml = body;
-                            string uinfo = wc.ResponseHeaders != null ? wc.ResponseHeaders["Subscription-Userinfo"] : null;
-                            ParseSubscriptionUserInfo(uinfo, out upload, out download, out total, out expire);
-                            return "";
+                            if (buffer.Length + count > MaxYamlBytes) return "订阅文件超过 8 MB";
+                            buffer.Write(chunk, 0, count);
                         }
+                        rawYaml = Encoding.UTF8.GetString(buffer.ToArray()).TrimStart('\uFEFF');
+                        ParseSubscriptionUserInfo(response.Headers["Subscription-Userinfo"], out upload, out download, out total, out expire);
+                        return Exhausted(upload, download, total, expire) ? "订阅已过期或流量已用尽，未覆盖缓存" : "";
                     }
                 }
-                catch (Exception ex) { lastErr = ex; }
+                catch (WebException ex) { if (ex.Response != null) ex.Response.Dispose(); }
+                catch (IOException) { }
             }
-            return "下载订阅失败或不是有效的 Clash YAML 格式: " + (lastErr != null ? lastErr.Message : "未找到 proxies 段");
+            return "订阅下载超时或请求失败，未覆盖缓存";
         }
 
         /// <summary>
@@ -1173,7 +1199,7 @@ namespace AppExitRouter
                 ? "custom"
                 : ("custom-" + Math.Abs(cleanChannel.GetHashCode()).ToString("x"));
 
-            string subId = "sub-" + DateTime.Now.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
+            string subId = "sub-" + DateTime.Now.ToString("yyyyMMddHHmmss") + "-" + Guid.NewGuid().ToString("N");
             string localPath = "";
             string url = "";
             long ul = 0, dl = 0, tot = 0, exp = 0;
@@ -1184,7 +1210,7 @@ namespace AppExitRouter
                 string err = DownloadSubscriptionYaml(pathOrUrl, out raw, out ul, out dl, out tot, out exp);
                 if (!string.IsNullOrEmpty(err)) return err;
                 var parsed = ExtractNodesAndHintsFromYaml(raw);
-                if (parsed.Nodes.Count == 0)
+                if (parsed.Nodes.Count == 0 || parsed.QuotaExhausted)
                 {
                     string hint = parsed.QuotaHints.Count > 0 ? ("（" + string.Join(" / ", parsed.QuotaHints.ToArray()) + "）") : "";
                     return "该订阅当前没有可用节点" + hint;
@@ -1200,7 +1226,7 @@ namespace AppExitRouter
                     return "找不到指定的本地 YAML 文件: " + pathOrUrl;
                 localPath = pathOrUrl.Trim();
                 var parsed = ExtractNodesAndHintsFromYaml(File.ReadAllText(localPath, Encoding.UTF8));
-                if (parsed.Nodes.Count == 0)
+                if (parsed.Nodes.Count == 0 || parsed.QuotaExhausted)
                 {
                     string hint = parsed.QuotaHints.Count > 0 ? ("（" + string.Join(" / ", parsed.QuotaHints.ToArray()) + "）") : "";
                     return "该 YAML 文件中没有可用代理节点" + hint;
@@ -1233,14 +1259,17 @@ namespace AppExitRouter
 
             lock (_cfgLock)
             {
-                _routerCfg.saved_sources.Insert(0, created);
-                StateStore.SaveRouterConfig(_routerCfg);
+                var next = Copy(_routerCfg);
+                next.saved_sources.Insert(0, created);
+                StateStore.SaveRouterConfig(next);
+                _routerCfg = next;
             }
             Logger.Info("已保存新订阅到多订阅库: [" + cleanChannel + " · " + cleanName + "]");
 
             if (activateNow)
             {
-                return SwitchSource(created.id, created.channel_id, created.channel_name, created.type, created.local_path, 0, created.channel_name + " · " + created.name, created.url);
+                string result = SwitchSource(created.id, created.channel_id, created.channel_name, created.type, created.local_path, 0, created.channel_name + " · " + created.name, created.url);
+                return result == "" ? "" : "订阅已保存，启用失败。" + result;
             }
             return "";
         }
@@ -1252,7 +1281,6 @@ namespace AppExitRouter
             lock (_cfgLock)
             {
                 target = _routerCfg.saved_sources.FirstOrDefault(s => s.id.Equals(subId, StringComparison.OrdinalIgnoreCase));
-                isActive = (_routerCfg.active_source_id ?? "").Equals(subId, StringComparison.OrdinalIgnoreCase);
             }
             if (target == null) return "未找到指定的已保存订阅";
             if (string.IsNullOrEmpty(target.url)) return "该订阅未绑定远程链接，无法在线刷新";
@@ -1263,33 +1291,44 @@ namespace AppExitRouter
             if (!string.IsNullOrEmpty(err)) return err;
 
             var parsed = ExtractNodesAndHintsFromYaml(raw);
-            if (parsed.Nodes.Count == 0)
-            {
-                string hint = parsed.QuotaHints.Count > 0 ? ("（" + string.Join(" / ", parsed.QuotaHints.ToArray()) + "）") : "";
-                return "远端订阅刷新返回 0 个可用节点" + hint + "，已保留本地旧缓存未覆盖";
-            }
-
-            Directory.CreateDirectory(AppMeta.SubsDir);
-            if (string.IsNullOrEmpty(target.local_path))
-                target.local_path = Path.Combine(AppMeta.SubsDir, target.id + ".yaml");
-            SafeFile.WriteAllTextAtomic(target.local_path, raw);
+            if (parsed.Nodes.Count == 0 || parsed.QuotaExhausted)
+                return "远端订阅无可用节点或已耗尽，已保留本地缓存";
 
             lock (_cfgLock)
             {
-                target.updated_at = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-                if (tot > 0 || ul > 0 || dl > 0) { target.upload = ul; target.download = dl; target.total = tot; }
-                if (exp > 0) target.expire = exp;
-                StateStore.SaveRouterConfig(_routerCfg);
+                string requestedUrl = target.url;
+                target = _routerCfg.saved_sources.FirstOrDefault(x => x.id == subId && x.url == requestedUrl);
+                if (target == null) return "订阅已变更，请重新刷新";
+                isActive = _routerCfg.active_source_id == subId;
+                string path = Path.Combine(AppMeta.SubsDir, target.id + ".yaml");
+                string old = File.Exists(path) ? File.ReadAllText(path) : null;
+                var previous = Copy(_routerCfg);
+                SafeFile.WriteAllTextAtomic(path, raw);
+                try
+                {
+                    target.local_path = path;
+                    target.updated_at = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                    if (tot > 0) { target.upload = ul; target.download = dl; target.total = tot; }
+                    if (exp > 0) target.expire = exp;
+                    if (isActive)
+                    {
+                        _routerCfg.source_path = path;
+                        err = ChangeConfig(() => "", false);
+                    }
+                    else StateStore.SaveRouterConfig(_routerCfg);
+                    return err;
+                }
+                catch { err = "保存失败"; throw; }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(err))
+                    {
+                        _routerCfg = previous;
+                        if (old == null) File.Delete(path);
+                        else SafeFile.WriteAllTextAtomic(path, old);
+                    }
+                }
             }
-            Logger.Info("已刷新远端订阅 [" + target.name + "] (" + parsed.Nodes.Count + " 节点)");
-
-            if (isActive)
-            {
-                string yamlText;
-                if (RebuildConfigYaml(out yamlText))
-                    ApplyConfigHotOrRestart(yamlText);
-            }
-            return "";
         }
 
         public string DeleteSavedSubscription(string subId)
@@ -1302,11 +1341,13 @@ namespace AppExitRouter
                     return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
                 var sub = _routerCfg.saved_sources.FirstOrDefault(s => s.id.Equals(subId, StringComparison.OrdinalIgnoreCase));
                 if (sub == null) return "未找到指定的自定义订阅";
-                if (sub.type == "subscription_url" && !string.IsNullOrEmpty(sub.local_path) && sub.local_path.StartsWith(AppMeta.SubsDir, StringComparison.OrdinalIgnoreCase))
+                if (sub.type == "subscription_url" && !string.IsNullOrEmpty(sub.local_path) && string.Equals(sub.local_path, Path.Combine(AppMeta.SubsDir, sub.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
                     fileToClean = sub.local_path;
-                _routerCfg.saved_sources.Remove(sub);
-                _routerCfg.source_selected_nodes.Remove(sub.id);
-                StateStore.SaveRouterConfig(_routerCfg);
+                var next = Copy(_routerCfg);
+                next.saved_sources.RemoveAll(x => x.id == sub.id);
+                next.source_selected_nodes.Remove(sub.id);
+                StateStore.SaveRouterConfig(next);
+                _routerCfg = next;
             }
             if (!string.IsNullOrEmpty(fileToClean))
             {
@@ -1322,9 +1363,16 @@ namespace AppExitRouter
         /// </summary>
         public string SwitchSource(string sourceId, string channelId, string channelName, string type, string pathOrUrl, int port, string label, string subUrl = "")
         {
+            return ChangeConfig(() => SwitchCandidate(sourceId, channelId, channelName, type, pathOrUrl, port, label, subUrl), false);
+        }
+
+        private string SwitchCandidate(string sourceId, string channelId, string channelName, string type, string pathOrUrl, int port, string label, string subUrl)
+        {
             // Pre-validate candidate BEFORE mutating active state so switching to an exhausted airport NEVER breaks current network!
             if (type == "local_file" || type == "subscription_url")
             {
+                if (type == "subscription_url" && !_routerCfg.saved_sources.Any(x => x.id == sourceId && x.local_path == pathOrUrl))
+                    return "订阅不存在，请刷新列表";
                 if (string.IsNullOrWhiteSpace(pathOrUrl) || !File.Exists(pathOrUrl))
                     return "找不到订阅配置文件: " + pathOrUrl;
                 var parsed = ExtractNodesAndHintsFromYaml(File.ReadAllText(pathOrUrl, Encoding.UTF8));
@@ -1376,16 +1424,10 @@ namespace AppExitRouter
                 }
                 else
                 {
-                    // Fresh subscription: RebuildConfigYaml will automatically select best Core node INSIDE each line's locked country!
+                    // New source: choose only inside each locked country.
                     _routerCfg.selected_nodes = new Dictionary<string, string>();
                 }
-                StateStore.SaveRouterConfig(_routerCfg);
             }
-
-            string yamlText;
-            if (!RebuildConfigYaml(out yamlText)) return "生成 Mihomo 配置失败";
-            ApplyConfigHotOrRestart(yamlText);
-            Logger.Info("已切换 VPN 通道/订阅 -> [" + _routerCfg.active_channel_name + "] " + _routerCfg.source_label + "（全部锁死国家与分软件规则完整保留）");
             return "";
         }
 
@@ -1408,13 +1450,89 @@ namespace AppExitRouter
             return "不支持的导入类型";
         }
 
-        public bool RebuildConfigYaml()
+        // Single writer. Build in memory before touching the running core or persisted rules.
+        private string ChangeConfig(Func<string> edit, bool startup)
         {
-            string dummy;
-            return RebuildConfigYaml(out dummy);
+            lock (_cfgLock)
+            {
+                var previous = Copy(_routerCfg);
+                var probe = GetProbeSnapshot();
+                var nodeMap = _nodeMap;
+                var fallback = _groupFallbackMap;
+                var ready = _guard.Ready;
+                bool success = false, savedYaml = false, applied = false, cold = false;
+                string prior = null;
+                try
+                {
+                    string err = edit();
+                    if (!string.IsNullOrEmpty(err)) return err;
+                    string yaml;
+                    if (!RebuildConfigYaml(out yaml))
+                        return "订阅不可用，未应用更改";
+                    prior = File.Exists(AppMeta.ConfigPath) ? File.ReadAllText(AppMeta.ConfigPath) : null;
+                    cold = !ProxyGuard.OwnsCore();
+                    if (cold && (ProxyGuard.IsPortOpen(AppMeta.ProxyPort) || ProxyGuard.IsPortOpen(AppMeta.MihomoApiPort)))
+                        return "代理或控制端口已被其他程序占用，未接管";
+                    _guard.Ready = false;
+                    if (prior != null && (ready || !cold)) SafeFile.WriteAllTextAtomic(AppMeta.ConfigBackupPath, prior);
+                    if (!cold)
+                    {
+                        applied = true;
+                        if (!HotReloadMihomo(yaml)) return "内核未接受新配置，未保存更改";
+                    }
+                    SafeFile.WriteAllTextAtomic(AppMeta.ConfigPath, yaml);
+                    savedYaml = true;
+                    if (cold)
+                    {
+                        StartMihomo();
+                        applied = true;
+                        if (!WaitForPort(AppMeta.ProxyPort, 8000) || !WaitForPort(AppMeta.MihomoApiPort, 2500) || !ProxyGuard.OwnsCore())
+                            return "内核未能启动，已取消更改";
+                    }
+                    StateStore.SaveRouterConfig(_routerCfg);
+                    success = true;
+                    _revision++;
+                    _guard.Ready = true;
+                    _guard.EnforceSystemProxy(true, "");
+                    ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
+                    return "";
+                }
+                catch (Exception ex)
+                {
+                    Logger.Info("应用配置失败: " + ex.GetType().Name);
+                    return "无法应用配置，请检查内核、磁盘权限或订阅内容";
+                }
+                finally
+                {
+                    if (!success)
+                    {
+                        _routerCfg = previous;
+                        _nodeMap = nodeMap;
+                        _groupFallbackMap = fallback;
+                        lock (_probeLock)
+                        {
+                            if (!startup || string.IsNullOrEmpty(_probe.source_warning)) _probe = probe;
+                            if (startup && string.IsNullOrEmpty(_probe.source_warning))
+                                _probe.source_warning = "当前配置无法启用，请检查端口和订阅。";
+                        }
+                        if (applied && cold) StopMihomo();
+                        if (applied && !cold && !HotReloadMihomo(prior))
+                        {
+                            ready = false;
+                            lock (_probeLock) _probe.source_warning = "回滚未能确认，请检查内核后重新应用原订阅。";
+                        }
+                        if (savedYaml)
+                        {
+                            if (prior == null) File.Delete(AppMeta.ConfigPath);
+                            else SafeFile.WriteAllTextAtomic(AppMeta.ConfigPath, prior);
+                        }
+                        _guard.Ready = ready;
+                    }
+                }
+            }
         }
 
-        public bool RebuildConfigYaml(out string generatedYaml)
+        private bool RebuildConfigYaml(out string generatedYaml)
         {
             generatedYaml = "";
             var parsed = new ParsedYamlInfo();
@@ -1425,6 +1543,11 @@ namespace AppExitRouter
 
                 if (_routerCfg.source_type == "local_port" && _routerCfg.upstream_port > 0)
                 {
+                    if (!ProxyGuard.IsPortOpen(_routerCfg.upstream_port))
+                    {
+                        lock (_probeLock) _probe.source_warning = "上游端口未就绪，请启动对应客户端。";
+                        return false;
+                    }
                     string nm = "本地上游代理(127.0.0.1:" + _routerCfg.upstream_port + ")";
                     parsed.Nodes.Add(new ParsedNode
                     {
@@ -1442,6 +1565,19 @@ namespace AppExitRouter
                     parsed = ExtractNodesAndHintsFromYaml(rawYaml);
                 }
 
+                var active = _routerCfg.saved_sources.FirstOrDefault(x => x.id == _routerCfg.active_source_id);
+                if (active != null && Exhausted(active.upload, active.download, active.total, active.expire))
+                    parsed.QuotaExhausted = true;
+                if (_routerCfg.active_channel == "clash_verge" && File.Exists(_routerCfg.source_path))
+                {
+                    var file = new FileInfo(_routerCfg.source_path);
+                    ClashVergeProfileMeta meta;
+                    if (file.Directory.Parent != null && ParseClashVergeProfilesIndex(Path.Combine(file.Directory.Parent.FullName, "profiles.yaml")).TryGetValue(file.Name, out meta)
+                        && Exhausted(meta.Upload, meta.Download, meta.Total, meta.Expire)) parsed.QuotaExhausted = true;
+                }
+                if (parsed.Nodes.Any(n => n.Name == "REJECT" || n.Name == "DIRECT" || n.Name == "General-Proxy" ||
+                    _routerCfg.route_lines.Any(l => l.id == n.Name)))
+                    throw new InvalidDataException("节点名与内置规则冲突");
                 var nodes = parsed.Nodes;
                 if (nodes.Count == 0 || parsed.QuotaExhausted)
                 {
@@ -1529,7 +1665,7 @@ namespace AppExitRouter
                 }
 
                 var cleanAll = nodes.Where(n => !n.AiRisk).ToList();
-                if (cleanAll.Count == 0) cleanAll = nodes;
+
                 cleanAll = SortNodesWithinCountry(cleanAll);
 
                 var fallbackMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -1550,7 +1686,7 @@ namespace AppExitRouter
                     }
                     else
                     {
-                        matched = cleanAll;
+                        matched = _routerCfg.source_type == "local_port" ? cleanAll : new List<ParsedNode>();
                         isFallback = true;
                     }
 
@@ -1563,6 +1699,12 @@ namespace AppExitRouter
                         var reordered = new List<string> { saved };
                         reordered.AddRange(poolNames.Where(x => x != saved));
                         poolNames = reordered;
+                    }
+                    else if (poolNames.Count == 0 || (!string.IsNullOrEmpty(saved) && _routerCfg.source_type != "local_port"))
+                    {
+                        // A disappeared fixed endpoint must never silently select another IP.
+                        poolNames.Insert(0, "REJECT");
+                        fallbackMap[line.id] = true;
                     }
                     else if (poolNames.Count > 0)
                     {
@@ -1598,6 +1740,7 @@ namespace AppExitRouter
                 if (hasGeoSite) sb.AppendLine("geodata-mode: true");
                 sb.AppendLine("external-controller: \"127.0.0.1:" + AppMeta.MihomoApiPort + "\"");
                 sb.AppendLine();
+                sb.AppendLine("secret: " + _controllerSecret);
                 sb.AppendLine("profile:");
                 sb.AppendLine("  store-selected: false");
                 sb.AppendLine("  store-fake-ip: false");
@@ -1696,7 +1839,11 @@ namespace AppExitRouter
                     if (string.IsNullOrWhiteSpace(rule.process) || string.IsNullOrWhiteSpace(rule.target)) continue;
                     string proc = rule.process.Trim();
                     if (!proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) proc += ".exe";
-                    string tgt = validTargets.Contains(rule.target) ? rule.target : "General-Proxy";
+                    if (proc.Contains(",") || proc.Any(char.IsControl) || rule.target.Contains(",") || rule.target.Any(char.IsControl))
+                        throw new InvalidDataException("无效的软件规则");
+                    // Local-port mode has exactly one upstream. Keep legacy routes on it when their named node is absent.
+                    string tgt = validTargets.Contains(rule.target) ? rule.target :
+                        (_routerCfg.source_type == "local_port" ? "General-Proxy" : "REJECT");
                     sb.AppendLine("  - " + YamlQuote("PROCESS-NAME," + proc + "," + tgt));
                 }
 
@@ -1713,16 +1860,6 @@ namespace AppExitRouter
                 sb.AppendLine("  - \"MATCH,General-Proxy\"");
 
                 generatedYaml = sb.ToString();
-
-                // Backup previous good config before atomic write for automatic rollback safety
-                try
-                {
-                    if (File.Exists(AppMeta.ConfigPath))
-                        File.Copy(AppMeta.ConfigPath, AppMeta.ConfigBackupPath, true);
-                }
-                catch { }
-
-                SafeFile.WriteAllTextAtomic(AppMeta.ConfigPath, generatedYaml);
 
                 _nodeMap = newNodeMap;
                 _groupFallbackMap = fallbackMap;
@@ -1787,6 +1924,7 @@ namespace AppExitRouter
 
                 lock (_probeLock)
                 {
+                    _probe.all_lines_down = false;
                     _probe.all_nodes = allMeta.Select(m => m.name).ToList();
                     _probe.all_nodes_meta = allMeta;
                     _probe.countries = countryDtos;
@@ -1803,10 +1941,9 @@ namespace AppExitRouter
                 {
                     _routerCfg.source_selected_nodes[_routerCfg.active_source_id] =
                         new Dictionary<string, string>(_routerCfg.selected_nodes);
-                    StateStore.SaveRouterConfig(_routerCfg);
                 }
 
-                Logger.Info("已生成国家锁死固定IP配置 config.yaml (" + nodes.Count + " 节点, " + countryDtos.Count + " 国家/地区, " + _routerCfg.route_lines.Count + " 条专线, " + _routerCfg.app_rules.Count + " 条分软件规则)");
+                Logger.Info("已生成内存中的线路配置 (" + nodes.Count + " 节点, " + countryDtos.Count + " 国家/地区, " + _routerCfg.route_lines.Count + " 条专线, " + _routerCfg.app_rules.Count + " 条分软件规则)");
                 return true;
             }
         }
@@ -1823,29 +1960,8 @@ namespace AppExitRouter
             }
             catch (Exception ex)
             {
-                Logger.Info("热重载 Mihomo 失败，已保留上一版健康配置: " + ex.Message);
-                // Automatic rollback of on-disk config.yaml to last-known-good copy
-                try
-                {
-                    if (File.Exists(AppMeta.ConfigBackupPath))
-                        File.Copy(AppMeta.ConfigBackupPath, AppMeta.ConfigPath, true);
-                }
-                catch { }
+                Logger.Info("热重载 Mihomo 失败: " + ex.Message);
                 return false;
-            }
-        }
-
-        private void ApplyConfigHotOrRestart(string yamlText)
-        {
-            if (ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 200) && HotReloadMihomo(yamlText))
-            {
-                ApplySavedNodeSelections();
-                if (!_guard.Paused) _guard.EnforceSystemProxy(true, "");
-                RunReadOnlyProbe();
-            }
-            else
-            {
-                RestartMihomo();
             }
         }
 
@@ -1902,7 +2018,7 @@ namespace AppExitRouter
                             try
                             {
                                 string path = p.MainModule != null ? p.MainModule.FileName : "";
-                                if (path.StartsWith(AppMeta.BaseDir, StringComparison.OrdinalIgnoreCase))
+                                if (path.Equals(Path.Combine(AppMeta.BaseDir, "mihomo.exe"), StringComparison.OrdinalIgnoreCase))
                                 {
                                     p.Kill();
                                     p.WaitForExit(2000);
@@ -1918,21 +2034,23 @@ namespace AppExitRouter
 
         public void RestartMihomo()
         {
+            if (!_guard.Ready) throw new InvalidOperationException("尚无可用配置");
             StopMihomo();
             Thread.Sleep(350);
             StartMihomo();
-            if (WaitForPort(AppMeta.ProxyPort, 6000))
+            if (WaitForPort(AppMeta.ProxyPort, 6000) && WaitForPort(AppMeta.MihomoApiPort, 2500) && ProxyGuard.OwnsCore())
             {
                 ApplySavedNodeSelections();
                 if (!_guard.Paused) _guard.EnforceSystemProxy(true, "");
-                RunReadOnlyProbe();
+                ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
             }
+            else throw new InvalidOperationException("内核重启失败");
         }
 
         public void Shutdown()
         {
             _running = false;
-            StopMihomo();
+            lock (_cfgLock) { _guard.Ready = false; StopMihomo(); }
         }
 
         private static bool WaitForPort(int port, int maxMs)
@@ -1949,8 +2067,12 @@ namespace AppExitRouter
 
         private string MihomoApi(string path, string method = "GET", object body = null, int timeoutMs = 4000)
         {
+            if (!ProxyGuard.OwnsCore()) throw new InvalidOperationException("代理内核未就绪");
             var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + AppMeta.MihomoApiPort + path);
+            req.Headers[HttpRequestHeader.Authorization] = "Bearer " + _controllerSecret;
             req.Method = method;
+            req.AllowAutoRedirect = false;
+            req.ReadWriteTimeout = timeoutMs;
             req.Timeout = timeoutMs;
             req.Proxy = null;
             if (body != null)
@@ -1991,62 +2113,38 @@ namespace AppExitRouter
 
         public string SelectNode(string group, string node)
         {
-            if (string.IsNullOrWhiteSpace(group) || string.IsNullOrWhiteSpace(node))
-                return "参数不完整";
-
-            RouteLineRule line = null;
-            bool isFallback = false;
-            lock (_cfgLock)
+            string error = ChangeConfig(() =>
             {
-                line = _routerCfg.route_lines.FirstOrDefault(r => r.id.Equals(group, StringComparison.OrdinalIgnoreCase));
-                _groupFallbackMap.TryGetValue(group, out isFallback);
-            }
-
-            if (line != null && !isFallback && !string.IsNullOrEmpty(line.country) && !line.country.Equals("ANY", StringComparison.OrdinalIgnoreCase))
-            {
+                var line = _routerCfg.route_lines.FirstOrDefault(r => r.id == group);
                 ParsedNode meta;
-                string nodeCountry = _nodeMap.TryGetValue(node, out meta) ? meta.CountryCode : CountryCatalog.Detect(node).Code;
-                if (!nodeCountry.Equals(line.country, StringComparison.OrdinalIgnoreCase))
-                {
-                    return "该专线已锁死国家为【" + CountryCatalog.GetName(line.country) + "】，仅允许切换同国家线路；如需更改出口国家请到下方「定死规则」修改。";
-                }
-            }
-
-            try
-            {
-                MihomoApi("/proxies/" + Uri.EscapeDataString(group), "PUT", new { name = node }, 3000);
-                lock (_cfgLock)
-                {
-                    _routerCfg.selected_nodes[group] = node;
-                    if (group.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase))
-                    {
-                        try { MihomoApi("/proxies/General-Proxy", "PUT", new { name = node }, 2500); } catch { }
-                        _routerCfg.selected_nodes["General-Proxy"] = node;
-                    }
-                    if (!string.IsNullOrEmpty(_routerCfg.active_source_id))
-                    {
-                        _routerCfg.source_selected_nodes[_routerCfg.active_source_id] =
-                            new Dictionary<string, string>(_routerCfg.selected_nodes);
-                    }
-                    StateStore.SaveRouterConfig(_routerCfg);
-                }
-                CloseConnectionsByKey(group);
-                Logger.Info("用户手动切换同国固定节点 [" + group + "] -> " + node);
-                RunReadOnlyProbe();
+                if (line == null || string.IsNullOrEmpty(node) || !_nodeMap.TryGetValue(node, out meta))
+                    return "未知专线或节点";
+                if (_routerCfg.source_type == "local_port") return "请在上游客户端选择节点";
+                if (line.country == "ANY" ? meta.AiRisk : meta.CountryCode != line.country)
+                    return "仅允许切换同国家节点";
+                _routerCfg.selected_nodes[group] = node;
                 return "";
-            }
-            catch (Exception ex)
-            {
-                Logger.Info("SelectNode 失败: " + ex.Message);
-                return "切换节点失败: " + ex.Message;
-            }
+            }, false);
+            if (error == "") CloseConnectionsByKey(group);
+            return error;
         }
 
         public string UpdateRouteLine(string id, string name, string description, string country, string selectedNode)
         {
+            string err = ChangeConfig(() => UpdateRouteLineCandidate(id, name, description, country, selectedNode), false);
+            if (err == "") CloseConnectionsByKey(id);
+            return err;
+        }
+
+        private string UpdateRouteLineCandidate(string id, string name, string description, string country, string selectedNode)
+        {
             if (string.IsNullOrWhiteSpace(id)) return "缺少专线 ID";
             string targetId = id.Trim();
+            if (_routerCfg.source_type == "local_port") return "本地端口模式由上游控制，请先切换至节点订阅";
             string cleanCountry = string.IsNullOrWhiteSpace(country) ? "JP" : country.Trim().ToUpperInvariant();
+            if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry)) return "该国家没有可用节点";
+            if (!string.IsNullOrWhiteSpace(selectedNode) && (!_nodeMap.ContainsKey(selectedNode) ||
+                (cleanCountry != "ANY" && _nodeMap[selectedNode].CountryCode != cleanCountry))) return "所选节点不属于目标国家";
             bool countryChanged = false;
 
             lock (_cfgLock)
@@ -2067,25 +2165,31 @@ namespace AppExitRouter
                 if (line.id.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase) && _routerCfg.selected_nodes.ContainsKey(line.id))
                     _routerCfg.selected_nodes["General-Proxy"] = _routerCfg.selected_nodes[line.id];
 
-                StateStore.SaveRouterConfig(_routerCfg);
                 Logger.Info("已更新定死规则 [" + line.name + " / " + line.id + "] -> 锁死国家: " + CountryCatalog.GetName(line.country) +
                     (string.IsNullOrWhiteSpace(selectedNode) ? "" : (", 节点: " + selectedNode)));
             }
 
-            string yamlText;
-            if (!RebuildConfigYaml(out yamlText)) return "重建配置失败（请先切换至有效 VPN 订阅）";
-            ApplyConfigHotOrRestart(yamlText);
-            if (countryChanged || !string.IsNullOrWhiteSpace(selectedNode))
-                CloseConnectionsByKey(targetId);
             return "";
         }
 
         public string AddRouteLine(string name, string description, string country, string selectedNode, out RouteLineRule created)
         {
+            RouteLineRule item = null;
+            string err = ChangeConfig(() => AddRouteLineCandidate(name, description, country, selectedNode, out item), false);
+            created = err == "" ? item : null;
+            return err;
+        }
+
+        private string AddRouteLineCandidate(string name, string description, string country, string selectedNode, out RouteLineRule created)
+        {
             created = null;
             if (string.IsNullOrWhiteSpace(name)) return "请输入专线名称";
             string cleanName = name.Trim();
+            if (_routerCfg.source_type == "local_port") return "本地端口模式由上游控制，请先切换至节点订阅";
             string cleanCountry = string.IsNullOrWhiteSpace(country) ? "JP" : country.Trim().ToUpperInvariant();
+            if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry)) return "该国家没有可用节点";
+            if (!string.IsNullOrWhiteSpace(selectedNode) && (!_nodeMap.ContainsKey(selectedNode) ||
+                (cleanCountry != "ANY" && _nodeMap[selectedNode].CountryCode != cleanCountry))) return "所选节点不属于目标国家";
 
             string newId = "Custom-" + DateTime.Now.ToString("HHmmss") + "-" + (Math.Abs(cleanName.GetHashCode()) % 1000);
             lock (_cfgLock)
@@ -2106,17 +2210,19 @@ namespace AppExitRouter
                 _routerCfg.route_lines.Add(created);
                 if (!string.IsNullOrWhiteSpace(selectedNode))
                     _routerCfg.selected_nodes[created.id] = selectedNode.Trim();
-                StateStore.SaveRouterConfig(_routerCfg);
                 Logger.Info("新增自定义专线 [" + created.name + " / " + created.id + "] -> 锁死国家: " + CountryCatalog.GetName(created.country));
             }
 
-            string yamlText;
-            if (!RebuildConfigYaml(out yamlText)) return "已保存规则，但当前订阅暂无可用节点，请先切换有效 VPN 订阅";
-            ApplyConfigHotOrRestart(yamlText);
             return "";
         }
 
         public string DeleteRouteLine(string id)
+        {
+            string err = ChangeConfig(() => DeleteRouteLineCandidate(id), false);
+            return err;
+        }
+
+        private string DeleteRouteLineCandidate(string id)
         {
             if (string.IsNullOrWhiteSpace(id)) return "缺少专线 ID";
             lock (_cfgLock)
@@ -2132,13 +2238,9 @@ namespace AppExitRouter
                     if (ar.target.Equals(line.id, StringComparison.OrdinalIgnoreCase))
                         ar.target = "Browser-JP-Direct";
                 }
-                StateStore.SaveRouterConfig(_routerCfg);
                 Logger.Info("已删除自定义专线 [" + line.name + " / " + line.id + "]");
             }
 
-            string yamlText;
-            if (RebuildConfigYaml(out yamlText))
-                ApplyConfigHotOrRestart(yamlText);
             return "";
         }
 
@@ -2152,16 +2254,7 @@ namespace AppExitRouter
                 else if (key.Equals("gemini", StringComparison.OrdinalIgnoreCase)) groupId = "Gemini-Direct";
                 else if (key.Equals("browser", StringComparison.OrdinalIgnoreCase)) groupId = "Browser-JP-Direct";
 
-                var boundProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                lock (_cfgLock)
-                {
-                    foreach (var ar in _routerCfg.app_rules)
-                    {
-                        if (ar.target.Equals(groupId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(ar.process))
-                            boundProcs.Add(ar.process.Trim());
-                    }
-                }
-
+                // Match only the actual chain, never guess from process/domain.
                 string raw = MihomoApi("/connections", "GET", null, 3000);
                 var obj = Json.DeserializeObject(raw) as Dictionary<string, object>;
                 if (obj == null || !obj.ContainsKey("connections") || !(obj["connections"] is object[])) return 0;
@@ -2171,9 +2264,6 @@ namespace AppExitRouter
                 {
                     var c = item as Dictionary<string, object>;
                     if (c == null) continue;
-                    var meta = c.ContainsKey("metadata") ? c["metadata"] as Dictionary<string, object> : null;
-                    string host = (meta != null && meta.ContainsKey("host") ? Convert.ToString(meta["host"]) : "").ToLowerInvariant();
-                    string proc = (meta != null && meta.ContainsKey("process") ? Convert.ToString(meta["process"]) : "").ToLowerInvariant();
                     string id = c.ContainsKey("id") ? Convert.ToString(c["id"]) : "";
 
                     bool hit = false;
@@ -2189,19 +2279,6 @@ namespace AppExitRouter
                                 break;
                             }
                         }
-                    }
-
-                    if (!hit && !string.IsNullOrEmpty(proc) && boundProcs.Contains(proc))
-                        hit = true;
-
-                    if (!hit)
-                    {
-                        if (groupId.Equals("GPT-Direct", StringComparison.OrdinalIgnoreCase))
-                            hit = host.Contains("openai.com") || host.Contains("chatgpt.com") || host.Contains("oaistatic.com") || proc == "chatgpt.exe" || proc == "codex.exe";
-                        else if (groupId.Equals("Gemini-Direct", StringComparison.OrdinalIgnoreCase))
-                            hit = host.Contains("google.com") || host.Contains("googleapis.com") || host.Contains("gstatic.com") || proc == "gemini.exe" || proc == "antigravity.exe";
-                        else if (groupId.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase))
-                            hit = proc == "chrome.exe" || proc == "msedge.exe" || proc == "firefox.exe" || proc == "sogouexplorer.exe";
                     }
 
                     if (hit && !string.IsNullOrEmpty(id))
@@ -2278,7 +2355,7 @@ namespace AppExitRouter
 
         private Tuple<bool, int?> ProbeNodeDelay(string nodeName, string testUrl)
         {
-            if (string.IsNullOrEmpty(nodeName) || nodeName == "未连接" || nodeName == "未配置")
+            if (nodeName == "REJECT" || string.IsNullOrEmpty(nodeName) || nodeName == "未连接" || nodeName == "未配置")
                 return Tuple.Create(false, (int?)null);
             try
             {
@@ -2301,15 +2378,17 @@ namespace AppExitRouter
         /// </summary>
         public void RunReadOnlyProbe()
         {
-            if (_guard.Paused || !ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 200)) return;
+            if (!_guard.Ready || _guard.Paused || !ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 200)) return;
 
+            int revision;
             List<RouteLineRule> linesCopy;
             List<AppRouteRule> rulesCopy;
             lock (_cfgLock)
             {
                 StateStore.EnsureBuiltinRouteLines(_routerCfg);
-                linesCopy = new List<RouteLineRule>(_routerCfg.route_lines);
-                rulesCopy = new List<AppRouteRule>(_routerCfg.app_rules);
+                revision = _revision;
+                linesCopy = Copy(_routerCfg.route_lines);
+                rulesCopy = Copy(_routerCfg.app_rules);
             }
 
             var lineDtos = new List<RouteLineStatusDto>();
@@ -2374,10 +2453,12 @@ namespace AppExitRouter
                 });
             }
 
+            lock (_cfgLock)
             lock (_probeLock)
             {
+                if (_revision != revision) return;
                 _probe.route_lines = lineDtos;
-                _probe.all_lines_down = (lineDtos.Count > 0 && okCount == 0);
+                _probe.all_lines_down = (lineDtos.Any(l => l.node != "REJECT") && okCount == 0);
                 _probe.last_probe = DateTime.Now.ToString("HH:mm:ss");
 
                 var g = lineDtos.FirstOrDefault(x => x.id.Equals("GPT-Direct", StringComparison.OrdinalIgnoreCase));
@@ -2391,18 +2472,9 @@ namespace AppExitRouter
             }
         }
 
-        public void UpdateAppRules(List<AppRouteRule> rules)
+        public string UpdateAppRules(List<AppRouteRule> rules)
         {
-            lock (_cfgLock)
-            {
-                _routerCfg.app_rules = rules ?? new List<AppRouteRule>();
-                StateStore.SaveRouterConfig(_routerCfg);
-            }
-            string yamlText;
-            if (RebuildConfigYaml(out yamlText))
-            {
-                ApplyConfigHotOrRestart(yamlText);
-            }
+            return ChangeConfig(() => { _routerCfg.app_rules = rules; return ""; }, false);
         }
 
         private void WatchdogLoop()
@@ -2411,26 +2483,38 @@ namespace AppExitRouter
             {
                 try
                 {
+                    if (!_guard.Ready && !_guard.Paused)
+                    {
+                        lock (_cfgLock)
+                        {
+                            if (_running && !_guard.Ready && _routerCfg.source_type == "local_port" &&
+                                _probe.source_warning.StartsWith("上游端口") && ProxyGuard.IsPortOpen(_routerCfg.upstream_port))
+                                ChangeConfig(() => "", true);
+                        }
+                    }
                     bool hasValidNodes;
                     lock (_probeLock)
                     {
                         hasValidNodes = (_probe.all_nodes != null && _probe.all_nodes.Count > 0);
                     }
                     // Only enforce/restart Mihomo when current subscription actually has valid nodes!
-                    if (!_guard.Paused && hasValidNodes && File.Exists(AppMeta.ConfigPath))
+                    if (_guard.Ready && !_guard.Paused && hasValidNodes && File.Exists(AppMeta.ConfigPath))
                     {
                         if (!ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
                         {
                             Thread.Sleep(1000);
-                            if (!_running || _guard.Paused || ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
-                                continue;
-                            Logger.Info("检测到 7891 端口离线，自动重启 Mihomo（保持固定节点不变）...");
-                            StartMihomo();
-                            if (WaitForPort(AppMeta.ProxyPort, 5000))
+                            lock (_cfgLock)
                             {
-                                Interlocked.Increment(ref _mihomoRestarts);
-                                ApplySavedNodeSelections();
-                                _guard.EnforceSystemProxy(true, "自愈守卫");
+                                if (!_running || !_guard.Ready || _guard.Paused || ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
+                                    continue;
+                                Logger.Info("检测到 7891 端口离线，自动重启 Mihomo（保持固定节点不变）...");
+                                StartMihomo();
+                                if (WaitForPort(AppMeta.ProxyPort, 5000))
+                                {
+                                    Interlocked.Increment(ref _mihomoRestarts);
+                                    ApplySavedNodeSelections();
+                                    _guard.EnforceSystemProxy(true, "自愈守卫");
+                                }
                             }
                         }
                         else

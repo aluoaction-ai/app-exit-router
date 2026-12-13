@@ -42,9 +42,48 @@ namespace AppExitRouter
         private string _lastHijack = "";
         private Thread _watchThread;
 
+        public volatile bool Ready;
+        private readonly object _registryLock = new object();
+
+        [DllImport("iphlpapi.dll")]
+        static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sorted, int family, int kind, int reserved);
+
+        // IPv4 TCP_TABLE_OWNER_PID_LISTENER. Both listeners must belong to our bundled core.
+        public static bool OwnsCore()
+        {
+            int size = 0;
+            GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 3, 0);
+            if (size < 4) return false;
+            IntPtr table = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (GetExtendedTcpTable(table, ref size, false, 2, 3, 0) != 0) return false;
+                int proxy = 0, api = 0;
+                for (int i = 0; i < Marshal.ReadInt32(table); ++i)
+                {
+                    int offset = 4 + i * 24;
+                    if (Marshal.ReadInt32(table, offset + 4) != 0x0100007f) continue;
+                    int port = (Marshal.ReadByte(table, offset + 8) << 8) | Marshal.ReadByte(table, offset + 9);
+                    if (port == AppMeta.ProxyPort) proxy = Marshal.ReadInt32(table, offset + 20);
+                    if (port == AppMeta.MihomoApiPort) api = Marshal.ReadInt32(table, offset + 20);
+                }
+                if (proxy <= 0 || proxy != api) return false;
+                using (var process = System.Diagnostics.Process.GetProcessById(proxy))
+                    return string.Equals(process.MainModule.FileName, ProxyEngine.FindMihomoExecutable(), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+            finally { Marshal.FreeHGlobal(table); }
+        }
+
         public bool Paused { get { return _paused; } }
         public int HijacksBlocked { get { return _hijacksBlocked; } }
         public string LastHijack { get { return _lastHijack; } }
+
+        public void InitializeFromSystem()
+        {
+            if (_running) throw new InvalidOperationException();
+            _paused = !IsSystemProxyLocked();
+        }
 
         public void Start()
         {
@@ -105,6 +144,16 @@ namespace AppExitRouter
 
         public bool EnforceSystemProxy(bool enable, string reasonPrefix)
         {
+            lock (_registryLock)
+            {
+                if (enable && (!_running || _paused || !Ready || !OwnsCore() || !IsPortOpen(AppMeta.ProxyPort))) return false;
+                if (enable && IsSystemProxyLocked()) return false;
+                return WriteProxy(enable, reasonPrefix);
+            }
+        }
+
+        private bool WriteProxy(bool enable, string reasonPrefix)
+        {
             bool changed = false;
             var reasons = new List<string>();
             try
@@ -146,7 +195,7 @@ namespace AppExitRouter
                     }
                     else
                     {
-                        if (curEnable != 0)
+                        if (curEnable != 0 && string.Equals(curServer, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(curPac))
                         {
                             k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
                             changed = true;

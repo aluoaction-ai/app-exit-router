@@ -16,6 +16,7 @@ namespace AppExitRouter
     public class ApiServer
     {
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+        private readonly object _settingsLock = new object();
         private readonly ProxyEngine _engine;
         private readonly ProxyGuard _guard;
         private readonly Action _exitForUpdate;
@@ -179,6 +180,9 @@ namespace AppExitRouter
             var resp = ctx.Response;
             try
             {
+                resp.Headers["X-Content-Type-Options"] = "nosniff";
+                resp.Headers["X-Frame-Options"] = "DENY";
+                resp.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'";
                 // CSRF / DNS-Rebinding guard
                 string origin = req.Headers["Origin"];
                 string expectedOrigin = "http://127.0.0.1:" + AppMeta.UiPort;
@@ -188,15 +192,34 @@ namespace AppExitRouter
                     return;
                 }
                 string hostHdr = req.Headers["Host"];
-                if (!string.IsNullOrEmpty(hostHdr) &&
-                    !hostHdr.Equals("127.0.0.1:" + AppMeta.UiPort, StringComparison.OrdinalIgnoreCase) &&
-                    !hostHdr.Equals("localhost:" + AppMeta.UiPort, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(hostHdr, "127.0.0.1:" + AppMeta.UiPort, StringComparison.OrdinalIgnoreCase))
                 {
                     WriteJson(resp, new { ok = false, error = "Invalid Host header" }, 403);
                     return;
                 }
 
                 string path = req.Url.AbsolutePath;
+                if (path.StartsWith("/api/", StringComparison.Ordinal))
+                {
+                    bool read = path == "/api/status" || path == "/api/channels" || path == "/api/discover" ||
+                        path == "/api/processes" || path == "/api/update/check";
+                    if (req.HttpMethod != (read ? "GET" : "POST"))
+                    {
+                        WriteJson(resp, new { ok = false, error = "请求方法不支持" }, 405);
+                        return;
+                    }
+                    if ((!read && req.Headers["X-Requested-With"] != "IPExitStabilizer") ||
+                        (!string.IsNullOrEmpty(req.Headers["Sec-Fetch-Site"]) && req.Headers["Sec-Fetch-Site"] != "same-origin" && req.Headers["Sec-Fetch-Site"] != "none"))
+                    {
+                        WriteJson(resp, new { ok = false, error = "请求来源无效" }, 403);
+                        return;
+                    }
+                    if (req.HasEntityBody && (req.ContentLength64 < 0 || req.ContentLength64 > 65536))
+                    {
+                        WriteJson(resp, new { ok = false, error = "请求过大" }, 413);
+                        return;
+                    }
+                }
                 var qs = ParseQueryUtf8(req.Url.Query);
 
                 if (path == "/favicon.ico")
@@ -219,9 +242,14 @@ namespace AppExitRouter
 
                 if (path == "/api/status")
                 {
-                    var probe = _engine.GetProbeSnapshot();
+                    RouterConfig rcfg;
+                    ProbeSnapshot probe;
+                    lock (_engine.ConfigLock)
+                    {
+                        probe = _engine.GetProbeSnapshot();
+                        rcfg = _engine.RouterCfg;
+                    }
                     var settings = StateStore.LoadSettings();
-                    var rcfg = _engine.RouterCfg;
                     var channels = GetChannelsCached(false);
                     var payload = new Dictionary<string, object>
                     {
@@ -231,7 +259,7 @@ namespace AppExitRouter
                         { "proxy_addr", AppMeta.ProxyAddr },
                         { "paused", _guard.Paused },
                         { "sys_proxy_ok", ProxyGuard.IsSystemProxyLocked() },
-                        { "port_alive", ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 150) },
+                        { "port_alive", _guard.Ready && ProxyGuard.OwnsCore() },
                         { "hijacks_blocked", _guard.HijacksBlocked },
                         { "last_hijack", _guard.LastHijack },
                         { "uptime_sec", (int)(DateTime.Now - _startedAt).TotalSeconds },
@@ -265,7 +293,7 @@ namespace AppExitRouter
                         { "all_nodes_meta", probe.all_nodes_meta },
                         { "running_processes", GetRunningProcessesCached(false) },
                         { "last_probe", probe.last_probe },
-                        { "app_rules", _engine.GetAppRulesCopy() },
+                        { "app_rules", rcfg.app_rules },
                         { "settings", settings },
                         { "update_info", _lastUpdateCheck },
                         { "conns", _engine.GetRecentConnections() },
@@ -287,30 +315,15 @@ namespace AppExitRouter
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string sourceId = body.ContainsKey("source_id") ? Convert.ToString(body["source_id"]) : "";
-                    string channelId = body.ContainsKey("channel_id") ? Convert.ToString(body["channel_id"]) : "";
-                    string channelName = body.ContainsKey("channel_name") ? Convert.ToString(body["channel_name"]) : "";
-                    string type = body.ContainsKey("type") ? Convert.ToString(body["type"]) : "";
-                    string val = body.ContainsKey("path") ? Convert.ToString(body["path"]) : "";
-                    string label = body.ContainsKey("label") ? Convert.ToString(body["label"]) : "";
-                    int port = 0;
-                    if (body.ContainsKey("port")) int.TryParse(Convert.ToString(body["port"]), out port);
-
-                    // If switching to a saved subscription by id, fill missing metadata securely on the server side
-                    if (!string.IsNullOrEmpty(sourceId))
+                    var candidate = GetChannelsCached(true).SelectMany(ch => ch.sources).FirstOrDefault(x => x.id == sourceId);
+                    if (candidate == null || candidate.quota_exhausted || candidate.node_count == 0)
                     {
-                        var saved = _engine.RouterCfg.saved_sources.FirstOrDefault(s => s.id.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
-                        if (saved != null)
-                        {
-                            channelId = saved.channel_id;
-                            channelName = saved.channel_name;
-                            type = saved.type;
-                            val = saved.local_path;
-                            port = saved.port;
-                            label = saved.channel_name + " · " + saved.name;
-                        }
+                        WriteJson(resp, new { ok = false, error = "订阅不可用、已过期或流量耗尽，请刷新列表" });
+                        return;
                     }
-
-                    string err = _engine.SwitchSource(sourceId, channelId, channelName, type, val, port, label);
+                    var saved = _engine.RouterCfg.saved_sources.FirstOrDefault(x => x.id == sourceId);
+                    string err = _engine.SwitchSource(candidate.id, candidate.channel_id, candidate.channel_name, candidate.type,
+                        candidate.path, candidate.port, candidate.label, saved == null ? "" : saved.url);
                     InvalidateChannelsCache();
                     WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
                     return;
@@ -416,7 +429,7 @@ namespace AppExitRouter
 
                 if (path == "/api/restart")
                 {
-                    _engine.RestartMihomo();
+                    lock (_engine.ConfigLock) _engine.RestartMihomo();
                     WriteJson(resp, new { ok = true });
                     return;
                 }
@@ -450,6 +463,8 @@ namespace AppExitRouter
                     string target = (body.ContainsKey("target") ? Convert.ToString(body["target"]) : "").Trim();
                     string note = (body.ContainsKey("note") ? Convert.ToString(body["note"]) : "").Trim();
 
+                    lock (_engine.ConfigLock)
+                    {
                     var rules = _engine.GetAppRulesCopy();
                     if (action == "delete")
                     {
@@ -487,12 +502,15 @@ namespace AppExitRouter
                         rules = StateStore.DefaultAppRules();
                     }
 
-                    _engine.UpdateAppRules(rules);
-                    WriteJson(resp, new { ok = true, app_rules = _engine.GetAppRulesCopy() });
+                    else { WriteJson(resp, new { ok = false, error = "软件规则参数不完整" }); return; }
+                    string err = _engine.UpdateAppRules(rules);
+                    WriteJson(resp, new { ok = err == "", error = err, app_rules = _engine.GetAppRulesCopy() });
+                    }
                     return;
                 }
 
                 if (path == "/api/settings/set")
+                lock (_settingsLock)
                 {
                     var s = StateStore.LoadSettings();
                     if (qs.ContainsKey("minimize_to_tray"))
@@ -505,10 +523,11 @@ namespace AppExitRouter
                         if (t == "light" || t == "dark")
                         {
                             s.theme = t;
-                            if (_onThemeChanged != null) _onThemeChanged(t);
                         }
+                        else { WriteJson(resp, new { ok = false, error = "未知外观" }, 400); return; }
                     }
-                    StateStore.SaveSettings(s);
+                    StateStore.SaveSettings(s, qs.ContainsKey("auto_start"));
+                    if (qs.ContainsKey("theme") && _onThemeChanged != null) _onThemeChanged(s.theme);
                     WriteJson(resp, new { ok = true, settings = s });
                     return;
                 }
@@ -523,7 +542,7 @@ namespace AppExitRouter
                 if (path == "/api/update/install" && req.HttpMethod == "POST")
                 {
                     var check = _lastUpdateCheck ?? Updater.CheckForUpdates();
-                    if (!check.ok || string.IsNullOrEmpty(check.download_url))
+                    if (!check.ok || !check.has_update || string.IsNullOrEmpty(check.download_url))
                     {
                         WriteJson(resp, new { ok = false, error = string.IsNullOrEmpty(check.error) ? "当前没有可下载的安装包" : check.error });
                         return;
@@ -537,6 +556,7 @@ namespace AppExitRouter
                     return;
                 }
 
+                if (path != "/" && path != "/index.html") { WriteJson(resp, new { ok = false }, 404); return; }
                 string uiFile = Path.Combine(AppMeta.UiDir, "index.html");
                 if (File.Exists(uiFile))
                     WriteBytes(resp, 200, "text/html; charset=utf-8", File.ReadAllBytes(uiFile));

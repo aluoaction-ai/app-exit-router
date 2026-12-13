@@ -22,7 +22,7 @@ namespace IPExitStabilizerSetup
     public class SetupForm : Form
     {
         private const string AppName = "IP出口稳定器";
-        private const string AppVersion = "1.2.0";
+        private const string AppVersion = "1.3.0";
         private TextBox _txtDir;
         private CheckBox _chkDesktop;
         private CheckBox _chkAutoStart;
@@ -110,8 +110,14 @@ namespace IPExitStabilizerSetup
 
             _chkDesktop = new CheckBox { Text = "创建桌面快捷方式（IP出口稳定器）", Checked = true, Location = new Point(28, 180), AutoSize = true };
             _chkAutoStart = new CheckBox { Text = "开机自动启动并最小化到系统托盘（推荐）", Checked = true, Location = new Point(28, 208), AutoSize = true };
-            _chkLaunch = new CheckBox { Text = "安装完成后立即启动并无缝接管代理", Checked = true, Location = new Point(28, 236), AutoSize = true };
+            _chkLaunch = new CheckBox { Text = "安装完成后启动应用", Checked = true, Location = new Point(28, 236), AutoSize = true };
 
+            if (File.Exists(Path.Combine(_txtDir.Text, "IPExitStabilizer.exe")))
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                    _chkAutoStart.Checked = key != null && key.GetValue("IPExitStabilizer") != null;
+                _chkDesktop.Checked = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "IP出口稳定器.lnk"));
+            }
             _progress = new ProgressBar { Location = new Point(26, 278), Size = new Size(476, 14), Style = ProgressBarStyle.Continuous };
             _lblStatus = new Label { Text = "准备就绪，点击下方按钮开始安装（无需管理员权限）", ForeColor = Color.FromArgb(110, 110, 115), Location = new Point(26, 300), Size = new Size(476, 22) };
 
@@ -121,7 +127,7 @@ namespace IPExitStabilizerSetup
                 Location = new Point(362, 330),
                 Size = new Size(140, 34),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(0, 122, 255),
+                BackColor = Color.FromArgb(25, 25, 25),
                 ForeColor = Color.White,
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold)
             };
@@ -158,9 +164,9 @@ namespace IPExitStabilizerSetup
                     BeginInvoke(new Action(() =>
                     {
                         _progress.Value = 100;
-                        _lblStatus.ForeColor = Color.FromArgb(52, 199, 89);
-                        _lblStatus.Text = "安装成功！软件已启动。";
-                        MessageBox.Show(AppName + " 安装完成！\n\n已安装至：" + targetDir + "\n原有规则与活跃网络连接已完整保留。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        _lblStatus.ForeColor = Color.FromArgb(45, 45, 45);
+                        _lblStatus.Text = "安装成功。";
+                        MessageBox.Show(AppName + " 安装完成！\n\n已安装至：" + targetDir + "\n原有规则与偏好设置已保留。", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                         Close();
                     }));
                 }
@@ -184,6 +190,13 @@ namespace IPExitStabilizerSetup
     {
         public static string DefaultInstallDir()
         {
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\IPExitStabilizer"))
+            {
+                string path = key == null ? null : key.GetValue("InstallLocation") as string;
+                if (!string.IsNullOrWhiteSpace(path) && Path.IsPathRooted(path) &&
+                    File.Exists(Path.Combine(path, "IPExitStabilizer.exe"))) return path;
+            }
+            if (Directory.Exists(@"E:\")) return @"E:\IPExitStabilizer";
             if (Directory.Exists(@"D:\")) return @"D:\IPExitStabilizer";
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IPExitStabilizer");
         }
@@ -200,7 +213,7 @@ namespace IPExitStabilizerSetup
                         try
                         {
                             string path = p.MainModule != null ? p.MainModule.FileName : "";
-                            if (pname == "IPExitStabilizer" || path.StartsWith(targetDir, StringComparison.OrdinalIgnoreCase))
+                            if (path.Equals(Path.Combine(targetDir, pname + ".exe"), StringComparison.OrdinalIgnoreCase))
                             {
                                 p.Kill();
                                 p.WaitForExit(2000);
@@ -234,34 +247,9 @@ namespace IPExitStabilizerSetup
             using (var p = Process.Start(psi)) p.WaitForExit(6000);
         }
 
-        public static void RunInstall(string targetDir, bool createDesktop, bool autoStart, bool launchAfter, bool preserveLiveMihomo, Action<int, string> report)
+        // The installer smoke test uses this same path, without shell integration or process control.
+        public static void InstallFiles(string targetDir, bool keepRunningMihomo, Action<int, string> report)
         {
-            // Check whether mihomo.exe is already identical so we can upgrade with ZERO network interruption!
-            bool keepRunningMihomo = false;
-            string existingMihomo = Path.Combine(targetDir, "mihomo.exe");
-            if (preserveLiveMihomo && File.Exists(existingMihomo))
-            {
-                try
-                {
-                    using (Stream checkStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
-                    {
-                        if (checkStream != null)
-                        {
-                            using (var archive = new ZipArchive(checkStream, ZipArchiveMode.Read))
-                            {
-                                var mEntry = archive.GetEntry("mihomo.exe");
-                                if (mEntry != null && mEntry.Length == new FileInfo(existingMihomo).Length)
-                                    keepRunningMihomo = true;
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            report(10, keepRunningMihomo ? "正在平滑停止旧版界面（保留代理内核零断网）..." : "正在停止旧版进程...");
-            StopProcesses(targetDir, includeMihomo: !keepRunningMihomo);
-
             report(25, "正在创建安装目录...");
             Directory.CreateDirectory(targetDir);
 
@@ -291,28 +279,35 @@ namespace IPExitStabilizerSetup
                             continue;
 
                         Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
+                        if (File.Exists(fullPath) && new FileInfo(fullPath).Length == entry.Length)
+                        {
+                            using (var sha = System.Security.Cryptography.SHA256.Create())
+                            using (var current = File.OpenRead(fullPath))
+                            using (var bundled = entry.Open())
+                                if (Convert.ToBase64String(sha.ComputeHash(current)) == Convert.ToBase64String(sha.ComputeHash(bundled))) continue;
+                        }
                         bool written = false;
                         Exception lastIoErr = null;
                         for (int attempt = 0; attempt < 6; attempt++)
                         {
                             try
                             {
-                                using (var src = entry.Open())
-                                using (var dst = File.Create(fullPath))
-                                    src.CopyTo(dst);
+                                string staged = fullPath + ".tmp." + Guid.NewGuid().ToString("N");
+                                try
+                                {
+                                    using (var src = entry.Open())
+                                    using (var dst = File.Create(staged))
+                                        src.CopyTo(dst);
+                                    if (File.Exists(fullPath)) File.Replace(staged, fullPath, null);
+                                    else File.Move(staged, fullPath);
+                                }
+                                finally { if (File.Exists(staged)) File.Delete(staged); }
                                 written = true;
                                 break;
                             }
                             catch (IOException ex)
                             {
                                 lastIoErr = ex;
-                                if (!entry.Name.Equals("IPExitStabilizer.exe", StringComparison.OrdinalIgnoreCase) &&
-                                    !entry.Name.Equals("index.html", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    // Skip locked identical runtime DLLs or geo data during seamless upgrade
-                                    written = true;
-                                    break;
-                                }
                                 Thread.Sleep(350);
                             }
                         }
@@ -322,6 +317,55 @@ namespace IPExitStabilizerSetup
                     }
                 }
             }
+
+        }
+
+        public static void RunInstall(string targetDir, bool createDesktop, bool autoStart, bool launchAfter, bool preserveLiveMihomo, Action<int, string> report)
+        {
+            // Check whether mihomo.exe is already identical so we can upgrade with ZERO network interruption!
+            bool keepRunningMihomo = false;
+            string existingMihomo = Path.Combine(targetDir, "mihomo.exe");
+            if (preserveLiveMihomo && File.Exists(existingMihomo))
+            {
+                try
+                {
+                    using (Stream checkStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+                    {
+                        if (checkStream != null)
+                        {
+                            using (var archive = new ZipArchive(checkStream, ZipArchiveMode.Read))
+                            {
+                                var mEntry = archive.GetEntry("mihomo.exe");
+                                if (mEntry != null && mEntry.Length == new FileInfo(existingMihomo).Length)
+                                {
+                                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                                    using (var existing = File.OpenRead(existingMihomo))
+                                    using (var bundled = mEntry.Open())
+                                        keepRunningMihomo = Convert.ToBase64String(sha.ComputeHash(existing)) == Convert.ToBase64String(sha.ComputeHash(bundled));
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            bool attach = false;
+            if (keepRunningMihomo)
+            {
+                foreach (var p in Process.GetProcessesByName("mihomo"))
+                {
+                    using (p)
+                    {
+                        try { if (string.Equals(p.MainModule.FileName, existingMihomo, StringComparison.OrdinalIgnoreCase)) attach = true; }
+                        catch { }
+                    }
+                }
+            }
+            report(10, keepRunningMihomo ? "正在平滑停止旧版界面（保留代理内核零断网）..." : "正在停止旧版进程...");
+            StopProcesses(targetDir, includeMihomo: !keepRunningMihomo);
+
+            InstallFiles(targetDir, keepRunningMihomo, report);
 
             string exePath = Path.Combine(targetDir, "IPExitStabilizer.exe");
 
@@ -338,11 +382,11 @@ namespace IPExitStabilizerSetup
             string uninstBat = Path.Combine(targetDir, "Uninstall.bat");
             File.WriteAllText(uninstBat,
                 "@echo off\r\n" +
-                "taskkill /F /IM IPExitStabilizer.exe >nul 2>&1\r\n" +
-                "taskkill /F /IM mihomo.exe >nul 2>&1\r\n" +
+                "set \"EXIT_ROUTER_DIR=%~dp0\"\r\n" +
+                "powershell.exe -NoProfile -Command \"Get-Process -Name IPExitStabilizer,mihomo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $env:EXIT_ROUTER_DIR ($_.ProcessName + '.exe')) } | Stop-Process -Force\"\r\n" +
                 "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v IPExitStabilizer /f >nul 2>&1\r\n" +
                 "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\IPExitStabilizer\" /f >nul 2>&1\r\n" +
-                "reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\" /v ProxyEnable /t REG_DWORD /d 0 /f >nul 2>&1\r\n" +
+                "powershell.exe -NoProfile -Command \"$k='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; $v=Get-ItemProperty $k; if ($v.ProxyServer -eq '127.0.0.1:7891' -and !$v.AutoConfigURL) { Set-ItemProperty $k ProxyEnable 0 }\"\r\n" +
                 "del /f /q \"%USERPROFILE%\\Desktop\\IP出口稳定器.lnk\" >nul 2>&1\r\n" +
                 "rmdir /s /q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\IP出口稳定器\" >nul 2>&1\r\n" +
                 "echo 已卸载完成，可手动删除本目录。\r\n" +
@@ -356,7 +400,7 @@ namespace IPExitStabilizerSetup
                     if (uk != null)
                     {
                         uk.SetValue("DisplayName", "IP出口稳定器");
-                        uk.SetValue("DisplayVersion", "1.2.0");
+                        uk.SetValue("DisplayVersion", "1.3.0");
                         uk.SetValue("Publisher", "aluoaction-ai");
                         uk.SetValue("DisplayIcon", exePath + ",0");
                         uk.SetValue("InstallLocation", targetDir);
@@ -381,7 +425,7 @@ namespace IPExitStabilizerSetup
             report(95, "正在启动 IP出口稳定器...");
             if (launchAfter && File.Exists(exePath))
             {
-                Process.Start(new ProcessStartInfo { FileName = exePath, WorkingDirectory = targetDir, UseShellExecute = true });
+                Process.Start(new ProcessStartInfo { FileName = exePath, Arguments = attach ? "--attach-running" : "", WorkingDirectory = targetDir, UseShellExecute = true });
             }
             report(100, "完成！");
         }
@@ -393,7 +437,6 @@ namespace IPExitStabilizerSetup
         static void Main(string[] args)
         {
             bool silent = false;
-            bool relaunch = false;
             string customDir = null;
             if (args != null)
             {
@@ -401,7 +444,6 @@ namespace IPExitStabilizerSetup
                 {
                     if (a == null) continue;
                     if (a.Equals("/SILENT", StringComparison.OrdinalIgnoreCase)) silent = true;
-                    else if (a.Equals("/RELAUNCH", StringComparison.OrdinalIgnoreCase)) relaunch = true;
                     else if (a.StartsWith("/DIR=", StringComparison.OrdinalIgnoreCase))
                         customDir = a.Substring(5).Trim('"');
                 }
@@ -413,9 +455,11 @@ namespace IPExitStabilizerSetup
             {
                 try
                 {
-                    InstallerCore.RunInstall(targetDir, createDesktop: true, autoStart: true, launchAfter: relaunch || true, preserveLiveMihomo: true, report: (p, m) => { });
+                    bool fresh = !File.Exists(Path.Combine(targetDir, "IPExitStabilizer.exe"));
+                    bool shortcut = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "IP出口稳定器.lnk"));
+                    InstallerCore.RunInstall(targetDir, createDesktop: fresh || shortcut, autoStart: fresh, launchAfter: true, preserveLiveMihomo: true, report: (p, m) => { });
                 }
-                catch { }
+                catch { Environment.ExitCode = 1; }
                 return;
             }
 
