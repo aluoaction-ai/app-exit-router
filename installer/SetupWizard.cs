@@ -22,7 +22,7 @@ namespace IPExitStabilizerSetup
     public class SetupForm : Form
     {
         private const string AppName = "IP出口稳定器";
-        private const string AppVersion = "1.5.1";
+        private const string AppVersion = "1.5.2";
         private TextBox _txtDir;
         private CheckBox _chkDesktop;
         private CheckBox _chkAutoStart;
@@ -400,7 +400,7 @@ namespace IPExitStabilizerSetup
                     if (uk != null)
                     {
                         uk.SetValue("DisplayName", "IP出口稳定器");
-                        uk.SetValue("DisplayVersion", "1.5.1");
+                        uk.SetValue("DisplayVersion", "1.5.2");
                         uk.SetValue("Publisher", "aluoaction-ai");
                         uk.SetValue("DisplayIcon", exePath + ",0");
                         uk.SetValue("InstallLocation", targetDir);

@@ -15,6 +15,13 @@ namespace AppExitRouter
     {
         private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
         private const int INTERNET_OPTION_REFRESH = 37;
+        private const int INTERNET_OPTION_PER_CONNECTION_OPTION = 75;
+        private const int INTERNET_PER_CONN_FLAGS = 1;
+        private const int INTERNET_PER_CONN_PROXY_SERVER = 2;
+        private const int INTERNET_PER_CONN_PROXY_BYPASS = 3;
+        private const int INTERNET_PER_CONN_AUTOCONFIG_URL = 4;
+        private const int PROXY_TYPE_DIRECT = 0x00000001;
+        private const int PROXY_TYPE_PROXY = 0x00000002;
         private const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004;
         private static readonly UIntPtr HKEY_CURRENT_USER = new UIntPtr(0x80000001u);
         private const int KEY_NOTIFY = 0x0010;
@@ -33,8 +40,118 @@ namespace AppExitRouter
         [DllImport("advapi32.dll")]
         private static extern int RegCloseKey(IntPtr hKey);
 
-        [DllImport("wininet.dll", SetLastError = true)]
+        [StructLayout(LayoutKind.Explicit)]
+        private struct INTERNET_PER_CONN_OPTION_UNION
+        {
+            [FieldOffset(0)] public int dwValue;
+            [FieldOffset(0)] public IntPtr pszValue;
+            [FieldOffset(0)] public System.Runtime.InteropServices.ComTypes.FILETIME ftValue;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INTERNET_PER_CONN_OPTIONW
+        {
+            public int dwOption;
+            public INTERNET_PER_CONN_OPTION_UNION Value;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct INTERNET_PER_CONN_OPTION_LISTW
+        {
+            public int dwSize;
+            public IntPtr pszConnection;
+            public int dwOptionCount;
+            public int dwOptionError;
+            public IntPtr pOptions;
+        }
+
+        [DllImport("wininet.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool InternetSetOptionW(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+
+        internal static bool ValidateWinInetStructLayout()
+        {
+            if (IntPtr.Size == 8)
+                return Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTIONW)) == 16 &&
+                       Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTION_LISTW)) == 32;
+            return Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTIONW)) == 12 &&
+                   Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTION_LISTW)) == 20;
+        }
+
+        /// <summary>
+        /// Applies LAN proxy settings via official WinINet INTERNET_OPTION_PER_CONNECTION_OPTION so Windows
+        /// atomically updates BOTH HKCU Internet Settings AND Connections\DefaultConnectionSettings (including
+        /// sequence counter), ensuring Chromium/Electron/Edge/ChatGPT NetworkService reloads immediately.
+        /// </summary>
+        private static bool ApplyWinInetPerConnectionProxy(bool enable, string proxyAddr, string bypassList)
+        {
+            var allocated = new List<IntPtr>();
+            IntPtr optionsPtr = IntPtr.Zero;
+            IntPtr listPtr = IntPtr.Zero;
+            try
+            {
+                INTERNET_PER_CONN_OPTIONW[] opts;
+                if (enable)
+                {
+                    IntPtr pServer = Marshal.StringToHGlobalUni(proxyAddr ?? "");
+                    allocated.Add(pServer);
+                    IntPtr pBypass = Marshal.StringToHGlobalUni(bypassList ?? "");
+                    allocated.Add(pBypass);
+                    IntPtr pPac = Marshal.StringToHGlobalUni("");
+                    allocated.Add(pPac);
+                    opts = new INTERNET_PER_CONN_OPTIONW[4];
+                    opts[0].dwOption = INTERNET_PER_CONN_FLAGS;
+                    opts[0].Value.dwValue = PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY;
+                    opts[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
+                    opts[1].Value.pszValue = pServer;
+                    opts[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
+                    opts[2].Value.pszValue = pBypass;
+                    opts[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
+                    opts[3].Value.pszValue = pPac;
+                }
+                else
+                {
+                    opts = new INTERNET_PER_CONN_OPTIONW[1];
+                    opts[0].dwOption = INTERNET_PER_CONN_FLAGS;
+                    opts[0].Value.dwValue = PROXY_TYPE_DIRECT;
+                }
+
+                int optSize = Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTIONW));
+                optionsPtr = Marshal.AllocHGlobal(optSize * opts.Length);
+                for (int i = 0; i < opts.Length; i++)
+                {
+                    Marshal.StructureToPtr(opts[i], new IntPtr(optionsPtr.ToInt64() + i * optSize), false);
+                }
+
+                var list = new INTERNET_PER_CONN_OPTION_LISTW
+                {
+                    dwSize = Marshal.SizeOf(typeof(INTERNET_PER_CONN_OPTION_LISTW)),
+                    pszConnection = IntPtr.Zero,
+                    dwOptionCount = opts.Length,
+                    dwOptionError = 0,
+                    pOptions = optionsPtr
+                };
+                listPtr = Marshal.AllocHGlobal(list.dwSize);
+                Marshal.StructureToPtr(list, listPtr, false);
+
+                bool ok = InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_PER_CONNECTION_OPTION, listPtr, list.dwSize);
+                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+                InternetSetOptionW(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+                return ok;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (listPtr != IntPtr.Zero) Marshal.FreeHGlobal(listPtr);
+                if (optionsPtr != IntPtr.Zero) Marshal.FreeHGlobal(optionsPtr);
+                foreach (var p in allocated)
+                {
+                    if (p != IntPtr.Zero) Marshal.FreeHGlobal(p);
+                }
+            }
+        }
 
         private volatile bool _running = false;
         private volatile bool _paused = false;
@@ -166,37 +283,45 @@ namespace AppExitRouter
                     string curPac = k.GetValue("AutoConfigURL") as string ?? "";
                     string curOverride = k.GetValue("ProxyOverride") as string ?? "";
 
+                    string effectiveOverride = string.IsNullOrWhiteSpace(curOverride) ? ProxyBypass : curOverride;
                     if (enable)
                     {
                         if (curEnable != 1)
                         {
-                            k.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                             changed = true;
                             reasons.Add("ProxyEnable " + curEnable + "->1");
                         }
                         if (!string.Equals(curServer, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase))
                         {
-                            k.SetValue("ProxyServer", AppMeta.ProxyAddr, RegistryValueKind.String);
                             changed = true;
                             reasons.Add("ProxyServer '" + curServer + "'->'" + AppMeta.ProxyAddr + "'");
                         }
                         if (!string.IsNullOrEmpty(curPac))
                         {
-                            k.DeleteValue("AutoConfigURL", false);
                             changed = true;
                             reasons.Add("清除异常PAC");
                         }
                         if (string.IsNullOrWhiteSpace(curOverride))
                         {
-                            k.SetValue("ProxyOverride", ProxyBypass, RegistryValueKind.String);
                             changed = true;
                             reasons.Add("恢复ProxyOverride");
+                        }
+                        if (changed)
+                        {
+                            // First apply via WinINet Per-Connection API (syncs Connections\DefaultConnectionSettings + counter)
+                            ApplyWinInetPerConnectionProxy(true, AppMeta.ProxyAddr, effectiveOverride);
+                            // Ensure raw HKCU values match cleanly as well
+                            k.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                            k.SetValue("ProxyServer", AppMeta.ProxyAddr, RegistryValueKind.String);
+                            if (!string.IsNullOrEmpty(curPac)) k.DeleteValue("AutoConfigURL", false);
+                            if (string.IsNullOrWhiteSpace(curOverride)) k.SetValue("ProxyOverride", effectiveOverride, RegistryValueKind.String);
                         }
                     }
                     else
                     {
                         if (curEnable != 0 && string.Equals(curServer, AppMeta.ProxyAddr, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(curPac))
                         {
+                            ApplyWinInetPerConnectionProxy(false, "", "");
                             k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
                             changed = true;
                             reasons.Add("ProxyEnable->0");
@@ -255,7 +380,7 @@ namespace AppExitRouter
             {
                 while (_running)
                 {
-                    int res = RegNotifyChangeKeyValue(hKey, false, REG_NOTIFY_CHANGE_LAST_SET, IntPtr.Zero, false);
+                    int res = RegNotifyChangeKeyValue(hKey, true, REG_NOTIFY_CHANGE_LAST_SET, IntPtr.Zero, false);
                     if (!_running) break;
                     if (res == 0 && !_paused)
                     {

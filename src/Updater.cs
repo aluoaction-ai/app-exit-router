@@ -35,9 +35,23 @@ namespace AppExitRouter
             catch { }
         }
 
-        private static WebClient CreateClient(bool useProxy)
+        private sealed class TimedWebClient : WebClient
         {
-            var wc = new WebClient();
+            private readonly int _timeoutMs;
+            public TimedWebClient(int timeoutMs) { _timeoutMs = timeoutMs; }
+            protected override WebRequest GetWebRequest(Uri address)
+            {
+                var req = base.GetWebRequest(address);
+                if (req != null) req.Timeout = _timeoutMs;
+                var hreq = req as HttpWebRequest;
+                if (hreq != null) hreq.ReadWriteTimeout = _timeoutMs;
+                return req;
+            }
+        }
+
+        private static WebClient CreateClient(bool useProxy, int timeoutMs = 12000)
+        {
+            var wc = new TimedWebClient(timeoutMs);
             wc.Encoding = Encoding.UTF8;
             wc.Headers.Add("User-Agent", "AppExitRouter/" + AppMeta.Version);
             wc.Headers.Add("Accept", "application/vnd.github+json");
@@ -75,7 +89,7 @@ namespace AppExitRouter
             {
                 try
                 {
-                    using (var wc = CreateClient(useProxy))
+                    using (var wc = CreateClient(useProxy, 12000))
                     {
                         raw = wc.DownloadString(apiUrl);
                         break;
@@ -150,7 +164,7 @@ namespace AppExitRouter
                 try
                 {
                     Logger.Info("正在从 GitHub 下载更新包: " + downloadUrl);
-                    using (var wc = CreateClient(useProxy))
+                    using (var wc = CreateClient(useProxy, 60000))
                     {
                         wc.DownloadFile(downloadUrl, tempInstaller);
                     }

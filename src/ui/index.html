@@ -696,7 +696,7 @@
       <div>
         <div class="brand-title">
           <span>IP出口稳定器</span>
-          <span class="ver-pill" id="verTag">v1.5.1</span>
+          <span class="ver-pill" id="verTag">v1.5.2</span>
         </div>
         <div class="brand-status">
           <span class="status-dot" id="statusDot"></span>
@@ -1621,7 +1621,7 @@ async function refresh() {
       applyThemeLocal(d.settings.theme);
     }
 
-    document.getElementById('verTag').textContent = 'v' + (d.version || '1.5.1');
+    document.getElementById('verTag').textContent = 'v' + (d.version || '1.5.2');
     document.getElementById('kpiPort').textContent = d.proxy_addr || '127.0.0.1:7891';
     document.getElementById('kpiSysProxy').textContent = d.paused ? '● 系统代理：已手动关闭' : d.sys_proxy_ok ? '● 系统代理：已接管' : '● 系统代理：未接管';
     document.getElementById('kpiSysProxy').className = 'metric-sub ' + (d.paused ? 'signal-warn' : d.sys_proxy_ok ? 'signal-ok' : 'signal-bad');

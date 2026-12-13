@@ -34,6 +34,7 @@ class Regression
             var p = ProxyEngine.ExtractNodesAndHintsFromYaml("proxies: # top\n- name: 'JP, A: 1'\n  type: http\n  server: 127.0.0.1\n  port: 1\n  alpn:\n    - h2\n    - http/1.1\nproxy-groups:\n- name: ignore\n");
             Check(p.Nodes.Count == 1 && p.Nodes[0].Name == "JP, A: 1" && p.Nodes[0].RawYamlBlock.Contains("http/1.1"), "nested list, punctuation");
             Check(ProxyEngine.ExtractNodesFromYaml("{\"proxies\":[{\"name\":\"US 1\",\"server\":\"127.0.0.1\",\"port\":1,\"type\":\"http\"}]}").Count == 1, "flow JSON");
+            Check(ProxyGuard.ValidateWinInetStructLayout(), "WinINet per-connection struct layout");
             Check(ProxyEngine.ExtractNodesAndHintsFromYaml("proxies:\n"+Node("套餐流量已用完")+Node("US 1")).QuotaExhausted, "mixed exhausted");
             var berryDir = Path.Combine(AppMeta.BaseDir, "berry-fixture");
             Directory.CreateDirectory(berryDir);

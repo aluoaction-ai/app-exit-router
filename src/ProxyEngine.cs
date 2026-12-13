@@ -1832,7 +1832,10 @@ namespace AppExitRouter
                 sb.AppendLine("      - 0.0.0.0/32");
                 sb.AppendLine("    domain:");
                 sb.AppendLine("      - \"+.openai.com\"");
+                sb.AppendLine("      - \"+.openai.org\"");
                 sb.AppendLine("      - \"+.chatgpt.com\"");
+                sb.AppendLine("      - \"+.chatgpt.site\"");
+                sb.AppendLine("      - \"+.chatgpt-team.site\"");
                 sb.AppendLine("      - \"+.oaistatic.com\"");
                 sb.AppendLine("      - \"+.oaiusercontent.com\"");
                 sb.AppendLine("      - \"+.google.com\"");
@@ -1917,7 +1920,7 @@ namespace AppExitRouter
                 }
 
                 sb.AppendLine("  # 4. OpenAI / ChatGPT / Codex / Claude domains -> GPT-Direct");
-                foreach (var d in new[] { "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "ai.com", "auth0.com", "arkoselabs.com", "featuregates.org", "statsigapi.net", "intercom.io", "anthropic.com", "claude.ai" })
+                foreach (var d in new[] { "openai.com", "openai.org", "chatgpt.com", "chatgpt.site", "chatgpt-team.site", "oaistatic.com", "oaiusercontent.com", "ai.com", "auth0.com", "arkoselabs.com", "featuregates.org", "statsigapi.net", "intercom.io", "anthropic.com", "claude.ai" })
                     sb.AppendLine("  - \"DOMAIN-SUFFIX," + d + ",GPT-Direct\"");
 
                 sb.AppendLine("  # 5. Gemini / Google AI / Google domains -> Gemini-Direct");
