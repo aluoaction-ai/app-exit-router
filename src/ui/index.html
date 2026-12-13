@@ -587,6 +587,113 @@
   .mac-switch input:checked + .mac-slider { background: var(--green); }
   .mac-switch input:checked + .mac-slider::before { transform: translateX(18px); }
 
+  /* Parent VPN Channel & Multi-Subscription Bar (Master Layer) */
+  .parent-channel-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 13px 16px;
+    box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .parent-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .parent-pickers {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 280px;
+  }
+  .parent-step-label {
+    font-size: 11px; font-weight: 600; color: var(--text-3);
+    background: var(--surface-subtle); border: 1px solid var(--divider);
+    padding: 3px 8px; border-radius: 7px; white-space: nowrap;
+  }
+  .parent-pickers select.mac-select.ch-sel { width: 185px; }
+  .parent-pickers select.mac-select.sub-sel { flex: 1; min-width: 220px; max-width: 390px; }
+  .quota-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.2px; font-weight: 550; padding: 2.5px 9px; border-radius: 999px;
+    background: var(--green-tint); color: var(--green-text);
+  }
+  .quota-chip.bad { background: var(--red-tint); color: var(--red-text); }
+  .quota-chip.warn { background: var(--orange-tint); color: var(--orange-text); }
+
+  .health-alert {
+    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 13px; border-radius: 11px;
+    background: var(--red-tint); border: 1px solid rgba(255, 59, 48, 0.25);
+    color: var(--red-text); font-size: 12.2px; font-weight: 550;
+  }
+  .health-alert.warn {
+    background: var(--orange-tint); border-color: rgba(255, 149, 0, 0.28);
+    color: var(--orange-text);
+  }
+  .health-alert.show { display: flex; }
+
+  /* Master-Detail macOS Sheet for VPN Channels & Sub-Subscriptions */
+  .modal-sheet.wide { width: 820px; max-width: 94vw; padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: 86vh; }
+  .modal-sheet.wide .modal-head { padding: 15px 20px 12px; margin-bottom: 0; }
+  .master-detail { display: grid; grid-template-columns: 230px 1fr; min-height: 440px; max-height: calc(86vh - 108px); overflow: hidden; }
+  @media (max-width: 720px) { .master-detail { grid-template-columns: 1fr; } }
+  .md-sidebar {
+    background: var(--surface-subtle); border-right: 1px solid var(--divider);
+    padding: 12px 10px; display: flex; flex-direction: column; gap: 5px; overflow-y: auto;
+  }
+  .md-side-title {
+    font-size: 10.8px; font-weight: 650; color: var(--text-3);
+    padding: 2px 8px 6px; letter-spacing: 0.02em;
+  }
+  .ch-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 9px; border: none; background: transparent;
+    color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 550;
+    cursor: pointer; text-align: left; transition: background 0.14s;
+  }
+  .ch-item:hover { background: var(--segment-track); }
+  .ch-item.selected { background: var(--blue); color: #FFFFFF; }
+  .ch-item-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .ch-item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ch-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+  .ch-dot.off { background: var(--text-3); opacity: 0.45; }
+  .ch-item.selected .ch-dot { background: #FFFFFF; opacity: 1; }
+  .ch-badge {
+    font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+    background: var(--segment-track); color: var(--text-2); flex-shrink: 0;
+  }
+  .ch-badge.bad { background: var(--red-tint); color: var(--red-text); }
+  .ch-item.selected .ch-badge { background: rgba(255,255,255,0.22); color: #FFFFFF; }
+
+  .md-detail { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .md-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--divider); }
+  .md-detail-title { font-size: 14px; font-weight: 650; color: var(--text); }
+
+  .sub-card {
+    padding: 12px 14px; border-radius: 12px;
+    background: var(--surface-subtle); border: 1px solid var(--divider);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .sub-card.active { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-tint); background: var(--surface); }
+  .sub-card.exhausted { border-color: rgba(255, 59, 48, 0.30); }
+  .sub-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .sub-card-name { font-size: 13.2px; font-weight: 650; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sub-card-meta { font-size: 11.2px; color: var(--text-3); margin-top: 2px; word-break: break-all; }
+  .quota-bar-wrap { display: flex; flex-direction: column; gap: 4px; }
+  .quota-bar-track { height: 5px; border-radius: 999px; background: var(--segment-track); overflow: hidden; }
+  .quota-bar-fill { height: 100%; border-radius: 999px; background: var(--green); }
+  .quota-bar-fill.warn { background: var(--orange); }
+  .quota-bar-fill.bad { background: var(--red); }
+  .sub-countries { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .country-mini {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; color: var(--text-2);
+    background: var(--surface); border: 1px solid var(--border);
+    padding: 1.5px 6.5px; border-radius: 6px;
+  }
+  .md-footer {
+    padding: 10px 18px; border-top: 1px solid var(--divider); background: var(--surface-subtle);
+    font-size: 11.5px; color: var(--text-3); display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .add-sub-form { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
+  .form-field { display: flex; flex-direction: column; gap: 4px; }
+  .form-field label { font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+
   /* Floating macOS Toast */
   .toast {
     position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(10px);
@@ -612,7 +719,7 @@
       <div>
         <div class="brand-title">
           <span>IP出口稳定器</span>
-          <span class="ver-pill" id="verTag">v1.1.1</span>
+          <span class="ver-pill" id="verTag">v1.2.0</span>
         </div>
         <div class="brand-status">
           <span class="status-dot" id="statusDot"></span>
@@ -621,9 +728,9 @@
       </div>
     </div>
     <div class="toolbar-actions">
-      <button class="btn" onclick="openSourceModal()" title="自动发现本地 VPN 或手动导入节点">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <span>VPN 来源</span>
+      <button class="btn btn-tinted" onclick="openSourceModal()" title="打开多 VPN 通道与子订阅母窗口">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        <span>VPN 通道与订阅</span>
       </button>
       <button class="btn" id="btnProbe" onclick="probeNow()" title="只读测速，绝不切换 IP">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
@@ -667,6 +774,27 @@
       <div class="metric-k">活跃连接 · 运行时长</div>
       <div class="metric-v" id="kpiConns">0 条</div>
       <div class="metric-sub" id="kpiUptime">运行 0 分钟</div>
+    </div>
+  </section>
+
+  <!-- PARENT LAYER: VPN Channel -> Sub-Subscription Selector (Master Layer) -->
+  <section class="parent-channel-card">
+    <div class="parent-row">
+      <div class="parent-pickers">
+        <span class="parent-step-label">母层 · VPN 通道</span>
+        <select class="mac-select ch-sel" id="quickChannelSel" onchange="onQuickChannelChange()" title="第一步：选择 VPN 通道（如 Clash Verge / 阡陌 / 自定义订阅库）"></select>
+        <span class="parent-step-label">子订阅</span>
+        <select class="mac-select sub-sel" id="quickSubSel" onchange="onQuickSubChange()" title="第二步：选择该 VPN 通道下的具体机场小订阅"></select>
+        <button class="btn btn-primary btn-sm" id="btnQuickSwitch" onclick="applyQuickSwitch()" style="display:none">切换此订阅</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+        <span id="activeQuotaChips" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"></span>
+        <button class="btn btn-tinted btn-sm" onclick="openSourceModal()">管理多订阅 / 添加</button>
+      </div>
+    </div>
+    <div class="health-alert" id="healthAlert">
+      <span id="healthAlertText"></span>
+      <button class="btn btn-primary btn-sm" onclick="openSourceModal()">立即切换备用 VPN 订阅</button>
     </div>
   </section>
 
@@ -798,29 +926,38 @@
   </section>
 </main>
 
-<!-- VPN Source Discovery & Import Sheet -->
+<!-- Master-Detail VPN Channels & Multi-Subscription Window (母窗口) -->
 <div class="modal-backdrop" id="sourceModal" onclick="if(event.target===this)closeModal('sourceModal')">
-  <div class="modal-sheet">
+  <div class="modal-sheet wide">
     <div class="modal-head">
       <h2>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <span>本地 VPN 来源与节点导入</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+        <span>VPN 通道与多订阅管理中心（母窗口）</span>
       </h2>
-      <button class="btn btn-ghost btn-icon" onclick="closeModal('sourceModal')" title="关闭">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="sec-hint" style="margin-bottom:10px">
-      自动识别本机已安装的 <b>阡陌星云 / Clash Verge / FlClash / Mihomo Party / Clash for Windows</b> 与本地代理端口：
-    </div>
-    <div id="discoveredList" style="margin-bottom:14px">扫描中...</div>
-    <div style="border-top:1px solid var(--divider);padding-top:13px">
-      <div style="font-size:12.5px;font-weight:600;margin-bottom:8px">手动导入 Clash 订阅链接或本地 YAML 文件路径</div>
-      <div style="display:flex;gap:8px;margin-bottom:7px">
-        <input class="mac-input" type="text" id="inpSubUrl" placeholder="粘贴订阅链接 (https://...) 或本地 .yaml 路径" style="flex:1">
-        <button class="btn btn-primary" onclick="importManual()">导入并锁定</button>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button class="btn btn-sm" onclick="refreshChannelsModal(true)">重新扫描本机 VPN</button>
+        <button class="btn btn-ghost btn-icon" onclick="closeModal('sourceModal')" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
-      <div class="sec-hint">订阅与节点配置仅保存在本机运行目录，绝不上传至任何服务器。</div>
+    </div>
+    <div class="master-detail">
+      <aside class="md-sidebar">
+        <div class="md-side-title">第一步 · 选择 VPN 通道</div>
+        <div id="mdChannelList" style="display:flex;flex-direction:column;gap:4px"></div>
+        <div style="margin-top:auto;padding-top:10px;border-top:1px solid var(--divider)">
+          <button class="btn btn-tinted" style="width:100%" onclick="showAddSubPane()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>添加新订阅到库</span>
+          </button>
+        </div>
+      </aside>
+      <div class="md-detail" id="mdDetailPane">
+        <div class="empty-state">正在扫描本机 VPN 通道与子订阅...</div>
+      </div>
+    </div>
+    <div class="md-footer">
+      <span>切换 VPN 通道或小订阅时，所有专线的「锁死国家」与「分软件规则」均完整保留，并按订阅独立记忆曾选过的固定节点。</span>
     </div>
   </div>
 </div>
@@ -893,7 +1030,10 @@ let activeTab = 'rules';
 let editingRuleProc = null;   // Non-null while user is inline-editing a per-app rule row
 let dirtyLockIds = new Set(); // Track route-lock rows being edited so 3s polling never clobbers them
 let highlightedLockId = null;
-let discoveredSources = [];
+let channelsCache = [];
+let selectedModalChannelId = null;
+let modalShowAddForm = false;
+let quickSelectedChannelId = '';
 let toastTimer = null;
 
 function esc(s) {
@@ -1465,13 +1605,13 @@ async function refresh() {
       applyThemeLocal(d.settings.theme);
     }
 
-    document.getElementById('verTag').textContent = 'v' + (d.version || '1.1.1');
+    document.getElementById('verTag').textContent = 'v' + (d.version || '1.2.0');
     document.getElementById('kpiPort').textContent = d.proxy_addr || '127.0.0.1:7891';
-    document.getElementById('kpiSysProxy').textContent = d.sys_proxy_ok ? '系统代理：已锁定 7891 ✓' : '系统代理：未锁定';
-    document.getElementById('kpiSource').textContent = d.source_label || '点击导入 VPN 节点';
+    document.getElementById('kpiSysProxy').textContent = d.sys_proxy_ok ? '系统代理：已锁定 7891 ✓' : '系统代理：未锁定（保持原网络）';
+    document.getElementById('kpiSource').textContent = d.source_label || '点击选择 VPN 通道与订阅';
     const cc = (d.countries || []).length;
     const nc = (d.all_nodes || []).length;
-    document.getElementById('kpiCountryCount').textContent = nc ? (`已识别 ${cc} 个国家/地区 · 共 ${nc} 节点`) : '纯固定单 IP · 绝不自动跳 IP';
+    document.getElementById('kpiCountryCount').textContent = nc ? (`已识别 ${cc} 个国家/地区 · 共 ${nc} 节点`) : '当前订阅 0 可用节点 · 请切换备用订阅';
     document.getElementById('kpiHijack').textContent = (d.hijacks_blocked || 0) + ' 次';
     document.getElementById('kpiLastHijack').textContent = d.last_hijack ? ('最近: ' + d.last_hijack) : '实时监听 <50ms 瞬时恢复';
     document.getElementById('kpiConns').textContent = (d.conns ? d.conns.length : 0) + ' 条';
@@ -1487,9 +1627,19 @@ async function refresh() {
       st.textContent = '代理已暂停（直连模式）';
       btnToggle.textContent = '恢复代理';
       btnToggle.className = 'btn btn-primary';
+    } else if (d.active_quota_exhausted || nc === 0) {
+      dot.className = 'status-dot err';
+      st.textContent = '当前机场订阅无可用节点（流量可能已用尽），请切换备用 VPN 订阅';
+      btnToggle.textContent = '暂停代理';
+      btnToggle.className = 'btn btn-warn';
     } else if (!d.port_alive) {
       dot.className = 'status-dot err';
-      st.textContent = '尚未就绪：请点击右上角「VPN 来源」导入本地节点';
+      st.textContent = '尚未就绪：请点击上方「VPN 通道与订阅」选择可用订阅';
+      btnToggle.textContent = '暂停代理';
+      btnToggle.className = 'btn btn-warn';
+    } else if (d.all_lines_down) {
+      dot.className = 'status-dot paused';
+      st.textContent = '所有固定线路探活超时（绝未自动换 IP），请检查机场流量或切换订阅';
       btnToggle.textContent = '暂停代理';
       btnToggle.className = 'btn btn-warn';
     } else {
@@ -1502,6 +1652,12 @@ async function refresh() {
     if (d.update_info && d.update_info.has_update) {
       document.getElementById('updDot').style.display = 'block';
     }
+
+    if (d.channels && d.channels.length) {
+      channelsCache = d.channels;
+      renderParentChannelBar();
+    }
+    renderHealthAlert(d);
 
     renderRouteCards();
     syncComposerTargets();
@@ -1630,69 +1786,368 @@ function copyLogs() {
   }
 }
 
-async function openSourceModal() {
-  document.getElementById('sourceModal').classList.add('open');
-  const box = document.getElementById('discoveredList');
-  box.innerHTML = '<div class="empty-state">正在扫描本机已安装的 VPN / 代理客户端...</div>';
-  const r = await fetch('/api/discover');
-  const d = await r.json();
-  const list = d.sources || [];
-  discoveredSources = list;
-  if (!list.length) {
-    box.innerHTML = '<div class="sec-hint" style="color:var(--orange-text);padding:8px 0">暂未扫描到已安装的 Clash / 阡陌 配置，请在下方手动粘贴订阅链接或本地 YAML 路径。</div>';
+/* Parent Bar: Quick 2-Step VPN Channel -> Sub-Subscription Selector */
+function renderHealthAlert(d) {
+  const box = document.getElementById('healthAlert');
+  const txt = document.getElementById('healthAlertText');
+  if (d.source_warning) {
+    box.className = 'health-alert show';
+    txt.textContent = d.source_warning;
+  } else if (d.all_lines_down && !d.paused && d.port_alive) {
+    box.className = 'health-alert warn show';
+    txt.textContent = '当前所有固定线路探活超时（可能是机场流量已耗尽或节点维护；为防风控绝未自动换 IP），建议立即切换备用 VPN 订阅。';
+  } else {
+    box.className = 'health-alert';
+  }
+}
+
+function renderParentChannelBar() {
+  const chSel = document.getElementById('quickChannelSel');
+  const subSel = document.getElementById('quickSubSel');
+  if (document.activeElement === chSel || document.activeElement === subSel) return;
+
+  const activeCh = (latestStatus && latestStatus.active_channel) || '';
+  const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
+
+  const sig = JSON.stringify(channelsCache.map(c => ({ id: c.id, n: c.name, h: c.healthy_count, t: c.total_count, s: (c.sources || []).map(x => x.id + ':' + x.node_count + ':' + x.quota_exhausted + ':' + x.quota_text) }))) + '|' + activeCh + '|' + activeSubId + '|' + quickSelectedChannelId;
+  if (lastSig['parentBar'] === sig) return;
+  lastSig['parentBar'] = sig;
+
+  if (!quickSelectedChannelId || !channelsCache.some(c => c.id === quickSelectedChannelId)) {
+    const found = channelsCache.find(c => c.id === activeCh) || channelsCache.find(c => c.active) || channelsCache[0];
+    quickSelectedChannelId = found ? found.id : '';
+  }
+
+  chSel.innerHTML = channelsCache.map(c => {
+    const tag = c.total_count > 0 ? (` (${c.healthy_count}/${c.total_count} 可用)`) : ' (空)';
+    const run = c.running ? ' ●' : '';
+    const sel = (c.id === quickSelectedChannelId) ? ' selected' : '';
+    return `<option value="${esc(c.id)}"${sel}>${esc(c.name)}${run}${tag}</option>`;
+  }).join('');
+
+  populateQuickSubSelect();
+  renderActiveQuotaChips();
+}
+
+function populateQuickSubSelect() {
+  const subSel = document.getElementById('quickSubSel');
+  const ch = channelsCache.find(c => c.id === quickSelectedChannelId);
+  const subs = ch ? (ch.sources || []) : [];
+  const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
+
+  if (!subs.length) {
+    subSel.innerHTML = '<option value="">该通道暂无订阅（点右侧添加）</option>';
+    document.getElementById('btnQuickSwitch').style.display = 'none';
     return;
   }
-  box.innerHTML = list.map((s, idx) => `
-    <div class="src-card">
-      <div style="min-width:0">
-        <div class="src-title">${esc(s.label)}</div>
-        <div class="src-path">${esc(s.type === 'local_port' ? ('端口 127.0.0.1:' + s.port) : s.path)}</div>
+
+  subSel.innerHTML = subs.map(s => {
+    const statusTxt = s.quota_exhausted
+      ? (s.quota_hints && s.quota_hints.length ? ('⚠ ' + s.quota_hints[0]) : '⚠ 流量已满/0节点')
+      : (s.node_count + ' 节点' + (s.quota_text ? (' · ' + s.quota_text) : ''));
+    const curMark = s.active ? '✓ ' : '';
+    const sel = (s.id === activeSubId || s.active) ? ' selected' : '';
+    return `<option value="${esc(s.id)}"${sel}>${curMark}${esc(s.name)} — ${esc(statusTxt)}</option>`;
+  }).join('');
+
+  onQuickSubChange();
+}
+
+function onQuickChannelChange() {
+  quickSelectedChannelId = document.getElementById('quickChannelSel').value;
+  populateQuickSubSelect();
+}
+
+function onQuickSubChange() {
+  const chosenId = document.getElementById('quickSubSel').value;
+  const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
+  const btn = document.getElementById('btnQuickSwitch');
+  btn.style.display = (chosenId && chosenId !== activeSubId) ? '' : 'none';
+}
+
+function renderActiveQuotaChips() {
+  const box = document.getElementById('activeQuotaChips');
+  const allSubs = channelsCache.reduce((acc, c) => acc.concat(c.sources || []), []);
+  const activeSub = allSubs.find(s => s.active);
+  const chips = [];
+  if (activeSub) {
+    if (activeSub.quota_exhausted) {
+      const msg = (activeSub.quota_hints && activeSub.quota_hints[0]) || '当前订阅无可用节点';
+      chips.push(`<span class="quota-chip bad">⚠ ${esc(msg)}</span>`);
+    } else {
+      if (activeSub.quota_text) chips.push(`<span class="quota-chip">${esc(activeSub.quota_text)}</span>`);
+      else if (activeSub.quota_hints && activeSub.quota_hints.length) chips.push(`<span class="quota-chip">${esc(activeSub.quota_hints[0])}</span>`);
+      if (activeSub.expire_text) chips.push(`<span class="quota-chip">到期 ${esc(activeSub.expire_text)}</span>`);
+    }
+  }
+  box.innerHTML = chips.join('');
+}
+
+async function applyQuickSwitch() {
+  const chId = document.getElementById('quickChannelSel').value;
+  const subId = document.getElementById('quickSubSel').value;
+  const ch = channelsCache.find(c => c.id === chId);
+  const sub = ch ? (ch.sources || []).find(s => s.id === subId) : null;
+  if (!sub) return;
+  await switchToSubSource(sub);
+}
+
+/* Master-Detail Parent Modal: VPN Channels & Multi-Subscription Manager */
+async function openSourceModal() {
+  document.getElementById('sourceModal').classList.add('open');
+  modalShowAddForm = false;
+  await refreshChannelsModal(true);
+}
+
+async function refreshChannelsModal(forceFetch) {
+  if (forceFetch) {
+    try {
+      const r = await fetch('/api/channels');
+      const d = await r.json();
+      channelsCache = d.channels || [];
+    } catch (e) {}
+  }
+  if (!selectedModalChannelId || !channelsCache.some(c => c.id === selectedModalChannelId)) {
+    const active = channelsCache.find(c => c.active) || channelsCache[0];
+    selectedModalChannelId = active ? active.id : 'custom';
+  }
+  renderMasterSidebar();
+  if (modalShowAddForm) renderAddSubPane();
+  else renderDetailSources();
+}
+
+function selectModalChannel(chId) {
+  selectedModalChannelId = chId;
+  modalShowAddForm = false;
+  renderMasterSidebar();
+  renderDetailSources();
+}
+
+function showAddSubPane() {
+  modalShowAddForm = true;
+  renderMasterSidebar();
+  renderAddSubPane();
+}
+
+function renderMasterSidebar() {
+  const box = document.getElementById('mdChannelList');
+  box.innerHTML = channelsCache.map(c => {
+    const sel = (!modalShowAddForm && c.id === selectedModalChannelId) ? ' selected' : '';
+    const bad = (c.total_count > 0 && c.healthy_count === 0) ? ' bad' : '';
+    const countTxt = c.total_count > 0 ? `${c.healthy_count}/${c.total_count}` : '0';
+    return `
+      <button class="ch-item${sel}" onclick="selectModalChannel(${jsArg(c.id)})">
+        <span class="ch-item-left">
+          <span class="ch-dot ${c.running ? '' : 'off'}" title="${c.running ? '客户端运行中' : '未运行'}"></span>
+          <span class="ch-item-name">${esc(c.name)}</span>
+        </span>
+        <span class="ch-badge${bad}">${esc(countTxt)}</span>
+      </button>`;
+  }).join('');
+}
+
+function findSubById(subId) {
+  for (const c of channelsCache) {
+    for (const s of (c.sources || [])) {
+      if (s.id === subId) return s;
+    }
+  }
+  return null;
+}
+
+function renderDetailSources() {
+  const pane = document.getElementById('mdDetailPane');
+  const ch = channelsCache.find(c => c.id === selectedModalChannelId);
+  if (!ch) {
+    pane.innerHTML = '<div class="empty-state">请从左侧选择一个 VPN 通道。</div>';
+    return;
+  }
+  const subs = ch.sources || [];
+  let html = `
+    <div class="md-detail-head">
+      <div>
+        <div class="md-detail-title">第二步 · ${esc(ch.name)}（${subs.length} 个子订阅）</div>
+        <div class="sec-hint">${ch.running ? '检测到该客户端正在运行' : '本地已保存配置，无需启动原客户端即可直接读取节点'}</div>
       </div>
-      <button class="btn btn-primary btn-sm" onclick="useSourceByIndex(${idx})">采用</button>
-    </div>`).join('');
+      ${ch.kind === 'custom' ? '<button class="btn btn-primary btn-sm" onclick="showAddSubPane()">+ 新增订阅</button>' : ''}
+    </div>`;
+
+  if (!subs.length) {
+    html += '<div class="empty-state">该通道下暂无订阅，点击左下角「添加新订阅到库」即可粘贴机场链接或本地 YAML。</div>';
+    pane.innerHTML = html;
+    return;
+  }
+
+  html += subs.map(s => {
+    const cls = (s.active ? ' active' : '') + (s.quota_exhausted ? ' exhausted' : '');
+    let quotaHtml = '';
+    if (s.quota_total_bytes > 0 && s.quota_percent >= 0) {
+      const fillCls = s.quota_percent >= 95 ? ' bad' : (s.quota_percent >= 80 ? ' warn' : '');
+      quotaHtml = `
+        <div class="quota-bar-wrap">
+          <div style="display:flex;justify-content:space-between;font-size:11.2px;color:var(--text-2)">
+            <span>${esc(s.quota_text)}</span>
+            <span>${s.expire_text ? ('到期 ' + esc(s.expire_text)) : ('已用 ' + s.quota_percent + '%')}</span>
+          </div>
+          <div class="quota-bar-track"><div class="quota-bar-fill${fillCls}" style="width:${s.quota_percent}%"></div></div>
+        </div>`;
+    } else if (s.quota_hints && s.quota_hints.length) {
+      quotaHtml = `<div style="display:flex;gap:6px;flex-wrap:wrap">${s.quota_hints.slice(0, 3).map(h => `<span class="quota-chip ${s.quota_exhausted ? 'bad' : ''}">${esc(h)}</span>`).join('')}</div>`;
+    }
+
+    const countriesHtml = (s.countries_preview && s.countries_preview.length)
+      ? `<div class="sub-countries">${s.countries_preview.map(cc => `<span class="country-mini">${flagSvg(cc.code)}<span>${esc(cc.name)} ${cc.count}</span></span>`).join('')}</div>`
+      : '';
+
+    const unusable = (s.node_count === 0 || s.quota_exhausted);
+    const disabledAttr = unusable ? ' disabled title="当前订阅无可用节点或流量已耗尽"' : '';
+    const useLabel = s.active ? '当前使用中' : (unusable ? '流量已满 / 不可用' : '启用此订阅（保持国家锁死）');
+
+    return `
+      <div class="sub-card${cls}">
+        <div class="sub-card-top">
+          <div style="min-width:0">
+            <div class="sub-card-name">
+              <span>${esc(s.name)}</span>
+              ${s.active ? '<span class="layer-pill">使用中</span>' : ''}
+              ${s.quota_exhausted ? '<span class="quota-chip bad">流量异常 / 不可用</span>' : `<span class="layer-pill green">${s.node_count} 节点</span>`}
+            </div>
+            <div class="sub-card-meta">${esc(s.type === 'local_port' ? ('上游端口 127.0.0.1:' + s.port) : (s.path || ''))}${s.updated_at ? (' · 更新于 ' + esc(s.updated_at)) : ''}</div>
+          </div>
+          <div style="display:flex;gap:5px;flex-shrink:0">
+            ${s.refreshable ? `<button class="btn btn-sm" onclick="refreshSavedSub(${jsArg(s.id)})">刷新节点</button>` : ''}
+            ${s.removable && !s.active ? `<button class="btn btn-danger-soft btn-sm" onclick="deleteSavedSub(${jsArg(s.id)}, ${jsArg(s.name)})">删除</button>` : ''}
+            <button class="btn ${s.active ? '' : 'btn-primary'} btn-sm"${disabledAttr} onclick="switchToSubId(${jsArg(s.id)})">${esc(useLabel)}</button>
+          </div>
+        </div>
+        ${quotaHtml}
+        ${countriesHtml}
+      </div>`;
+  }).join('');
+
+  pane.innerHTML = html;
 }
 
-function useSourceByIndex(idx) {
-  if (discoveredSources[idx]) useSource(discoveredSources[idx]);
+function renderAddSubPane() {
+  const pane = document.getElementById('mdDetailPane');
+  pane.innerHTML = `
+    <div class="md-detail-head">
+      <div class="md-detail-title">添加新订阅到多 VPN 通道库</div>
+    </div>
+    <div class="add-sub-form">
+      <div class="form-field">
+        <label>所属 VPN 通道分组名称（可归入自定义分组，方便多个机场分类管理）</label>
+        <input class="mac-input" type="text" id="addSubChannel" value="我的自定义订阅" placeholder="例如：主力机场 / 备用机场 / 我的自定义订阅">
+      </div>
+      <div class="form-field">
+        <label>子订阅名称</label>
+        <input class="mac-input" type="text" id="addSubName" placeholder="例如：日本专线主力订阅 / 备用高流量订阅">
+      </div>
+      <div class="form-field">
+        <label>Clash 订阅链接（https://...）或本机 .yaml 配置文件路径</label>
+        <input class="mac-input" type="text" id="addSubValue" placeholder="粘贴订阅 URL 或本地 .yaml 完整路径">
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer">
+          <input type="checkbox" id="addSubActivate" checked> 保存后立即切换并保持现有国家锁死规则
+        </label>
+        <button class="btn btn-primary" onclick="saveNewSub()">保存并验证节点</button>
+      </div>
+      <div class="sec-hint">安全说明：订阅链接与节点配置仅保存在本机 data 目录，绝不上传至任何外部服务器或 Git 仓库。</div>
+    </div>`;
 }
 
-async function useSource(s) {
-  showToast('正在加载节点并热重载固定 IP...');
-  const r = await fetch('/api/import', {
+async function switchToSubId(subId) {
+  const sub = findSubById(subId);
+  if (!sub) return;
+  await switchToSubSource(sub);
+}
+
+async function switchToSubSource(s) {
+  showToast('正在切换至「' + s.channel_name + ' · ' + s.name + '」并保持国家锁死...');
+  const r = await fetch('/api/channels/switch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: s.type, value: s.path || '', port: s.port || 0, label: s.label })
+    body: JSON.stringify({
+      source_id: s.id,
+      channel_id: s.channel_id,
+      channel_name: s.channel_name,
+      type: s.type,
+      path: s.path || '',
+      port: s.port || 0,
+      label: s.label
+    })
   });
   const d = await r.json();
   if (d.ok) {
-    closeModal('sourceModal');
+    quickSelectedChannelId = s.channel_id;
     lastSig = {};
-    showToast('已切换节点来源并按国家锁定 IP！');
-    refresh();
+    closeModal('sourceModal');
+    showToast('已切换至「' + s.name + '」，所有锁死国家与分软件规则已完整保留！');
+    await refresh();
   } else {
-    showToast('导入失败：' + (d.error || '未知错误'));
+    showToast(d.error || '切换失败');
   }
 }
 
-async function importManual() {
-  const val = document.getElementById('inpSubUrl').value.trim();
+async function saveNewSub() {
+  const chName = document.getElementById('addSubChannel').value.trim();
+  const name = document.getElementById('addSubName').value.trim();
+  const val = document.getElementById('addSubValue').value.trim();
+  const activate = document.getElementById('addSubActivate').checked;
   if (!val) { showToast('请先输入订阅链接或本地 YAML 路径'); return; }
   const type = /^https?:\/\//i.test(val) ? 'subscription_url' : 'local_file';
-  showToast('正在导入并解析节点...');
-  const r = await fetch('/api/import', {
+  showToast('正在下载校验订阅节点...');
+  const r = await fetch('/api/sources/save', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: type, value: val, label: type === 'subscription_url' ? '手动导入订阅' : '本地 YAML 配置' })
+    body: JSON.stringify({ channel_name: chName, name: name, type: type, value: val, activate: activate })
   });
   const d = await r.json();
   if (d.ok) {
-    document.getElementById('inpSubUrl').value = '';
-    closeModal('sourceModal');
     lastSig = {};
-    showToast('导入成功！已按国家锁定固定 IP');
-    refresh();
+    modalShowAddForm = false;
+    showToast(activate ? '订阅已保存并立即切换生效！' : '已保存到多订阅库');
+    if (activate) closeModal('sourceModal');
+    else await refreshChannelsModal(true);
+    await refresh();
   } else {
-    showToast('导入失败：' + (d.error || '请检查链接或文件路径'));
+    showToast('保存失败：' + (d.error || '请检查链接或文件路径'));
+  }
+}
+
+async function refreshSavedSub(subId) {
+  showToast('正在拉取远端最新节点并校验流量...');
+  const r = await fetch('/api/sources/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: subId })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast('远端订阅已刷新并热重载生效！');
+    await refreshChannelsModal(true);
+    await refresh();
+  } else {
+    showToast('刷新失败：' + (d.error || '未知错误'));
+  }
+}
+
+async function deleteSavedSub(subId, name) {
+  if (!confirm('确定从自定义订阅库中移除「' + name + '」吗？')) return;
+  const r = await fetch('/api/sources/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: subId })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    showToast('已删除订阅：' + name);
+    await refreshChannelsModal(true);
+    await refresh();
+  } else {
+    showToast(d.error || '删除失败');
   }
 }
 

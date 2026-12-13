@@ -46,7 +46,12 @@
 |---|---|
 | `GET /` | 返回 `ui/index.html` |
 | `GET /favicon.ico`, `GET /icon.png` | 返回程序图标 |
-| `GET /api/status` | 返回守护状态、全部国家锁死专线状态（含同国节点列表、绑定软件、延迟）、全部国家分组、自定义分软件规则、运行中进程、设置、活跃连接、日志尾部 |
+| `GET /api/status` | 返回守护状态、当前激活的 VPN 通道/子订阅与流量诊断、全部国家锁死专线状态、全部国家分组、自定义分软件规则、运行中进程、设置、活跃连接、日志尾部 |
+| `GET /api/channels` (`GET /api/discover`) | 多 VPN 通道发现（Clash Verge Rev / 阡陌星云 / FlClash / Mihomo Party / CFW / ClashMi / 自定义多订阅库 / 本地代理端口），含每个子订阅的流量配额、到期日、可用国家预览与流量耗尽检测 |
+| `POST /api/channels/switch` | 切换激活的 VPN 通道/子订阅（前置校验节点非空且流量未耗尽；完整保留各专线锁死国家与分软件规则，并按订阅独立记忆固定节点） |
+| `POST /api/sources/save` | 新增远程 Clash URL 或本地 `.yaml` 订阅到多订阅库（可归入自定义 VPN 通道分组），支持校验后立即切换 |
+| `POST /api/sources/refresh` | 在线刷新已保存的远程订阅节点与 `Subscription-Userinfo` 流量头（零节点响应绝不覆盖本地旧缓存） |
+| `POST /api/sources/delete` | 删除非激活状态的已保存自定义订阅 |
 | `GET /api/select?group=...&node=...` | 中层手动切换指定专线的固定节点（后端严格校验同国家锁死，拒绝跨国切换；同步持久化至 `rules.json`） |
 | `POST /api/route-lines` | 底层专线国家锁死规则管理（`action=update\|add\|delete`）：修改锁定国家/默认节点/名称或新增自定义国家锁死专线，热重载 Mihomo 不中断其他连接 |
 | `GET /api/reset-conn?key=...` | 仅清理对应专线（支持组 ID 或 `gpt\|gemini\|browser`）卡死的旧连接，**不换 IP** |

@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.1.1";
+        public const string Version = "1.2.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -20,13 +20,53 @@ namespace AppExitRouter
         public static string ProxyAddr { get { return ProxyHost + ":" + ProxyPort; } }
         public static string BaseDir { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
         public static string DataDir { get { return Path.Combine(BaseDir, "data"); } }
+        public static string SubsDir { get { return Path.Combine(DataDir, "subs"); } }
         public static string UiDir { get { return Path.Combine(BaseDir, "ui"); } }
         public static string ConfigPath { get { return Path.Combine(BaseDir, "config.yaml"); } }
+        public static string ConfigBackupPath { get { return Path.Combine(BaseDir, "config.yaml.lastgood"); } }
         public static string SettingsPath { get { return Path.Combine(BaseDir, "settings.json"); } }
         public static string RulesPath { get { return Path.Combine(BaseDir, "rules.json"); } }
         public static string LogPath { get { return Path.Combine(BaseDir, "daemon.log"); } }
         public static string IconPath { get { return Path.Combine(BaseDir, "app.ico"); } }
         public static string PngPath { get { return Path.Combine(BaseDir, "app.png"); } }
+    }
+
+    public static class SafeFile
+    {
+        /// <summary>
+        /// Writes UTF-8 (no BOM) content atomically via a temporary file to prevent truncated/corrupted configs on crash or power loss.
+        /// </summary>
+        public static void WriteAllTextAtomic(string path, string content)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string tmp = path + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+            try
+            {
+                File.WriteAllText(tmp, content ?? "", new UTF8Encoding(false));
+                if (File.Exists(path))
+                {
+                    try
+                    {
+                        File.Replace(tmp, path, null, true);
+                    }
+                    catch
+                    {
+                        File.Copy(tmp, path, true);
+                        try { File.Delete(tmp); } catch { }
+                    }
+                }
+                else
+                {
+                    File.Move(tmp, path);
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
     }
 
     public static class Logger
@@ -42,13 +82,13 @@ namespace AppExitRouter
                 {
                     File.AppendAllText(AppMeta.LogPath, line + Environment.NewLine, Encoding.UTF8);
                     var fi = new FileInfo(AppMeta.LogPath);
-                    if (fi.Exists && fi.Length > 100 * 1024)
+                    if (fi.Exists && fi.Length > 120 * 1024)
                     {
                         var lines = File.ReadAllLines(AppMeta.LogPath, Encoding.UTF8);
-                        if (lines.Length > 300)
+                        if (lines.Length > 350)
                         {
-                            var keep = new string[250];
-                            Array.Copy(lines, lines.Length - 250, keep, 0, 250);
+                            var keep = new string[280];
+                            Array.Copy(lines, lines.Length - 280, keep, 0, 280);
                             File.WriteAllLines(AppMeta.LogPath, keep, Encoding.UTF8);
                         }
                     }
@@ -80,9 +120,26 @@ namespace AppExitRouter
         public string theme = "light"; // light | dark
     }
 
+    public class SavedSubscription
+    {
+        public string id = "";           // e.g. "sub-20261213-xxxx"
+        public string channel_id = "custom"; // "custom" or custom channel key
+        public string channel_name = "自定义订阅通道";
+        public string name = "";         // User-given subscription name
+        public string type = "subscription_url"; // subscription_url | local_file | local_port
+        public string url = "";          // Remote Clash YAML subscription URL (stored locally only)
+        public string local_path = "";   // Local YAML file or cached subscription file
+        public int port = 0;
+        public string updated_at = "";
+        public long upload = 0;
+        public long download = 0;
+        public long total = 0;
+        public long expire = 0;          // Unix timestamp seconds
+    }
+
     public class RouteLineRule
     {
-        public string id = "";          // Mihomo select group name, e.g. GPT-Direct / Gemini-Direct / Browser-JP-Direct / Custom-...
+        public string id = "";          // Mihomo select group name: GPT-Direct / Gemini-Direct / Browser-JP-Direct / Custom-...
         public string name = "";        // User-facing title
         public string description = ""; // Short description
         public string country = "JP";   // Locked country code (JP, US, SG, TW, KR, UK, DE, ...) or ANY
@@ -100,19 +157,25 @@ namespace AppExitRouter
 
     public class RouterConfig
     {
-        public string source_type = "";        // discovered | local_file | subscription_url | local_port
-        public string source_label = "";
-        public string source_path = "";
-        public string subscription_url = "";
+        public string active_channel = "";     // Active VPN channel id (e.g. clash_verge | qianmo | custom | local_port)
+        public string active_channel_name = ""; // Display name of active VPN channel
+        public string active_source_id = "";   // Active sub-subscription id (e.g. file:... | sub:... | port:...)
+        public string source_type = "";        // local_file | subscription_url | local_port
+        public string source_label = "";       // Display name of active sub-subscription
+        public string source_path = "";        // Local YAML path (or cached remote YAML)
+        public string subscription_url = "";   // Active remote URL if subscription_url
         public int upstream_port = 0;
         public Dictionary<string, string> selected_nodes = new Dictionary<string, string>();
+        // Per-subscription memory of fixed nodes: source_id -> (group_id -> node_name)
+        public Dictionary<string, Dictionary<string, string>> source_selected_nodes = new Dictionary<string, Dictionary<string, string>>();
+        public List<SavedSubscription> saved_sources = new List<SavedSubscription>();
         public List<RouteLineRule> route_lines = new List<RouteLineRule>();
         public List<AppRouteRule> app_rules = new List<AppRouteRule>();
     }
 
     public static class StateStore
     {
-        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         private static readonly object _lock = new object();
 
         public static UserSettings LoadSettings()
@@ -156,7 +219,7 @@ namespace AppExitRouter
                 {
                     if (string.IsNullOrEmpty(s.theme) || (s.theme != "light" && s.theme != "dark"))
                         s.theme = "light";
-                    File.WriteAllText(AppMeta.SettingsPath, Json.Serialize(s), Encoding.UTF8);
+                    SafeFile.WriteAllTextAtomic(AppMeta.SettingsPath, Json.Serialize(s));
                     ApplyAutoStart(s.auto_start);
                     Logger.Info("设置已保存: 最小化到托盘=" + s.minimize_to_tray + ", 开机自启动=" + s.auto_start + ", 外观=" + s.theme);
                 }
@@ -304,9 +367,20 @@ namespace AppExitRouter
                         if (cfg != null)
                         {
                             if (cfg.selected_nodes == null) cfg.selected_nodes = new Dictionary<string, string>();
+                            if (cfg.source_selected_nodes == null) cfg.source_selected_nodes = new Dictionary<string, Dictionary<string, string>>();
+                            if (cfg.saved_sources == null) cfg.saved_sources = new List<SavedSubscription>();
                             if (cfg.app_rules == null || cfg.app_rules.Count == 0) cfg.app_rules = DefaultAppRules();
-                            // Note: leave cfg.route_lines empty if missing so ProxyEngine can infer countries from existing selected_nodes before saving!
                             if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
+                            // Backfill active_source_id for v1.0/v1.1 configs
+                            if (string.IsNullOrEmpty(cfg.active_source_id) && !string.IsNullOrEmpty(cfg.source_type))
+                            {
+                                if (cfg.source_type == "local_file" && !string.IsNullOrEmpty(cfg.source_path))
+                                    cfg.active_source_id = "file:" + cfg.source_path;
+                                else if (cfg.source_type == "local_port" && cfg.upstream_port > 0)
+                                    cfg.active_source_id = "port:" + cfg.upstream_port;
+                                else if (cfg.source_type == "subscription_url" && !string.IsNullOrEmpty(cfg.source_path))
+                                    cfg.active_source_id = "file:" + cfg.source_path;
+                            }
                             return cfg;
                         }
                     }
@@ -326,7 +400,7 @@ namespace AppExitRouter
             {
                 try
                 {
-                    File.WriteAllText(AppMeta.RulesPath, Json.Serialize(cfg), Encoding.UTF8);
+                    SafeFile.WriteAllTextAtomic(AppMeta.RulesPath, Json.Serialize(cfg));
                 }
                 catch (Exception ex)
                 {

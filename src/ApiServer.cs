@@ -15,7 +15,7 @@ namespace AppExitRouter
     /// </summary>
     public class ApiServer
     {
-        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         private readonly ProxyEngine _engine;
         private readonly ProxyGuard _guard;
         private readonly Action _exitForUpdate;
@@ -24,6 +24,9 @@ namespace AppExitRouter
         private readonly object _procCacheLock = new object();
         private DateTime _procCacheAt = DateTime.MinValue;
         private List<string> _procCache = new List<string>();
+        private readonly object _chanCacheLock = new object();
+        private DateTime _chanCacheAt = DateTime.MinValue;
+        private List<VpnChannelDto> _chanCache = new List<VpnChannelDto>();
         private HttpListener _listener;
         private Thread _thread;
         private volatile bool _running = false;
@@ -76,6 +79,26 @@ namespace AppExitRouter
                 {
                     if (!_running) break;
                 }
+            }
+        }
+
+        private List<VpnChannelDto> GetChannelsCached(bool forceRefresh)
+        {
+            lock (_chanCacheLock)
+            {
+                if (!forceRefresh && (DateTime.Now - _chanCacheAt).TotalSeconds < 6 && _chanCache.Count > 0)
+                    return _chanCache;
+                _chanCache = _engine.DiscoverChannels();
+                _chanCacheAt = DateTime.Now;
+                return _chanCache;
+            }
+        }
+
+        private void InvalidateChannelsCache()
+        {
+            lock (_chanCacheLock)
+            {
+                _chanCacheAt = DateTime.MinValue;
             }
         }
 
@@ -199,6 +222,7 @@ namespace AppExitRouter
                     var probe = _engine.GetProbeSnapshot();
                     var settings = StateStore.LoadSettings();
                     var rcfg = _engine.RouterCfg;
+                    var channels = GetChannelsCached(false);
                     var payload = new Dictionary<string, object>
                     {
                         { "app_name", AppMeta.AppName },
@@ -211,8 +235,16 @@ namespace AppExitRouter
                         { "hijacks_blocked", _guard.HijacksBlocked },
                         { "last_hijack", _guard.LastHijack },
                         { "uptime_sec", (int)(DateTime.Now - _startedAt).TotalSeconds },
+                        { "active_channel", rcfg.active_channel },
+                        { "active_channel_name", rcfg.active_channel_name },
+                        { "active_source_id", rcfg.active_source_id },
                         { "source_type", rcfg.source_type },
                         { "source_label", rcfg.source_label },
+                        { "active_quota_hints", probe.active_quota_hints },
+                        { "active_quota_exhausted", probe.active_quota_exhausted },
+                        { "all_lines_down", probe.all_lines_down },
+                        { "source_warning", probe.source_warning },
+                        { "channels", channels },
                         // Legacy 3-line fields
                         { "gpt_node", probe.gpt_node },
                         { "gpt_options", probe.gpt_options },
@@ -226,20 +258,97 @@ namespace AppExitRouter
                         { "browser_options", probe.browser_options },
                         { "browser_ms", probe.browser_ms },
                         { "browser_ok", probe.browser_ok },
-                        // v1.1+ rich two-layer fields
+                        // Dynamic multi-line & country data
                         { "route_lines", probe.route_lines },
                         { "countries", probe.countries },
                         { "all_nodes", probe.all_nodes },
                         { "all_nodes_meta", probe.all_nodes_meta },
                         { "running_processes", GetRunningProcessesCached(false) },
                         { "last_probe", probe.last_probe },
-                        { "app_rules", rcfg.app_rules },
+                        { "app_rules", _engine.GetAppRulesCopy() },
                         { "settings", settings },
                         { "update_info", _lastUpdateCheck },
                         { "conns", _engine.GetRecentConnections() },
                         { "logs", Logger.ReadTail(50) }
                     };
                     WriteJson(resp, payload);
+                    return;
+                }
+
+                if (path == "/api/channels" || path == "/api/discover")
+                {
+                    var channels = GetChannelsCached(true);
+                    var flat = channels.SelectMany(c => c.sources).ToList();
+                    WriteJson(resp, new { ok = true, channels = channels, sources = flat });
+                    return;
+                }
+
+                if (path == "/api/channels/switch" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string sourceId = body.ContainsKey("source_id") ? Convert.ToString(body["source_id"]) : "";
+                    string channelId = body.ContainsKey("channel_id") ? Convert.ToString(body["channel_id"]) : "";
+                    string channelName = body.ContainsKey("channel_name") ? Convert.ToString(body["channel_name"]) : "";
+                    string type = body.ContainsKey("type") ? Convert.ToString(body["type"]) : "";
+                    string val = body.ContainsKey("path") ? Convert.ToString(body["path"]) : "";
+                    string label = body.ContainsKey("label") ? Convert.ToString(body["label"]) : "";
+                    int port = 0;
+                    if (body.ContainsKey("port")) int.TryParse(Convert.ToString(body["port"]), out port);
+
+                    // If switching to a saved subscription by id, fill missing metadata securely on the server side
+                    if (!string.IsNullOrEmpty(sourceId))
+                    {
+                        var saved = _engine.RouterCfg.saved_sources.FirstOrDefault(s => s.id.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
+                        if (saved != null)
+                        {
+                            channelId = saved.channel_id;
+                            channelName = saved.channel_name;
+                            type = saved.type;
+                            val = saved.local_path;
+                            port = saved.port;
+                            label = saved.channel_name + " · " + saved.name;
+                        }
+                    }
+
+                    string err = _engine.SwitchSource(sourceId, channelId, channelName, type, val, port, label);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
+                    return;
+                }
+
+                if (path == "/api/sources/save" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string channelName = body.ContainsKey("channel_name") ? Convert.ToString(body["channel_name"]) : "";
+                    string name = body.ContainsKey("name") ? Convert.ToString(body["name"]) : "";
+                    string type = body.ContainsKey("type") ? Convert.ToString(body["type"]) : "";
+                    string val = body.ContainsKey("value") ? Convert.ToString(body["value"]) : "";
+                    bool activate = !body.ContainsKey("activate") || Convert.ToBoolean(body["activate"]);
+
+                    SavedSubscription created;
+                    string err = _engine.AddSavedSubscription(channelName, name, type, val, activate, out created);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, id = created != null ? created.id : "" });
+                    return;
+                }
+
+                if (path == "/api/sources/refresh" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string id = body.ContainsKey("id") ? Convert.ToString(body["id"]) : "";
+                    string err = _engine.RefreshSavedSubscription(id);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
+                    return;
+                }
+
+                if (path == "/api/sources/delete" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string id = body.ContainsKey("id") ? Convert.ToString(body["id"]) : "";
+                    string err = _engine.DeleteSavedSubscription(id);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
                     return;
                 }
 
@@ -265,21 +374,13 @@ namespace AppExitRouter
                     string err = "";
                     RouteLineRule created = null;
                     if (action == "update")
-                    {
                         err = _engine.UpdateRouteLine(id, name, desc, country, node);
-                    }
                     else if (action == "add")
-                    {
                         err = _engine.AddRouteLine(name, desc, country, node, out created);
-                    }
                     else if (action == "delete")
-                    {
                         err = _engine.DeleteRouteLine(id);
-                    }
                     else
-                    {
                         err = "不支持的操作类型: " + action;
-                    }
 
                     WriteJson(resp, new
                     {
@@ -320,12 +421,6 @@ namespace AppExitRouter
                     return;
                 }
 
-                if (path == "/api/discover")
-                {
-                    WriteJson(resp, new { ok = true, sources = ProxyEngine.DiscoverSources() });
-                    return;
-                }
-
                 if (path == "/api/import" && req.HttpMethod == "POST")
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
@@ -335,6 +430,7 @@ namespace AppExitRouter
                     int port = 0;
                     if (body.ContainsKey("port")) int.TryParse(Convert.ToString(body["port"]), out port);
                     string err = _engine.ImportSource(type, target, port, label);
+                    InvalidateChannelsCache();
                     WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
                     return;
                 }
@@ -354,7 +450,7 @@ namespace AppExitRouter
                     string target = (body.ContainsKey("target") ? Convert.ToString(body["target"]) : "").Trim();
                     string note = (body.ContainsKey("note") ? Convert.ToString(body["note"]) : "").Trim();
 
-                    var rules = new List<AppRouteRule>(_engine.RouterCfg.app_rules);
+                    var rules = _engine.GetAppRulesCopy();
                     if (action == "delete")
                     {
                         rules.RemoveAll(r => r.process.Equals(proc, StringComparison.OrdinalIgnoreCase));
@@ -372,11 +468,9 @@ namespace AppExitRouter
 
                         if (editIdx >= 0)
                         {
-                            // Preserve exact row order when editing in place
                             rules[editIdx].process = proc;
                             rules[editIdx].target = target;
                             rules[editIdx].note = note;
-                            // Deduplicate if renamed onto another existing entry
                             for (int i = rules.Count - 1; i >= 0; i--)
                             {
                                 if (i != editIdx && rules[i].process.Equals(proc, StringComparison.OrdinalIgnoreCase))
@@ -394,7 +488,7 @@ namespace AppExitRouter
                     }
 
                     _engine.UpdateAppRules(rules);
-                    WriteJson(resp, new { ok = true, app_rules = _engine.RouterCfg.app_rules });
+                    WriteJson(resp, new { ok = true, app_rules = _engine.GetAppRulesCopy() });
                     return;
                 }
 
@@ -443,7 +537,6 @@ namespace AppExitRouter
                     return;
                 }
 
-                // Serve SPA UI
                 string uiFile = Path.Combine(AppMeta.UiDir, "index.html");
                 if (File.Exists(uiFile))
                     WriteBytes(resp, 200, "text/html; charset=utf-8", File.ReadAllBytes(uiFile));
