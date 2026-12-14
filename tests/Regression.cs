@@ -259,7 +259,24 @@ class Regression
                 Check(engine.DiscoverChannels().Any(c => c.id == deadSub.channel_id && c.sources.Any(s => s.id == deadSub.id && s.quota_exhausted && s.removable)), "expired subscription flagged removable");
                 int cleaned;
                 Check(engine.CleanupUnavailableSources(deadSub.channel_id, out cleaned) == "" && cleaned == 1 &&
-                    !engine.DiscoverChannels().Any(c => c.id == deadSub.channel_id), "bulk cleanup removes unavailable custom sub and empty channel");
+                    !engine.DiscoverChannels().Any(c => c.id == deadSub.channel_id) && File.Exists(deadPath), "bulk cleanup unchecked preserves disk yaml");
+                // Checked (deleteDiskFiles=true) deletes verified .yaml file on disk and frees bytes
+                var deadPath2 = Path.Combine(AppMeta.BaseDir, "dead-sub-delete-disk.yaml");
+                File.WriteAllText(deadPath2, "proxies:\n" + Node("US A"));
+                SavedSubscription deadSub2;
+                Check(engine.AddSavedSubscription("LegacyVPN2", "旧到期可删磁盘", "local_file", deadPath2, false, out deadSub2) == "", "add second sub for disk deletion");
+                File.WriteAllText(deadPath2, "proxies:\n" + Node("您当前套餐的流量已用完"));
+                int cleaned2, delFiles2; long freed2;
+                Check(engine.CleanupUnavailableSources(deadSub2.channel_id, true, out cleaned2, out delFiles2, out freed2) == "" &&
+                    cleaned2 == 1 && delFiles2 == 1 && freed2 > 0 && !File.Exists(deadPath2), "bulk cleanup checked deletes disk yaml");
+                // Safety check: non-VPN arbitrary file cannot be deleted via deleteDiskFile=true
+                var nonVpnFile = Path.Combine(AppMeta.BaseDir, "do-not-delete.txt");
+                File.WriteAllText(nonVpnFile, "keep");
+                int delArb; long freedArb;
+                Check(engine.RemoveSource("file:" + nonVpnFile, true, out delArb, out freedArb) == "" &&
+                    delArb == 0 && File.Exists(nonVpnFile), "arbitrary non-yaml file protected from disk deletion");
+                int dummyRestored;
+                engine.RestoreHiddenChannelsAndSources(out dummyRestored);
                 Check(engine.RemoveChannel("custom") != "", "refuse removing default custom channel");
                 Check(engine.RemoveChannel(added.channel_id) != "", "still refuse channel bound by Browser-JP-Direct line exit");
                 Check(engine.SetLineExit("Browser-JP-Direct", "") == "", "unbind browser line exit before channel removal");

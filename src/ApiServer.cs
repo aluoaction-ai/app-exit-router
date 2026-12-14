@@ -380,9 +380,12 @@ namespace AppExitRouter
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string id = body.ContainsKey("id") ? Convert.ToString(body["id"]) : "";
-                    string err = _engine.RemoveSource(id);
+                    bool delDisk = body.ContainsKey("delete_disk_file") && Convert.ToBoolean(body["delete_disk_file"]);
+                    int deletedFiles;
+                    long freedBytes;
+                    string err = _engine.RemoveSource(id, delDisk, out deletedFiles, out freedBytes);
                     InvalidateChannelsCache();
-                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, hidden_count = _engine.GetHiddenCount() });
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, deleted_files = deletedFiles, freed_bytes = freedBytes, hidden_count = _engine.GetHiddenCount() });
                     return;
                 }
 
@@ -390,9 +393,12 @@ namespace AppExitRouter
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string cid = body.ContainsKey("channel_id") ? Convert.ToString(body["channel_id"]) : "";
-                    string err = _engine.RemoveChannel(cid);
+                    bool delDisk = body.ContainsKey("delete_disk_files") && Convert.ToBoolean(body["delete_disk_files"]);
+                    int deletedFiles;
+                    long freedBytes;
+                    string err = _engine.RemoveChannel(cid, delDisk, out deletedFiles, out freedBytes);
                     InvalidateChannelsCache();
-                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, hidden_count = _engine.GetHiddenCount() });
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, deleted_files = deletedFiles, freed_bytes = freedBytes, hidden_count = _engine.GetHiddenCount() });
                     return;
                 }
 
@@ -400,10 +406,12 @@ namespace AppExitRouter
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string cid = body.ContainsKey("channel_id") ? Convert.ToString(body["channel_id"]) : "";
-                    int removed;
-                    string err = _engine.CleanupUnavailableSources(cid, out removed);
+                    bool delDisk = body.ContainsKey("delete_disk_files") && Convert.ToBoolean(body["delete_disk_files"]);
+                    int removed, deletedFiles;
+                    long freedBytes;
+                    string err = _engine.CleanupUnavailableSources(cid, delDisk, out removed, out deletedFiles, out freedBytes);
                     InvalidateChannelsCache();
-                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), removed = removed, error = err, hidden_count = _engine.GetHiddenCount() });
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), removed = removed, deleted_files = deletedFiles, freed_bytes = freedBytes, error = err, hidden_count = _engine.GetHiddenCount() });
                     return;
                 }
 

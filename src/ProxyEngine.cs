@@ -45,6 +45,7 @@ namespace AppExitRouter
         public bool running = false;
         public bool active = false;
         public bool removable = false;
+        public bool disk_deletable = false;
         public bool refreshable = false;
         public int priority = 100;
     }
@@ -750,6 +751,7 @@ namespace AppExitRouter
 
             // Apply hidden filters (never hiding active or route-bound sources/channels) & compute removable flags
             Func<VpnSubSourceDto, bool> isBound = s => s != null && s.exits != null && s.exits.Any(e => boundExits.Contains(e.id));
+            var savedIds = new HashSet<string>(savedCopy.Select(x => x.id), StringComparer.OrdinalIgnoreCase);
             var visibleChannels = new List<VpnChannelDto>();
             foreach (var ch in channels)
             {
@@ -760,6 +762,9 @@ namespace AppExitRouter
                 foreach (var s in ch.sources)
                 {
                     s.removable = !s.active && !isBound(s);
+                    bool isSavedItem = savedIds.Contains(s.id);
+                    s.disk_deletable = s.removable && (s.type == "local_file" || s.type == "subscription_url") &&
+                        IsSafeDeletableProfileFile(s.path, isSavedItem, activeSourcePath);
                 }
                 ch.total_count = ch.sources.Count;
                 ch.healthy_count = ch.sources.Count(s => s.node_count > 0 && !s.quota_exhausted);
@@ -786,6 +791,78 @@ namespace AppExitRouter
             });
 
             return channels;
+        }
+
+        private static string[] GetKnownVpnProfileDirs()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return new[]
+            {
+                Path.Combine(appData, @"io.github.clash-verge-rev.clash-verge-rev\profiles"),
+                Path.Combine(appData, @"com.qianmo\qianmo\profiles"),
+                Path.Combine(appData, @"com.follow.clash\profiles"),
+                Path.Combine(appData, @"mihomo-party\profiles"),
+                Path.Combine(appData, @"clash_win\profiles"),
+                Path.Combine(appData, @"clashmi\clashmi"),
+                AppMeta.SubsDir
+            };
+        }
+
+        private static bool IsSafeDeletableProfileFile(string filePath, bool allowCustomLocalPath, string activeSourcePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return false;
+            try
+            {
+                string full = Path.GetFullPath(filePath);
+                if (!File.Exists(full)) return false;
+                var attrs = File.GetAttributes(full);
+                if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+                string ext = Path.GetExtension(full);
+                if (!string.Equals(ext, ".yaml", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(ext, ".yml", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                string fn = Path.GetFileName(full);
+                if (fn.Equals("Merge.yaml", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Equals("profiles.yaml", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Equals("list.yml", StringComparison.OrdinalIgnoreCase) ||
+                    fn.Equals("config.yaml", StringComparison.OrdinalIgnoreCase) ||
+                    fn.StartsWith("backup", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (string.Equals(full, Path.GetFullPath(AppMeta.ConfigPath), StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(full, Path.GetFullPath(AppMeta.ConfigBackupPath), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (!string.IsNullOrEmpty(activeSourcePath) &&
+                    string.Equals(full, Path.GetFullPath(activeSourcePath), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (allowCustomLocalPath) return true;
+                foreach (var dir in GetKnownVpnProfileDirs())
+                {
+                    if (string.IsNullOrWhiteSpace(dir)) continue;
+                    string normDir = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+                    if (full.StartsWith(normDir, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        private static bool TryDeleteProfileDiskFile(string filePath, bool allowCustomLocalPath, string activeSourcePath, out long freedBytes)
+        {
+            freedBytes = 0;
+            if (!IsSafeDeletableProfileFile(filePath, allowCustomLocalPath, activeSourcePath)) return false;
+            try
+            {
+                string full = Path.GetFullPath(filePath);
+                long size = new FileInfo(full).Length;
+                File.Delete(full);
+                freedBytes = size;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Info("删除磁盘配置文件失败（已保留并隐藏）: " + filePath + " -> " + ex.Message);
+                return false;
+            }
         }
 
         private static HashSet<string> CollectBoundExits(RouterConfig cfg)
@@ -1428,21 +1505,40 @@ namespace AppExitRouter
 
         public string DeleteSavedSubscription(string subId)
         {
+            int deletedFiles;
+            long freedBytes;
+            return DeleteSavedSubscription(subId, false, out deletedFiles, out freedBytes);
+        }
+
+        public string DeleteSavedSubscription(string subId, bool deleteLocalDiskFile, out int deletedFiles, out long freedBytes)
+        {
+            deletedFiles = 0;
+            freedBytes = 0;
             if (string.IsNullOrWhiteSpace(subId)) return "缺少订阅 ID";
             var allChannels = DiscoverChannels(true);
             var matchedDto = allChannels.SelectMany(c => c.sources).FirstOrDefault(s => s.id.Equals(subId, StringComparison.OrdinalIgnoreCase));
             string fileToClean = "";
+            bool isAppCacheFile = false;
+            string activePath = "";
             lock (_cfgLock)
             {
                 if ((_routerCfg.active_source_id ?? "").Equals(subId, StringComparison.OrdinalIgnoreCase))
                     return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
+                activePath = _routerCfg.source_path ?? "";
                 var bound = CollectBoundExits(_routerCfg);
                 if (matchedDto != null && matchedDto.exits != null && matchedDto.exits.Any(e => bound.Contains(e.id)))
                     return "该订阅正被分流规则或独立出口引用，请先调整对应规则后再删除";
                 var sub = _routerCfg.saved_sources.FirstOrDefault(s => s.id.Equals(subId, StringComparison.OrdinalIgnoreCase));
                 if (sub == null) return "未找到指定的自定义订阅";
                 if (sub.type == "subscription_url" && !string.IsNullOrEmpty(sub.local_path) && string.Equals(sub.local_path, Path.Combine(AppMeta.SubsDir, sub.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
+                {
                     fileToClean = sub.local_path;
+                    isAppCacheFile = true;
+                }
+                else if (deleteLocalDiskFile && sub.type == "local_file" && !string.IsNullOrEmpty(sub.local_path))
+                {
+                    fileToClean = sub.local_path;
+                }
                 var next = Copy(_routerCfg);
                 next.saved_sources.RemoveAll(x => x.id == sub.id);
                 next.source_selected_nodes.Remove(sub.id);
@@ -1451,67 +1547,122 @@ namespace AppExitRouter
             }
             if (!string.IsNullOrEmpty(fileToClean))
             {
-                try { if (File.Exists(fileToClean)) File.Delete(fileToClean); } catch { }
+                long bytes;
+                if (TryDeleteProfileDiskFile(fileToClean, !isAppCacheFile, activePath, out bytes))
+                {
+                    deletedFiles++;
+                    freedBytes += bytes;
+                }
             }
-            Logger.Info("已删除自定义订阅: " + subId);
+            Logger.Info("已删除自定义订阅: " + subId + (deletedFiles > 0 ? ("（同步删除磁盘文件，释放 " + freedBytes + " 字节）") : ""));
             return "";
         }
 
         /// <summary>
-        /// Deletes a custom saved subscription OR hides an auto-discovered old/unavailable profile source
-        /// (without touching third-party VPN client files on disk).
+        /// Deletes a custom saved subscription OR removes an auto-discovered old/unavailable profile source.
+        /// When deleteDiskFile is false (default), third-party VPN files on disk are NEVER deleted (only hidden in rules.json).
+        /// When deleteDiskFile is true, verified .yaml profile files are deleted from disk to free space.
         /// </summary>
         public string RemoveSource(string sourceId)
         {
+            int deletedFiles;
+            long freedBytes;
+            return RemoveSource(sourceId, false, out deletedFiles, out freedBytes);
+        }
+
+        public string RemoveSource(string sourceId, bool deleteDiskFile, out int deletedFiles, out long freedBytes)
+        {
+            deletedFiles = 0;
+            freedBytes = 0;
             if (string.IsNullOrWhiteSpace(sourceId)) return "缺少订阅 ID";
             bool isSaved;
             lock (_cfgLock)
             {
                 isSaved = _routerCfg.saved_sources.Any(s => s.id.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
             }
-            if (isSaved) return DeleteSavedSubscription(sourceId);
+            if (isSaved) return DeleteSavedSubscription(sourceId, deleteDiskFile, out deletedFiles, out freedBytes);
 
             var allChannels = DiscoverChannels(true);
             var matchedDto = allChannels.SelectMany(c => c.sources).FirstOrDefault(s => s.id.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
+            string diskPathCandidate = "";
+            string activePath = "";
             lock (_cfgLock)
             {
                 string activeId = _routerCfg.active_source_id ?? "";
-                string activePath = _routerCfg.source_path ?? "";
+                activePath = _routerCfg.source_path ?? "";
                 if (activeId.Equals(sourceId, StringComparison.OrdinalIgnoreCase) ||
                     (string.IsNullOrEmpty(activeId) && !string.IsNullOrEmpty(activePath) && sourceId.Equals("file:" + activePath, StringComparison.OrdinalIgnoreCase)))
                     return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
                 var bound = CollectBoundExits(_routerCfg);
                 if (matchedDto != null && matchedDto.exits != null && matchedDto.exits.Any(e => bound.Contains(e.id)))
                     return "该订阅正被分流规则或独立出口引用，请先调整对应规则后再删除";
+                if (deleteDiskFile && matchedDto != null && matchedDto.type == "local_file" && !string.IsNullOrEmpty(matchedDto.path))
+                    diskPathCandidate = matchedDto.path;
+                else if (deleteDiskFile && sourceId.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                    diskPathCandidate = sourceId.Substring(5);
+            }
+
+            bool deletedOnDisk = false;
+            if (!string.IsNullOrEmpty(diskPathCandidate))
+            {
+                long bytes;
+                if (TryDeleteProfileDiskFile(diskPathCandidate, false, activePath, out bytes))
+                {
+                    deletedOnDisk = true;
+                    deletedFiles = 1;
+                    freedBytes = bytes;
+                }
+            }
+
+            lock (_cfgLock)
+            {
                 var next = Copy(_routerCfg);
                 if (next.hidden_sources == null) next.hidden_sources = new List<string>();
-                if (!next.hidden_sources.Any(x => x.Equals(sourceId, StringComparison.OrdinalIgnoreCase)))
+                if (deletedOnDisk)
+                {
+                    next.hidden_sources.RemoveAll(x => x.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
+                }
+                else if (!next.hidden_sources.Any(x => x.Equals(sourceId, StringComparison.OrdinalIgnoreCase)))
+                {
                     next.hidden_sources.Add(sourceId);
+                }
                 next.source_selected_nodes.Remove(sourceId);
                 StateStore.SaveRouterConfig(next);
                 _routerCfg = next;
             }
-            Logger.Info("已从多通道管理移除旧订阅: " + sourceId);
+            Logger.Info("已从多通道管理移除旧订阅: " + sourceId + (deletedOnDisk ? ("（已删除磁盘配置，释放 " + freedBytes + " 字节）") : "（仅隐藏）"));
             return "";
         }
 
         /// <summary>
         /// Removes an unused/unavailable VPN channel (deletes saved sources for custom channels,
-        /// or hides discovered client/port channels persistently in rules.json).
+        /// or hides discovered client/port channels persistently in rules.json; optionally deletes verified .yaml profile files).
         /// </summary>
         public string RemoveChannel(string channelId)
         {
+            int deletedFiles;
+            long freedBytes;
+            return RemoveChannel(channelId, false, out deletedFiles, out freedBytes);
+        }
+
+        public string RemoveChannel(string channelId, bool deleteDiskFiles, out int deletedFiles, out long freedBytes)
+        {
+            deletedFiles = 0;
+            freedBytes = 0;
             if (string.IsNullOrWhiteSpace(channelId)) return "缺少通道 ID";
             if (channelId.Equals("custom", StringComparison.OrdinalIgnoreCase))
                 return "默认「我的自定义订阅」分组不能直接移除，可单独删除或清理其中的订阅";
 
             var allChannels = DiscoverChannels(true);
             var ch = allChannels.FirstOrDefault(c => c.id.Equals(channelId, StringComparison.OrdinalIgnoreCase));
-            var filesToClean = new List<string>();
+            var diskCandidates = new List<KeyValuePair<string, bool>>(); // path -> allowCustomLocalPath
+            string activePath = "";
+            bool isCustomChannel = false;
             lock (_cfgLock)
             {
                 string activeCh = _routerCfg.active_channel ?? "";
                 string activeSrc = _routerCfg.active_source_id ?? "";
+                activePath = _routerCfg.source_path ?? "";
                 if (activeCh.Equals(channelId, StringComparison.OrdinalIgnoreCase) ||
                     (ch != null && ch.sources.Any(s => s.id.Equals(activeSrc, StringComparison.OrdinalIgnoreCase))))
                     return "不能删除当前正在使用中的 VPN 通道，请先切换到其他可用通道";
@@ -1526,11 +1677,14 @@ namespace AppExitRouter
 
                 if (matchedSaved.Count > 0)
                 {
+                    isCustomChannel = true;
                     foreach (var sub in matchedSaved)
                     {
                         if (sub.type == "subscription_url" && !string.IsNullOrEmpty(sub.local_path) &&
                             string.Equals(sub.local_path, Path.Combine(AppMeta.SubsDir, sub.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
-                            filesToClean.Add(sub.local_path);
+                            diskCandidates.Add(new KeyValuePair<string, bool>(sub.local_path, false));
+                        else if (deleteDiskFiles && sub.type == "local_file" && !string.IsNullOrEmpty(sub.local_path))
+                            diskCandidates.Add(new KeyValuePair<string, bool>(sub.local_path, true));
                         next.source_selected_nodes.Remove(sub.id);
                     }
                     next.saved_sources.RemoveAll(s =>
@@ -1538,6 +1692,14 @@ namespace AppExitRouter
                 }
                 else
                 {
+                    if (deleteDiskFiles && ch != null)
+                    {
+                        foreach (var s in ch.sources)
+                        {
+                            if (s.type == "local_file" && !string.IsNullOrEmpty(s.path))
+                                diskCandidates.Add(new KeyValuePair<string, bool>(s.path, false));
+                        }
+                    }
                     if (next.hidden_channels == null) next.hidden_channels = new List<string>();
                     if (!next.hidden_channels.Any(x => x.Equals(channelId, StringComparison.OrdinalIgnoreCase)))
                         next.hidden_channels.Add(channelId);
@@ -1549,20 +1711,48 @@ namespace AppExitRouter
                 StateStore.SaveRouterConfig(next);
                 _routerCfg = next;
             }
-            foreach (var f in filesToClean)
+            int expectedDiskCount = diskCandidates.Count;
+            foreach (var item in diskCandidates)
             {
-                try { if (File.Exists(f)) File.Delete(f); } catch { }
+                long bytes;
+                if (TryDeleteProfileDiskFile(item.Key, item.Value, activePath, out bytes))
+                {
+                    deletedFiles++;
+                    freedBytes += bytes;
+                }
             }
-            Logger.Info("已从多通道管理移除旧通道: " + channelId);
+            // If all profile files of a discovered client channel were deleted on disk, no need to keep channel in hidden_channels
+            if (!isCustomChannel && deleteDiskFiles && ch != null && ch.kind == "client" && expectedDiskCount > 0 && deletedFiles == expectedDiskCount)
+            {
+                lock (_cfgLock)
+                {
+                    var next = Copy(_routerCfg);
+                    if (next.hidden_channels != null)
+                        next.hidden_channels.RemoveAll(x => x.Equals(channelId, StringComparison.OrdinalIgnoreCase));
+                    StateStore.SaveRouterConfig(next);
+                    _routerCfg = next;
+                }
+            }
+            Logger.Info("已从多通道管理移除旧通道: " + channelId + (deletedFiles > 0 ? ("（同步删除 " + deletedFiles + " 个磁盘配置，释放 " + freedBytes + " 字节）") : ""));
             return "";
         }
 
         /// <summary>
         /// Bulk-removes all unavailable / traffic-exhausted non-active subscriptions (in a specific channel or across all channels).
+        /// Optionally deletes verified .yaml profile files on disk when deleteDiskFiles is true.
         /// </summary>
         public string CleanupUnavailableSources(string channelId, out int removedCount)
         {
+            int deletedFiles;
+            long freedBytes;
+            return CleanupUnavailableSources(channelId, false, out removedCount, out deletedFiles, out freedBytes);
+        }
+
+        public string CleanupUnavailableSources(string channelId, bool deleteDiskFiles, out int removedCount, out int deletedFiles, out long freedBytes)
+        {
             removedCount = 0;
+            deletedFiles = 0;
+            freedBytes = 0;
             var visible = DiscoverChannels(false);
             var targets = new List<VpnSubSourceDto>();
             foreach (var ch in visible)
@@ -1577,7 +1767,58 @@ namespace AppExitRouter
             }
             if (targets.Count == 0) return "";
 
-            var filesToClean = new List<string>();
+            string activePath = "";
+            var deletedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var savedCacheToClean = new List<string>();
+            var customLocalToClean = new List<string>();
+            var discoveredDiskToClean = new List<KeyValuePair<string, string>>(); // sourceId -> path
+
+            lock (_cfgLock)
+            {
+                var bound = CollectBoundExits(_routerCfg);
+                string activeId = _routerCfg.active_source_id ?? "";
+                activePath = _routerCfg.source_path ?? "";
+                foreach (var t in targets)
+                {
+                    if (t.id.Equals(activeId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (t.exits != null && t.exits.Any(e => bound.Contains(e.id))) continue;
+                    var saved = _routerCfg.saved_sources.FirstOrDefault(x => x.id.Equals(t.id, StringComparison.OrdinalIgnoreCase));
+                    if (saved != null)
+                    {
+                        if (saved.type == "subscription_url" && !string.IsNullOrEmpty(saved.local_path) &&
+                            string.Equals(saved.local_path, Path.Combine(AppMeta.SubsDir, saved.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
+                            savedCacheToClean.Add(saved.local_path);
+                        else if (deleteDiskFiles && saved.type == "local_file" && !string.IsNullOrEmpty(saved.local_path))
+                            customLocalToClean.Add(saved.local_path);
+                    }
+                    else if (deleteDiskFiles && t.type == "local_file" && !string.IsNullOrEmpty(t.path))
+                    {
+                        discoveredDiskToClean.Add(new KeyValuePair<string, string>(t.id, t.path));
+                    }
+                }
+            }
+
+            foreach (var f in savedCacheToClean)
+            {
+                long bytes;
+                if (TryDeleteProfileDiskFile(f, false, activePath, out bytes)) { deletedFiles++; freedBytes += bytes; }
+            }
+            foreach (var f in customLocalToClean)
+            {
+                long bytes;
+                if (TryDeleteProfileDiskFile(f, true, activePath, out bytes)) { deletedFiles++; freedBytes += bytes; }
+            }
+            foreach (var kv in discoveredDiskToClean)
+            {
+                long bytes;
+                if (TryDeleteProfileDiskFile(kv.Value, false, activePath, out bytes))
+                {
+                    deletedIds.Add(kv.Key);
+                    deletedFiles++;
+                    freedBytes += bytes;
+                }
+            }
+
             lock (_cfgLock)
             {
                 var bound = CollectBoundExits(_routerCfg);
@@ -1593,10 +1834,11 @@ namespace AppExitRouter
                     var saved = next.saved_sources.FirstOrDefault(x => x.id.Equals(t.id, StringComparison.OrdinalIgnoreCase));
                     if (saved != null)
                     {
-                        if (saved.type == "subscription_url" && !string.IsNullOrEmpty(saved.local_path) &&
-                            string.Equals(saved.local_path, Path.Combine(AppMeta.SubsDir, saved.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
-                            filesToClean.Add(saved.local_path);
                         next.saved_sources.RemoveAll(x => x.id == saved.id);
+                    }
+                    else if (deletedIds.Contains(t.id))
+                    {
+                        next.hidden_sources.RemoveAll(x => x.Equals(t.id, StringComparison.OrdinalIgnoreCase));
                     }
                     else
                     {
@@ -1613,12 +1855,10 @@ namespace AppExitRouter
                     _routerCfg = next;
                 }
             }
-            foreach (var f in filesToClean)
-            {
-                try { if (File.Exists(f)) File.Delete(f); } catch { }
-            }
             if (removedCount > 0)
-                Logger.Info("已一键清理不可用旧订阅: " + removedCount + " 项" + (string.IsNullOrWhiteSpace(channelId) ? "" : "（通道 " + channelId + "）"));
+                Logger.Info("已一键清理不可用旧订阅: " + removedCount + " 项" +
+                    (deletedFiles > 0 ? ("，同时删除 " + deletedFiles + " 个磁盘文件释放 " + freedBytes + " 字节") : "") +
+                    (string.IsNullOrWhiteSpace(channelId) ? "" : "（通道 " + channelId + "）"));
             return "";
         }
 

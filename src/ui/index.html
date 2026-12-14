@@ -646,6 +646,22 @@
   }
   .add-sub-form { display: flex; flex-direction: column; gap: 11px; padding: 4px 0; }
   .form-field { display: flex; flex-direction: column; gap: 5px; }
+  .disk-del-box {
+    margin-top: 12px; padding: 11px 12px; border-radius: 10px;
+    background: var(--surface-subtle); border: 1px solid var(--divider);
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .disk-del-box.checked { background: var(--red-tint); border-color: var(--red-border); }
+  .disk-del-label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; font-size: 12.6px; font-weight: 600; color: var(--text); }
+  .disk-del-label input[type=checkbox] { margin-top: 2px; width: 15px; height: 15px; accent-color: var(--red, #e5484d); cursor: pointer; flex-shrink: 0; }
+  .disk-del-hint { margin: 5px 0 0 23px; font-size: 11.6px; line-height: 1.5; color: var(--text-2); }
+  .disk-del-paths {
+    margin: 7px 0 0 23px; padding: 7px 9px; border-radius: 7px;
+    background: var(--surface); border: 1px solid var(--divider);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px; line-height: 1.5; color: var(--text-2);
+    word-break: break-all; max-height: 92px; overflow-y: auto;
+  }
   .form-field label { font-size: 11.8px; font-weight: 620; color: var(--text-2); }
 
   /* Settings */
@@ -972,11 +988,39 @@
       </div>
     </div>
     <div class="md-footer">
-      <span>支持 Clash Verge / 阡陌星云 / 蓝莓加速全节点原生独立运行，移除旧项不会删除原 VPN 客户端文件。</span>
+      <span>支持 Clash Verge / 阡陌星云 / 蓝莓加速全节点原生独立运行，删除旧项时可自由勾选是否同步删除磁盘文件。</span>
       <span id="mdHiddenWrap" style="display:none;align-items:center;gap:6px;flex-shrink:0">
         <span id="mdHiddenText"></span>
         <button class="btn btn-sm" style="height:24px;padding:0 8px;font-size:11.5px" onclick="restoreHiddenSources()">恢复显示</button>
       </span>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm Remove Channel / Subscription Sheet (with optional VPN disk file cleanup) -->
+<div class="modal-backdrop" id="removeSourceModal" style="z-index:60" onclick="if(event.target===this)closeModal('removeSourceModal')">
+  <div class="modal-sheet" style="max-width:470px">
+    <div class="modal-head">
+      <h2>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--red-text)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        <span id="rmModalTitle">移除旧订阅</span>
+      </h2>
+      <button class="btn btn-ghost btn-icon" onclick="closeModal('removeSourceModal')" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="rmModalDesc" style="font-size:13px;line-height:1.6;color:var(--text)"></div>
+    <div id="rmDiskWrap" class="disk-del-box" style="display:none">
+      <label class="disk-del-label">
+        <input type="checkbox" id="rmDiskChk" onchange="onRemoveDiskToggle()">
+        <span>同时删除原 VPN 磁盘配置文件（节约空间）</span>
+      </label>
+      <div class="disk-del-hint" id="rmDiskHint">不勾选：仅从本软件列表中移除，保留原 VPN 磁盘文件，随时可在底部「恢复显示」。</div>
+      <div class="disk-del-paths" id="rmDiskPaths"></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn btn-sm" onclick="closeModal('removeSourceModal')">取消</button>
+      <button class="btn btn-primary btn-sm" id="rmConfirmBtn" onclick="confirmRemoveAction()">确认移除</button>
     </div>
   </div>
 </div>
@@ -1101,6 +1145,8 @@ function closeModal(id) { document.getElementById(id).classList.remove('open'); 
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    const rm = document.getElementById('removeSourceModal');
+    if (rm && rm.classList.contains('open')) { closeModal('removeSourceModal'); return; }
     ['sourceModal', 'updateModal', 'settingsModal', 'addLineModal'].forEach(closeModal);
     if (editingRuleProc !== null) cancelEditRule();
   }
@@ -2312,54 +2358,144 @@ async function refreshSavedSub(subId) {
   } else showToast('刷新失败：' + (d.error || '未知错误'));
 }
 
-async function deleteSubSource(subId, name, isCustom) {
-  const msg = isCustom
-    ? ('确定从自定义订阅库中删除「' + name + '」吗？')
-    : ('确定从多通道管理中移除旧订阅「' + name + '」吗？\n（仅移出本软件列表，不会删除原 VPN 客户端磁盘文件，随时可在底部恢复显示）');
-  if (!confirm(msg)) return;
-  const r = await request('/api/sources/delete', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: subId })
-  });
-  const d = await r.json();
-  if (d.ok) {
-    lastSig = {};
-    showToast('已移除订阅：' + name);
-    await refreshChannelsModal(true);
-    await refresh();
-  } else showToast(d.error || '删除失败');
+let pendingRemoveTask = null;
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
-async function deleteChannel(chId, chName) {
-  if (!confirm('确定从多通道管理中移除整个旧通道「' + chName + '」吗？\n（若为本机扫描到的 VPN 通道，仅移出列表不破坏原客户端文件，随时可在底栏恢复显示）')) return;
-  const r = await request('/api/channels/delete', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel_id: chId })
-  });
-  const d = await r.json();
-  if (d.ok) {
-    lastSig = {};
-    if (selectedModalChannelId === chId) selectedModalChannelId = null;
-    showToast('已移除旧通道：' + chName);
-    await refreshChannelsModal(true);
-    await refresh();
-  } else showToast(d.error || '移除失败');
+function openRemoveModal(task) {
+  pendingRemoveTask = task;
+  document.getElementById('rmModalTitle').textContent = task.title;
+  document.getElementById('rmModalDesc').textContent = task.desc;
+  const wrap = document.getElementById('rmDiskWrap');
+  const chk = document.getElementById('rmDiskChk');
+  const pathsEl = document.getElementById('rmDiskPaths');
+  chk.checked = false;
+  const paths = (task.diskPaths || []).filter(Boolean);
+  if (paths.length > 0) {
+    wrap.style.display = 'block';
+    const shown = paths.slice(0, 4).map(p => esc(p)).join('<br>');
+    const more = paths.length > 4 ? (`<br>... 共 ${paths.length} 个 .yaml 配置文件`) : '';
+    pathsEl.innerHTML = shown + more;
+  } else {
+    wrap.style.display = 'none';
+    pathsEl.innerHTML = '';
+  }
+  onRemoveDiskToggle();
+  document.getElementById('removeSourceModal').classList.add('open');
 }
 
-async function cleanupUnavailable(chId) {
-  const scope = chId ? '当前通道下所有流量耗尽/不可用的旧订阅' : '全部 VPN 通道中所有流量耗尽/不可用的旧订阅';
-  if (!confirm('确定一键清理' + scope + '吗？\n（不会影响当前使用中或已绑定的通道，也不删除原客户端磁盘文件）')) return;
-  const r = await request('/api/sources/cleanup', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel_id: chId || '' })
+function onRemoveDiskToggle() {
+  const chk = document.getElementById('rmDiskChk');
+  const wrap = document.getElementById('rmDiskWrap');
+  const hint = document.getElementById('rmDiskHint');
+  const btn = document.getElementById('rmConfirmBtn');
+  const delDisk = !!(chk && chk.checked && wrap && wrap.style.display !== 'none');
+  if (wrap) wrap.classList.toggle('checked', delDisk);
+  if (hint) {
+    hint.textContent = delDisk
+      ? '已勾选：确认后将永久删除下方对应的 .yaml 磁盘文件以节约空间（删除后不可通过本软件恢复）。'
+      : '不勾选：仅从本软件列表中移除，保留原 VPN 磁盘文件，随时可在底部「恢复显示」。';
+  }
+  if (btn) {
+    btn.className = delDisk ? 'btn btn-danger-soft btn-sm' : 'btn btn-primary btn-sm';
+    btn.textContent = delDisk ? '确认并删除磁盘文件' : '确认移除';
+  }
+}
+
+async function confirmRemoveAction() {
+  const task = pendingRemoveTask;
+  if (!task) return;
+  const wrap = document.getElementById('rmDiskWrap');
+  const chk = document.getElementById('rmDiskChk');
+  const delDisk = !!(chk && chk.checked && wrap && wrap.style.display !== 'none');
+  const btn = document.getElementById('rmConfirmBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const body = Object.assign({}, task.payload);
+    body[task.diskKey] = delDisk;
+    const r = await request(task.endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const d = await r.json();
+    closeModal('removeSourceModal');
+    pendingRemoveTask = null;
+    if (d.ok) {
+      lastSig = {};
+      if (task.clearSelectedChannel && selectedModalChannelId === task.clearSelectedChannel)
+        selectedModalChannelId = null;
+      const diskSuffix = (d.deleted_files > 0)
+        ? ('，已删除 ' + d.deleted_files + ' 个磁盘文件（释放 ' + formatBytes(d.freed_bytes) + '）')
+        : '';
+      showToast(task.successMsg(d) + diskSuffix);
+      await refreshChannelsModal(true);
+      await refresh();
+    } else {
+      showToast(d.error || '操作失败');
+    }
+  } catch (e) {
+    showToast('请求失败：' + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function deleteSubSource(subId, name, isCustom) {
+  const sub = findSubById(subId);
+  const diskPaths = (sub && sub.disk_deletable && sub.path) ? [sub.path] : [];
+  openRemoveModal({
+    title: isCustom ? '删除自定义订阅' : '移除旧订阅',
+    desc: isCustom
+      ? ('确定从自定义订阅库中删除「' + name + '」吗？')
+      : ('确定从多通道管理中移除旧订阅「' + name + '」吗？'),
+    diskPaths: diskPaths,
+    endpoint: '/api/sources/delete',
+    payload: { id: subId },
+    diskKey: 'delete_disk_file',
+    successMsg: () => '已移除订阅：' + name
   });
-  const d = await r.json();
-  if (d.ok) {
-    lastSig = {};
-    showToast(d.removed > 0 ? ('已清理 ' + d.removed + ' 个不可用旧订阅') : '当前没有可清理的不可用旧订阅');
-    await refreshChannelsModal(true);
-    await refresh();
-  } else showToast(d.error || '清理失败');
+}
+
+function deleteChannel(chId, chName) {
+  const ch = channelsCache.find(c => c.id === chId);
+  const diskPaths = ch ? (ch.sources || []).filter(s => s.disk_deletable && s.path).map(s => s.path) : [];
+  openRemoveModal({
+    title: '移除整个旧通道',
+    desc: '确定从多通道管理中移除整个旧通道「' + chName + '」吗？',
+    diskPaths: diskPaths,
+    endpoint: '/api/channels/delete',
+    payload: { channel_id: chId },
+    diskKey: 'delete_disk_files',
+    clearSelectedChannel: chId,
+    successMsg: () => '已移除旧通道：' + chName
+  });
+}
+
+function cleanupUnavailable(chId) {
+  const targets = [];
+  for (const c of channelsCache) {
+    if (chId && c.id !== chId) continue;
+    for (const s of (c.sources || [])) {
+      if ((s.node_count === 0 || s.quota_exhausted) && !s.active && s.removable) targets.push(s);
+    }
+  }
+  if (!targets.length) { showToast('当前没有可清理的不可用旧订阅'); return; }
+  const diskPaths = targets.filter(s => s.disk_deletable && s.path).map(s => s.path);
+  const scope = chId ? '当前通道下' : '全部 VPN 通道中';
+  openRemoveModal({
+    title: '一键清理不可用旧订阅',
+    desc: '确定清理' + scope + '共 ' + targets.length + ' 个流量耗尽或不可用的旧订阅吗？（不会影响当前使用中或已绑定的通道）',
+    diskPaths: diskPaths,
+    endpoint: '/api/sources/cleanup',
+    payload: { channel_id: chId || '' },
+    diskKey: 'delete_disk_files',
+    successMsg: d => d.removed > 0 ? ('已清理 ' + d.removed + ' 个不可用旧订阅') : '当前没有可清理的不可用旧订阅'
+  });
 }
 
 async function restoreHiddenSources() {
