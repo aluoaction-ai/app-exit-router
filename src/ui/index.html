@@ -949,6 +949,7 @@
         <span>多 VPN 通道与订阅管理</span>
       </h2>
       <div style="display:flex;align-items:center;gap:7px">
+        <button class="btn btn-danger-soft btn-sm" id="btnCleanupAllBad" style="display:none" onclick="cleanupUnavailable('')">一键清理不可用</button>
         <button class="btn btn-sm" onclick="refreshChannelsModal(true)">重新扫描本机 VPN</button>
         <button class="btn btn-ghost btn-icon" onclick="closeModal('sourceModal')" title="关闭">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -971,7 +972,11 @@
       </div>
     </div>
     <div class="md-footer">
-      <span>支持 Clash Verge / 阡陌星云 / 蓝莓加速全节点原生独立运行，无需开启原 VPN 客户端。</span>
+      <span>支持 Clash Verge / 阡陌星云 / 蓝莓加速全节点原生独立运行，移除旧项不会删除原 VPN 客户端文件。</span>
+      <span id="mdHiddenWrap" style="display:none;align-items:center;gap:6px;flex-shrink:0">
+        <span id="mdHiddenText"></span>
+        <button class="btn btn-sm" style="height:24px;padding:0 8px;font-size:11.5px" onclick="restoreHiddenSources()">恢复显示</button>
+      </span>
     </div>
   </div>
 </div>
@@ -1073,6 +1078,7 @@ let lastSig = {};
 let activeTab = 'rules';
 let editingRuleProc = null;
 let channelsCache = [];
+let hiddenSourcesCount = 0;
 let selectedModalChannelId = null;
 let modalShowAddForm = false;
 let quickSelectedChannelId = '';
@@ -2065,15 +2071,37 @@ async function refreshChannelsModal(forceFetch) {
       const r = await request('/api/channels');
       const d = await r.json();
       channelsCache = d.channels || [];
+      if (typeof d.hidden_count === 'number') hiddenSourcesCount = d.hidden_count;
     } catch (e) {}
   }
   if (!selectedModalChannelId || !channelsCache.some(c => c.id === selectedModalChannelId)) {
     const active = channelsCache.find(c => c.active) || channelsCache[0];
     selectedModalChannelId = active ? active.id : 'custom';
   }
+  updateModalToolbar();
   renderMasterSidebar();
   if (modalShowAddForm) renderAddSubPane();
   else renderDetailSources();
+}
+
+function updateModalToolbar() {
+  let totalBad = 0;
+  for (const c of channelsCache) {
+    for (const s of (c.sources || [])) {
+      if ((s.node_count === 0 || s.quota_exhausted) && !s.active && s.removable) totalBad++;
+    }
+  }
+  const btnAll = document.getElementById('btnCleanupAllBad');
+  if (btnAll) {
+    btnAll.style.display = totalBad > 0 ? '' : 'none';
+    btnAll.textContent = '一键清理不可用 (' + totalBad + ')';
+  }
+  const wrap = document.getElementById('mdHiddenWrap');
+  const txt = document.getElementById('mdHiddenText');
+  if (wrap && txt) {
+    wrap.style.display = hiddenSourcesCount > 0 ? 'inline-flex' : 'none';
+    txt.textContent = '已移除 ' + hiddenSourcesCount + ' 个旧项';
+  }
 }
 
 function selectModalChannel(chId) {
@@ -2122,13 +2150,18 @@ function renderDetailSources() {
     return;
   }
   const subs = ch.sources || [];
+  const badInCh = subs.filter(s => (s.node_count === 0 || s.quota_exhausted) && !s.active && s.removable).length;
   let html = `
     <div class="md-detail-head">
-      <div>
+      <div style="min-width:0;flex:1">
         <div class="md-detail-title">第二步 · ${esc(ch.name)}（${subs.length} 个订阅）</div>
         <div class="sec-hint">${ch.id === 'blueberry' ? '已解析蓝莓加速订阅目录全部节点，内置 Mihomo 直接运行，无需开启蓝莓客户端。' : ch.kind === 'port' ? '仅在需要串接外部代理端口时使用；推荐直接选用上方客户端订阅以独立运行。' : '本地配置已同步，内置 Mihomo 原生直连，无需启动原 VPN 客户端。'}</div>
       </div>
-      ${ch.kind === 'custom' ? '<button class="btn btn-primary btn-sm" onclick="showAddSubPane()">+ 新增订阅</button>' : ''}
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+        ${badInCh > 0 ? `<button class="btn btn-danger-soft btn-sm" onclick="cleanupUnavailable(${jsArg(ch.id)})" title="一次性移除本通道下所有流量耗尽/不可用的旧订阅">清理不可用 (${badInCh})</button>` : ''}
+        ${ch.removable && !ch.active ? `<button class="btn btn-sm" style="color:var(--red-text)" onclick="deleteChannel(${jsArg(ch.id)}, ${jsArg(ch.name)})" title="从多通道管理中移除整个旧通道">移除此通道</button>` : ''}
+        ${ch.kind === 'custom' ? '<button class="btn btn-primary btn-sm" onclick="showAddSubPane()">+ 新增订阅</button>' : ''}
+      </div>
     </div>`;
 
   if (!subs.length) {
@@ -2161,6 +2194,13 @@ function renderDetailSources() {
     const unusable = (s.node_count === 0 || s.quota_exhausted);
     const disabledAttr = unusable ? ' disabled title="当前订阅无可用节点或流量已耗尽"' : '';
     const useLabel = s.active ? '重新应用' : (unusable ? '流量耗尽 / 不可用' : '立即启用');
+    const isCustomSub = (ch.kind === 'custom');
+    const actionBtns = (unusable && s.removable && !s.active)
+      ? `${s.refreshable ? `<button class="btn btn-sm" onclick="refreshSavedSub(${jsArg(s.id)})">刷新节点</button>` : ''}
+         <button class="btn btn-danger-soft btn-sm" onclick="deleteSubSource(${jsArg(s.id)}, ${jsArg(s.name)}, ${isCustomSub})">删除旧订阅</button>`
+      : `${s.refreshable ? `<button class="btn btn-sm" onclick="refreshSavedSub(${jsArg(s.id)})">刷新节点</button>` : ''}
+         ${s.removable && !s.active ? `<button class="btn btn-danger-soft btn-sm" onclick="deleteSubSource(${jsArg(s.id)}, ${jsArg(s.name)}, ${isCustomSub})">删除</button>` : ''}
+         <button class="btn ${s.active ? '' : 'btn-primary'} btn-sm"${disabledAttr} onclick="switchToSubId(${jsArg(s.id)})">${esc(useLabel)}</button>`;
 
     return `
       <div class="sub-card${cls}">
@@ -2175,9 +2215,7 @@ function renderDetailSources() {
             <div class="sub-card-meta">${esc(s.type === 'local_port' ? ('上游端口 127.0.0.1:' + s.port) : (s.path || ''))}${s.updated_at ? (' · 更新于 ' + esc(s.updated_at)) : ''}</div>
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0">
-            ${s.refreshable ? `<button class="btn btn-sm" onclick="refreshSavedSub(${jsArg(s.id)})">刷新节点</button>` : ''}
-            ${s.removable && !s.active ? `<button class="btn btn-danger-soft btn-sm" onclick="deleteSavedSub(${jsArg(s.id)}, ${jsArg(s.name)})">删除</button>` : ''}
-            <button class="btn ${s.active ? '' : 'btn-primary'} btn-sm"${disabledAttr} onclick="switchToSubId(${jsArg(s.id)})">${esc(useLabel)}</button>
+            ${actionBtns}
           </div>
         </div>
         ${quotaHtml}
@@ -2274,18 +2312,68 @@ async function refreshSavedSub(subId) {
   } else showToast('刷新失败：' + (d.error || '未知错误'));
 }
 
-async function deleteSavedSub(subId, name) {
-  if (!confirm('确定从自定义订阅库中移除「' + name + '」吗？')) return;
+async function deleteSubSource(subId, name, isCustom) {
+  const msg = isCustom
+    ? ('确定从自定义订阅库中删除「' + name + '」吗？')
+    : ('确定从多通道管理中移除旧订阅「' + name + '」吗？\n（仅移出本软件列表，不会删除原 VPN 客户端磁盘文件，随时可在底部恢复显示）');
+  if (!confirm(msg)) return;
   const r = await request('/api/sources/delete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id: subId })
   });
   const d = await r.json();
   if (d.ok) {
-    showToast('已删除订阅：' + name);
+    lastSig = {};
+    showToast('已移除订阅：' + name);
     await refreshChannelsModal(true);
     await refresh();
   } else showToast(d.error || '删除失败');
+}
+
+async function deleteChannel(chId, chName) {
+  if (!confirm('确定从多通道管理中移除整个旧通道「' + chName + '」吗？\n（若为本机扫描到的 VPN 通道，仅移出列表不破坏原客户端文件，随时可在底栏恢复显示）')) return;
+  const r = await request('/api/channels/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel_id: chId })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    if (selectedModalChannelId === chId) selectedModalChannelId = null;
+    showToast('已移除旧通道：' + chName);
+    await refreshChannelsModal(true);
+    await refresh();
+  } else showToast(d.error || '移除失败');
+}
+
+async function cleanupUnavailable(chId) {
+  const scope = chId ? '当前通道下所有流量耗尽/不可用的旧订阅' : '全部 VPN 通道中所有流量耗尽/不可用的旧订阅';
+  if (!confirm('确定一键清理' + scope + '吗？\n（不会影响当前使用中或已绑定的通道，也不删除原客户端磁盘文件）')) return;
+  const r = await request('/api/sources/cleanup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel_id: chId || '' })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast(d.removed > 0 ? ('已清理 ' + d.removed + ' 个不可用旧订阅') : '当前没有可清理的不可用旧订阅');
+    await refreshChannelsModal(true);
+    await refresh();
+  } else showToast(d.error || '清理失败');
+}
+
+async function restoreHiddenSources() {
+  const r = await request('/api/sources/restore', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast('已恢复显示 ' + (d.restored || 0) + ' 个旧通道/订阅');
+    await refreshChannelsModal(true);
+    await refresh();
+  } else showToast(d.error || '恢复失败');
 }
 
 async function openUpdateModal() {

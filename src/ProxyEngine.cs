@@ -56,6 +56,7 @@ namespace AppExitRouter
         public string kind = ""; // client | custom | port
         public bool running = false;
         public bool active = false;
+        public bool removable = false;
         public int healthy_count = 0;
         public int total_count = 0;
         public List<VpnSubSourceDto> sources = new List<VpnSubSourceDto>();
@@ -481,6 +482,11 @@ namespace AppExitRouter
         /// </summary>
         public List<VpnChannelDto> DiscoverChannels()
         {
+            return DiscoverChannels(false);
+        }
+
+        public List<VpnChannelDto> DiscoverChannels(bool includeHidden)
+        {
             var channels = new List<VpnChannelDto>();
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
@@ -488,12 +494,18 @@ namespace AppExitRouter
             string activeSourcePath;
             string activeChannelId;
             List<SavedSubscription> savedCopy;
+            HashSet<string> hiddenSources;
+            HashSet<string> hiddenChannels;
+            HashSet<string> boundExits;
             lock (_cfgLock)
             {
                 activeSourceId = _routerCfg.active_source_id ?? "";
                 activeSourcePath = _routerCfg.source_path ?? "";
                 activeChannelId = _routerCfg.active_channel ?? "";
                 savedCopy = Copy(_routerCfg.saved_sources);
+                hiddenSources = new HashSet<string>(_routerCfg.hidden_sources ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                hiddenChannels = new HashSet<string>(_routerCfg.hidden_channels ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                boundExits = CollectBoundExits(_routerCfg);
             }
 
             Func<VpnSubSourceDto, bool> isActiveDto = dto =>
@@ -735,6 +747,35 @@ namespace AppExitRouter
 
             var berry = BerryChannel(isActiveDto, activeChannelId);
             if (berry != null) channels.Add(berry);
+
+            // Apply hidden filters (never hiding active or route-bound sources/channels) & compute removable flags
+            Func<VpnSubSourceDto, bool> isBound = s => s != null && s.exits != null && s.exits.Any(e => boundExits.Contains(e.id));
+            var visibleChannels = new List<VpnChannelDto>();
+            foreach (var ch in channels)
+            {
+                if (!includeHidden)
+                {
+                    ch.sources = ch.sources.Where(s => s.active || isBound(s) || !hiddenSources.Contains(s.id)).ToList();
+                }
+                foreach (var s in ch.sources)
+                {
+                    s.removable = !s.active && !isBound(s);
+                }
+                ch.total_count = ch.sources.Count;
+                ch.healthy_count = ch.sources.Count(s => s.node_count > 0 && !s.quota_exhausted);
+                bool hasProtected = ch.sources.Any(s => s.active || isBound(s));
+                ch.active = ch.sources.Any(s => s.active) || activeChannelId.Equals(ch.id, StringComparison.OrdinalIgnoreCase);
+                ch.removable = !ch.active && !hasProtected && !ch.id.Equals("custom", StringComparison.OrdinalIgnoreCase);
+
+                if (!includeHidden && !ch.id.Equals("custom", StringComparison.OrdinalIgnoreCase) && !ch.active && !hasProtected)
+                {
+                    if (hiddenChannels.Contains(ch.id) || ch.sources.Count == 0)
+                        continue;
+                }
+                visibleChannels.Add(ch);
+            }
+            channels = visibleChannels;
+
             // Sort channels: active/healthy running clients first, then other clients, then custom, then port
             channels.Sort((a, b) =>
             {
@@ -745,6 +786,33 @@ namespace AppExitRouter
             });
 
             return channels;
+        }
+
+        private static HashSet<string> CollectBoundExits(RouterConfig cfg)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (cfg == null) return set;
+            if (cfg.route_lines != null)
+            {
+                foreach (var l in cfg.route_lines)
+                    if (l != null && !string.IsNullOrWhiteSpace(l.exit_id)) set.Add(l.exit_id.Trim());
+            }
+            if (cfg.app_rules != null)
+            {
+                foreach (var r in cfg.app_rules)
+                    if (r != null && !string.IsNullOrWhiteSpace(r.target)) set.Add(r.target.Trim());
+            }
+            return set;
+        }
+
+        public int GetHiddenCount()
+        {
+            lock (_cfgLock)
+            {
+                int sc = _routerCfg.hidden_sources != null ? _routerCfg.hidden_sources.Count : 0;
+                int cc = _routerCfg.hidden_channels != null ? _routerCfg.hidden_channels.Count : 0;
+                return sc + cc;
+            }
         }
 
         private static readonly Regex JunkNodeRe = new Regex(
@@ -1283,7 +1351,11 @@ namespace AppExitRouter
             lock (_cfgLock)
             {
                 var next = Copy(_routerCfg);
+                string createdId = created.id;
+                string createdChannelId = created.channel_id;
                 next.saved_sources.Insert(0, created);
+                if (next.hidden_sources != null) next.hidden_sources.RemoveAll(x => string.Equals(x, createdId, StringComparison.OrdinalIgnoreCase));
+                if (next.hidden_channels != null) next.hidden_channels.RemoveAll(x => string.Equals(x, createdChannelId, StringComparison.OrdinalIgnoreCase));
                 StateStore.SaveRouterConfig(next);
                 _routerCfg = next;
             }
@@ -1357,11 +1429,16 @@ namespace AppExitRouter
         public string DeleteSavedSubscription(string subId)
         {
             if (string.IsNullOrWhiteSpace(subId)) return "缺少订阅 ID";
+            var allChannels = DiscoverChannels(true);
+            var matchedDto = allChannels.SelectMany(c => c.sources).FirstOrDefault(s => s.id.Equals(subId, StringComparison.OrdinalIgnoreCase));
             string fileToClean = "";
             lock (_cfgLock)
             {
                 if ((_routerCfg.active_source_id ?? "").Equals(subId, StringComparison.OrdinalIgnoreCase))
                     return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
+                var bound = CollectBoundExits(_routerCfg);
+                if (matchedDto != null && matchedDto.exits != null && matchedDto.exits.Any(e => bound.Contains(e.id)))
+                    return "该订阅正被分流规则或独立出口引用，请先调整对应规则后再删除";
                 var sub = _routerCfg.saved_sources.FirstOrDefault(s => s.id.Equals(subId, StringComparison.OrdinalIgnoreCase));
                 if (sub == null) return "未找到指定的自定义订阅";
                 if (sub.type == "subscription_url" && !string.IsNullOrEmpty(sub.local_path) && string.Equals(sub.local_path, Path.Combine(AppMeta.SubsDir, sub.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
@@ -1377,6 +1454,190 @@ namespace AppExitRouter
                 try { if (File.Exists(fileToClean)) File.Delete(fileToClean); } catch { }
             }
             Logger.Info("已删除自定义订阅: " + subId);
+            return "";
+        }
+
+        /// <summary>
+        /// Deletes a custom saved subscription OR hides an auto-discovered old/unavailable profile source
+        /// (without touching third-party VPN client files on disk).
+        /// </summary>
+        public string RemoveSource(string sourceId)
+        {
+            if (string.IsNullOrWhiteSpace(sourceId)) return "缺少订阅 ID";
+            bool isSaved;
+            lock (_cfgLock)
+            {
+                isSaved = _routerCfg.saved_sources.Any(s => s.id.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
+            }
+            if (isSaved) return DeleteSavedSubscription(sourceId);
+
+            var allChannels = DiscoverChannels(true);
+            var matchedDto = allChannels.SelectMany(c => c.sources).FirstOrDefault(s => s.id.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
+            lock (_cfgLock)
+            {
+                string activeId = _routerCfg.active_source_id ?? "";
+                string activePath = _routerCfg.source_path ?? "";
+                if (activeId.Equals(sourceId, StringComparison.OrdinalIgnoreCase) ||
+                    (string.IsNullOrEmpty(activeId) && !string.IsNullOrEmpty(activePath) && sourceId.Equals("file:" + activePath, StringComparison.OrdinalIgnoreCase)))
+                    return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
+                var bound = CollectBoundExits(_routerCfg);
+                if (matchedDto != null && matchedDto.exits != null && matchedDto.exits.Any(e => bound.Contains(e.id)))
+                    return "该订阅正被分流规则或独立出口引用，请先调整对应规则后再删除";
+                var next = Copy(_routerCfg);
+                if (next.hidden_sources == null) next.hidden_sources = new List<string>();
+                if (!next.hidden_sources.Any(x => x.Equals(sourceId, StringComparison.OrdinalIgnoreCase)))
+                    next.hidden_sources.Add(sourceId);
+                next.source_selected_nodes.Remove(sourceId);
+                StateStore.SaveRouterConfig(next);
+                _routerCfg = next;
+            }
+            Logger.Info("已从多通道管理移除旧订阅: " + sourceId);
+            return "";
+        }
+
+        /// <summary>
+        /// Removes an unused/unavailable VPN channel (deletes saved sources for custom channels,
+        /// or hides discovered client/port channels persistently in rules.json).
+        /// </summary>
+        public string RemoveChannel(string channelId)
+        {
+            if (string.IsNullOrWhiteSpace(channelId)) return "缺少通道 ID";
+            if (channelId.Equals("custom", StringComparison.OrdinalIgnoreCase))
+                return "默认「我的自定义订阅」分组不能直接移除，可单独删除或清理其中的订阅";
+
+            var allChannels = DiscoverChannels(true);
+            var ch = allChannels.FirstOrDefault(c => c.id.Equals(channelId, StringComparison.OrdinalIgnoreCase));
+            var filesToClean = new List<string>();
+            lock (_cfgLock)
+            {
+                string activeCh = _routerCfg.active_channel ?? "";
+                string activeSrc = _routerCfg.active_source_id ?? "";
+                if (activeCh.Equals(channelId, StringComparison.OrdinalIgnoreCase) ||
+                    (ch != null && ch.sources.Any(s => s.id.Equals(activeSrc, StringComparison.OrdinalIgnoreCase))))
+                    return "不能删除当前正在使用中的 VPN 通道，请先切换到其他可用通道";
+
+                var bound = CollectBoundExits(_routerCfg);
+                if (ch != null && ch.sources.Any(s => s.exits != null && s.exits.Any(e => bound.Contains(e.id))))
+                    return "该通道下有订阅正被分流规则或独立出口引用，请先调整对应规则后再删除";
+
+                var next = Copy(_routerCfg);
+                var matchedSaved = next.saved_sources.Where(s =>
+                    (string.IsNullOrWhiteSpace(s.channel_id) ? "custom" : s.channel_id.Trim()).Equals(channelId, StringComparison.OrdinalIgnoreCase)).ToList();
+
+                if (matchedSaved.Count > 0)
+                {
+                    foreach (var sub in matchedSaved)
+                    {
+                        if (sub.type == "subscription_url" && !string.IsNullOrEmpty(sub.local_path) &&
+                            string.Equals(sub.local_path, Path.Combine(AppMeta.SubsDir, sub.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
+                            filesToClean.Add(sub.local_path);
+                        next.source_selected_nodes.Remove(sub.id);
+                    }
+                    next.saved_sources.RemoveAll(s =>
+                        (string.IsNullOrWhiteSpace(s.channel_id) ? "custom" : s.channel_id.Trim()).Equals(channelId, StringComparison.OrdinalIgnoreCase));
+                }
+                else
+                {
+                    if (next.hidden_channels == null) next.hidden_channels = new List<string>();
+                    if (!next.hidden_channels.Any(x => x.Equals(channelId, StringComparison.OrdinalIgnoreCase)))
+                        next.hidden_channels.Add(channelId);
+                    if (ch != null)
+                    {
+                        foreach (var s in ch.sources) next.source_selected_nodes.Remove(s.id);
+                    }
+                }
+                StateStore.SaveRouterConfig(next);
+                _routerCfg = next;
+            }
+            foreach (var f in filesToClean)
+            {
+                try { if (File.Exists(f)) File.Delete(f); } catch { }
+            }
+            Logger.Info("已从多通道管理移除旧通道: " + channelId);
+            return "";
+        }
+
+        /// <summary>
+        /// Bulk-removes all unavailable / traffic-exhausted non-active subscriptions (in a specific channel or across all channels).
+        /// </summary>
+        public string CleanupUnavailableSources(string channelId, out int removedCount)
+        {
+            removedCount = 0;
+            var visible = DiscoverChannels(false);
+            var targets = new List<VpnSubSourceDto>();
+            foreach (var ch in visible)
+            {
+                if (!string.IsNullOrWhiteSpace(channelId) && !ch.id.Equals(channelId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (var s in ch.sources)
+                {
+                    if ((s.quota_exhausted || s.node_count == 0) && !s.active && s.removable)
+                        targets.Add(s);
+                }
+            }
+            if (targets.Count == 0) return "";
+
+            var filesToClean = new List<string>();
+            lock (_cfgLock)
+            {
+                var bound = CollectBoundExits(_routerCfg);
+                string activeId = _routerCfg.active_source_id ?? "";
+                var next = Copy(_routerCfg);
+                if (next.hidden_sources == null) next.hidden_sources = new List<string>();
+
+                foreach (var t in targets)
+                {
+                    if (t.id.Equals(activeId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (t.exits != null && t.exits.Any(e => bound.Contains(e.id))) continue;
+
+                    var saved = next.saved_sources.FirstOrDefault(x => x.id.Equals(t.id, StringComparison.OrdinalIgnoreCase));
+                    if (saved != null)
+                    {
+                        if (saved.type == "subscription_url" && !string.IsNullOrEmpty(saved.local_path) &&
+                            string.Equals(saved.local_path, Path.Combine(AppMeta.SubsDir, saved.id + ".yaml"), StringComparison.OrdinalIgnoreCase))
+                            filesToClean.Add(saved.local_path);
+                        next.saved_sources.RemoveAll(x => x.id == saved.id);
+                    }
+                    else
+                    {
+                        if (!next.hidden_sources.Any(x => x.Equals(t.id, StringComparison.OrdinalIgnoreCase)))
+                            next.hidden_sources.Add(t.id);
+                    }
+                    next.source_selected_nodes.Remove(t.id);
+                    removedCount++;
+                }
+
+                if (removedCount > 0)
+                {
+                    StateStore.SaveRouterConfig(next);
+                    _routerCfg = next;
+                }
+            }
+            foreach (var f in filesToClean)
+            {
+                try { if (File.Exists(f)) File.Delete(f); } catch { }
+            }
+            if (removedCount > 0)
+                Logger.Info("已一键清理不可用旧订阅: " + removedCount + " 项" + (string.IsNullOrWhiteSpace(channelId) ? "" : "（通道 " + channelId + "）"));
+            return "";
+        }
+
+        public string RestoreHiddenChannelsAndSources(out int restoredCount)
+        {
+            restoredCount = 0;
+            lock (_cfgLock)
+            {
+                int sc = _routerCfg.hidden_sources != null ? _routerCfg.hidden_sources.Count : 0;
+                int cc = _routerCfg.hidden_channels != null ? _routerCfg.hidden_channels.Count : 0;
+                restoredCount = sc + cc;
+                if (restoredCount == 0) return "";
+                var next = Copy(_routerCfg);
+                next.hidden_sources = new List<string>();
+                next.hidden_channels = new List<string>();
+                StateStore.SaveRouterConfig(next);
+                _routerCfg = next;
+            }
+            Logger.Info("已恢复显示之前隐藏的旧通道/订阅: " + restoredCount + " 项");
             return "";
         }
 

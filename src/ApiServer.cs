@@ -279,6 +279,7 @@ namespace AppExitRouter
                         { "all_lines_down", probe.all_lines_down },
                         { "source_warning", probe.source_warning },
                         { "channels", channels },
+                        { "hidden_count", _engine.GetHiddenCount() },
                         // Legacy 3-line fields
                         { "gpt_node", probe.gpt_node },
                         { "gpt_options", probe.gpt_options },
@@ -314,7 +315,7 @@ namespace AppExitRouter
                 {
                     var channels = GetChannelsCached(true);
                     var flat = channels.SelectMany(c => c.sources).ToList();
-                    WriteJson(resp, new { ok = true, channels = channels, sources = flat });
+                    WriteJson(resp, new { ok = true, channels = channels, sources = flat, hidden_count = _engine.GetHiddenCount() });
                     return;
                 }
 
@@ -379,9 +380,39 @@ namespace AppExitRouter
                 {
                     var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
                     string id = body.ContainsKey("id") ? Convert.ToString(body["id"]) : "";
-                    string err = _engine.DeleteSavedSubscription(id);
+                    string err = _engine.RemoveSource(id);
                     InvalidateChannelsCache();
-                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, hidden_count = _engine.GetHiddenCount() });
+                    return;
+                }
+
+                if (path == "/api/channels/delete" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string cid = body.ContainsKey("channel_id") ? Convert.ToString(body["channel_id"]) : "";
+                    string err = _engine.RemoveChannel(cid);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err, hidden_count = _engine.GetHiddenCount() });
+                    return;
+                }
+
+                if (path == "/api/sources/cleanup" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string cid = body.ContainsKey("channel_id") ? Convert.ToString(body["channel_id"]) : "";
+                    int removed;
+                    string err = _engine.CleanupUnavailableSources(cid, out removed);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), removed = removed, error = err, hidden_count = _engine.GetHiddenCount() });
+                    return;
+                }
+
+                if (path == "/api/sources/restore" && req.HttpMethod == "POST")
+                {
+                    int restored;
+                    string err = _engine.RestoreHiddenChannelsAndSources(out restored);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), restored = restored, error = err, hidden_count = _engine.GetHiddenCount() });
                     return;
                 }
 

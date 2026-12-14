@@ -245,6 +245,30 @@ class Regression
                 Check(config.Contains(jp.id) && !config.Substring(config.IndexOf("  - name: \"General-Proxy\"")).Contains(jp.id),"default unaffected by browser");
                 rules[0].target=us.id;
                 Check(engine.UpdateAppRules(rules)=="" && File.ReadAllText(AppMeta.ConfigPath).Contains("PROCESS-NAME,ChatGPT.exe,"+us.id),"independent app on local port");
+                // Cannot delete a source or channel bound by an active app rule
+                Check(engine.RemoveSource(added.id) != "", "refuse removing route-bound source");
+                Check(engine.RemoveChannel(added.channel_id) != "", "refuse removing route-bound channel");
+                // Rebind rule back to default group, then test deleting & bulk-cleaning unavailable subscriptions/channels
+                rules[0].target = "GPT-Direct";
+                Check(engine.UpdateAppRules(rules) == "", "unbind app rule before channel removal");
+                var deadPath = Path.Combine(AppMeta.BaseDir, "dead-sub.yaml");
+                File.WriteAllText(deadPath, "proxies:\n" + Node("US A"));
+                SavedSubscription deadSub;
+                Check(engine.AddSavedSubscription("LegacyVPN", "旧到期订阅", "local_file", deadPath, false, out deadSub) == "", "add subscription before expiry");
+                File.WriteAllText(deadPath, "proxies:\n" + Node("您当前套餐的流量已用完"));
+                Check(engine.DiscoverChannels().Any(c => c.id == deadSub.channel_id && c.sources.Any(s => s.id == deadSub.id && s.quota_exhausted && s.removable)), "expired subscription flagged removable");
+                int cleaned;
+                Check(engine.CleanupUnavailableSources(deadSub.channel_id, out cleaned) == "" && cleaned == 1 &&
+                    !engine.DiscoverChannels().Any(c => c.id == deadSub.channel_id), "bulk cleanup removes unavailable custom sub and empty channel");
+                Check(engine.RemoveChannel("custom") != "", "refuse removing default custom channel");
+                Check(engine.RemoveChannel(added.channel_id) != "", "still refuse channel bound by Browser-JP-Direct line exit");
+                Check(engine.SetLineExit("Browser-JP-Direct", "") == "", "unbind browser line exit before channel removal");
+                Check(engine.RemoveChannel(added.channel_id) == "" && !engine.DiscoverChannels().Any(c => c.id == added.channel_id), "remove unused custom channel");
+                // Test hiding an external discovered source + channel persistently, then restoring
+                Check(engine.RemoveSource("file:C:\\nonexistent\\old-dead.yaml") == "" && engine.GetHiddenCount() == 1, "hide external old source");
+                Check(engine.RemoveChannel("legacy_client_id") == "" && engine.GetHiddenCount() == 2, "hide external old channel");
+                int restored;
+                Check(engine.RestoreHiddenChannelsAndSources(out restored) == "" && restored == 2 && engine.GetHiddenCount() == 0, "restore hidden sources and channels");
                 var before = File.GetLastWriteTimeUtc(AppMeta.ConfigPath);
                 var rulesTime = File.GetLastWriteTimeUtc(AppMeta.RulesPath);
                 var second = new ProxyEngine(new ProxyGuard());

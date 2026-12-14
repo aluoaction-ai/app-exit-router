@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.6.1";
+        public const string Version = "1.6.2";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -162,6 +162,8 @@ namespace AppExitRouter
         // Per-subscription memory of fixed nodes: source_id -> (group_id -> node_name)
         public Dictionary<string, Dictionary<string, string>> source_selected_nodes = new Dictionary<string, Dictionary<string, string>>();
         public List<SavedSubscription> saved_sources = new List<SavedSubscription>();
+        public List<string> hidden_sources = new List<string>();
+        public List<string> hidden_channels = new List<string>();
         public List<RouteLineRule> route_lines = new List<RouteLineRule>();
         public List<AppRouteRule> app_rules = new List<AppRouteRule>();
     }
@@ -344,6 +346,8 @@ namespace AppExitRouter
                             if (cfg.selected_nodes == null) cfg.selected_nodes = new Dictionary<string, string>();
                             if (cfg.source_selected_nodes == null) cfg.source_selected_nodes = new Dictionary<string, Dictionary<string, string>>();
                             if (cfg.saved_sources == null) cfg.saved_sources = new List<SavedSubscription>();
+                            if (cfg.hidden_sources == null) cfg.hidden_sources = new List<string>();
+                            if (cfg.hidden_channels == null) cfg.hidden_channels = new List<string>();
                             if (cfg.app_rules == null) cfg.app_rules = DefaultAppRules();
                             if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
                             // Backfill active_source_id for v1.0/v1.1 configs

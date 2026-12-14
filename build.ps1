@@ -3,7 +3,7 @@
   and packages a single-file self-extracting installer: dist\IP出口稳定器-Setup-v<Version>.exe
 #>
 param(
-    [string]$Version = "1.6.1",
+    [string]$Version = "1.6.2",
     [switch]$CopyToDesktop
 )
 
