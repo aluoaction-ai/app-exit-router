@@ -16,10 +16,123 @@ class Regression
     }
     static bool Active(string name)
     {
+        return GroupNow("GPT-Direct", name);
+    }
+    static bool GroupNow(string group, string name)
+    {
         using (var wc = new WebClient { Proxy = null, Encoding = System.Text.Encoding.UTF8 })
         {
             wc.Headers[HttpRequestHeader.Authorization] = "Bearer " + File.ReadLines(AppMeta.ConfigPath).First(x => x.StartsWith("secret: ")).Substring(8);
-            return wc.DownloadString("http://127.0.0.1:" + AppMeta.MihomoApiPort + "/proxies/GPT-Direct").Contains("\"now\":\""+name+"\"");
+            return wc.DownloadString("http://127.0.0.1:" + AppMeta.MihomoApiPort + "/proxies/" + Uri.EscapeDataString(group)).Contains("\"now\":\"" + name + "\"");
+        }
+    }
+    sealed class MockUpstreamProxy : IDisposable
+    {
+        readonly System.Net.Sockets.TcpListener _listener;
+        readonly string _tag;
+        readonly object _lock = new object();
+        readonly System.Collections.Generic.List<string> _hosts = new System.Collections.Generic.List<string>();
+        volatile bool _stop;
+        public int Port { get { return ((IPEndPoint)_listener.LocalEndpoint).Port; } }
+        public MockUpstreamProxy(string tag)
+        {
+            _tag = tag;
+            _listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            var t = new System.Threading.Thread(Loop) { IsBackground = true };
+            t.Start();
+        }
+        public void ClearHosts() { lock (_lock) { _hosts.Clear(); } }
+        public bool SawHost(string needle)
+        {
+            lock (_lock)
+            {
+                return _hosts.Any(h => h.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+        }
+        void Loop()
+        {
+            while (!_stop)
+            {
+                try
+                {
+                    var cli = _listener.AcceptTcpClient();
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ => Handle(cli));
+                }
+                catch { if (_stop) break; }
+            }
+        }
+        void Handle(System.Net.Sockets.TcpClient cli)
+        {
+            using (cli)
+            {
+                try
+                {
+                    cli.ReceiveTimeout = 2500;
+                    cli.SendTimeout = 2500;
+                    var st = cli.GetStream();
+                    byte[] buf = new byte[4096];
+                    int n = st.Read(buf, 0, buf.Length);
+                    if (n <= 0) return;
+                    string first = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                    string line1 = first.Split('\n')[0].Trim();
+                    lock (_lock) { _hosts.Add(line1); }
+                    if (first.StartsWith("CONNECT ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        byte[] est = System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
+                        st.Write(est, 0, est.Length);
+                        st.Flush();
+                        int n2 = st.Read(buf, 0, buf.Length);
+                        if (n2 <= 0) return;
+                    }
+                    string body = "VIA_VPN:" + _tag;
+                    byte[] resp = System.Text.Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " + body.Length + "\r\n\r\n" + body);
+                    st.Write(resp, 0, resp.Length);
+                    st.Flush();
+                }
+                catch { }
+            }
+        }
+        public void Dispose() { _stop = true; try { _listener.Stop(); } catch { } }
+    }
+    static string ProxyHttpGet(string url)
+    {
+        try
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Proxy = new WebProxy("http://127.0.0.1:" + AppMeta.ProxyPort);
+            req.Timeout = 4000;
+            req.ReadWriteTimeout = 4000;
+            req.KeepAlive = false;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var sr = new StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+        catch (WebException ex)
+        {
+            if (ex.Response != null)
+            {
+                try { ex.Response.Close(); } catch { }
+            }
+            return "ERR:" + ex.Status;
+        }
+        catch (Exception ex) { return "ERR:" + ex.GetType().Name; }
+    }
+    static string ApiPost(string path, string jsonBody)
+    {
+        using (var wc = new WebClient { Proxy = null, Encoding = System.Text.Encoding.UTF8 })
+        {
+            wc.Headers["X-Requested-With"] = "IPExitStabilizer";
+            wc.Headers[HttpRequestHeader.ContentType] = "application/json; charset=utf-8";
+            return wc.UploadString("http://127.0.0.1:" + AppMeta.UiPort + path, "POST", jsonBody);
+        }
+    }
+    static string ApiGet(string path)
+    {
+        using (var wc = new WebClient { Proxy = null, Encoding = System.Text.Encoding.UTF8 })
+        {
+            return wc.DownloadString("http://127.0.0.1:" + AppMeta.UiPort + path);
         }
     }
     static void ValidateTun(string yaml, string mode)
@@ -293,6 +406,114 @@ class Regression
                     && rulesTime == File.GetLastWriteTimeUtc(AppMeta.RulesPath) && ProxyGuard.OwnsCore(), "read-only handover");
                 Check(engine.ImportSource("blueberry_dir", berryDir, 0, "蓝莓加速 · 全部节点") == "" &&
                     Active("美国(高带宽)") && engine.SelectNode("GPT-Direct", "日本(高带宽)") != "", "blueberry_dir full channel with country lock");
+
+                // === Independent Multi-Cycle Loop Verification: Direct Website Whitelist + Per-Group Proxy Bypass ===
+                bool normCidr; string normVal;
+                Check(ProxyEngine.NormalizeDirectWebsite("https://www.Demo-Site.example:8443/path?k=1#top", out normCidr, out normVal) &&
+                    !normCidr && normVal == "www.demo-site.example", "normalize URL to domain");
+                Check(ProxyEngine.NormalizeDirectWebsite("*.Corp-Test.example.", out normCidr, out normVal) &&
+                    !normCidr && normVal == "corp-test.example", "normalize wildcard domain");
+                Check(ProxyEngine.NormalizeDirectWebsite("198.51.100.7", out normCidr, out normVal) &&
+                    normCidr && normVal == "198.51.100.7/32", "normalize IPv4 to /32 CIDR");
+                Check(ProxyEngine.NormalizeDirectWebsite("198.51.100.0/24", out normCidr, out normVal) &&
+                    normCidr && normVal == "198.51.100.0/24", "normalize IPv4 CIDR");
+                Check(!ProxyEngine.NormalizeDirectWebsite("bad,DIRECT", out normCidr, out normVal) &&
+                    !ProxyEngine.NormalizeDirectWebsite("nodot", out normCidr, out normVal) &&
+                    !ProxyEngine.NormalizeDirectWebsite("has space.com", out normCidr, out normVal), "reject malformed whitelist inputs");
+
+                using (var mockUs = new MockUpstreamProxy("US"))
+                using (var mockJp = new MockUpstreamProxy("JP"))
+                {
+                    var loopYaml = Path.Combine(AppMeta.BaseDir, "loop-verify.yaml");
+                    File.WriteAllText(loopYaml,
+                        "proxies:\n" +
+                        "  - {name: 'US Mock', server: 127.0.0.1, type: http, port: " + mockUs.Port + "}\n" +
+                        "  - {name: 'JP Mock', server: 127.0.0.1, type: http, port: " + mockJp.Port + "}\n");
+                    Check(engine.ImportSource("local_file", loopYaml, 0, "loop-fixture") == "", "loop fixture core reload");
+                    Check(GroupNow("GPT-Direct", "US Mock") && GroupNow("Gemini-Direct", "JP Mock") && GroupNow("Browser-JP-Direct", "JP Mock"), "loop fixture initial groups");
+
+                    var api = new ApiServer(engine, guard, () => { });
+                    api.Start();
+                    try
+                    {
+                        // Run 2 full end-to-end verification cycles over REAL isolated Mihomo + ApiServer
+                        for (int cycle = 1; cycle <= 2; cycle++)
+                        {
+                            // 1) Baseline data-plane: all routes go through their fixed Mock VPN nodes
+                            Check(ProxyHttpGet("http://chatgpt.com/ping") == "VIA_VPN:US", "cycle " + cycle + " baseline GPT -> US VPN");
+                            Check(ProxyHttpGet("http://claude.ai/ping") == "VIA_VPN:US", "cycle " + cycle + " baseline claude.ai -> US VPN");
+                            Check(ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:JP", "cycle " + cycle + " baseline Gemini -> JP VPN");
+                            Check(ProxyHttpGet("http://example.org/ping") == "VIA_VPN:JP", "cycle " + cycle + " baseline example.org -> JP VPN");
+
+                            // 2) Add websites (both General-Proxy site & explicit VPN-rule site!) to direct whitelist via live HTTP API -> bypasses ALL VPN channels!
+                            string addRes = ApiPost("/api/direct-websites", "{\"action\":\"add\",\"domain\":\"https://example.org/page?a=1#frag\",\"note\":\"loop\"}");
+                            Check(addRes.Contains("\"ok\":true") && addRes.Contains("example.org"), "cycle " + cycle + " API add whitelist example.org");
+                            string addRes2 = ApiPost("/api/direct-websites", "{\"action\":\"add\",\"domain\":\"claude.ai\",\"note\":\"override-gpt\"}");
+                            Check(addRes2.Contains("\"ok\":true") && addRes2.Contains("claude.ai"), "cycle " + cycle + " API add whitelist claude.ai");
+                            string cfgWl = File.ReadAllText(AppMeta.ConfigPath);
+                            int idxWl = cfgWl.IndexOf("DOMAIN-SUFFIX,example.org,DIRECT");
+                            int idxProc = cfgWl.IndexOf("PROCESS-NAME,");
+                            Check(idxWl > 0 && idxProc > idxWl, "cycle " + cycle + " whitelist precedes PROCESS-NAME");
+                            ValidateTun(cfgWl, "antigravity");
+                            ValidateTun(cfgWl, "global");
+
+                            mockJp.ClearHosts(); mockUs.ClearHosts();
+                            string directResp = ProxyHttpGet("http://example.org/ping");
+                            string directResp2 = ProxyHttpGet("http://claude.ai/ping");
+                            Check(directResp != "VIA_VPN:JP" && directResp != "VIA_VPN:US" &&
+                                directResp2 != "VIA_VPN:US" && directResp2 != "VIA_VPN:JP" &&
+                                !mockJp.SawHost("example.org") && !mockUs.SawHost("example.org") &&
+                                !mockJp.SawHost("claude.ai") && !mockUs.SawHost("claude.ai"),
+                                "cycle " + cycle + " whitelisted sites bypass all VPN nodes");
+                            // Other sites still route through VPN unaffected
+                            Check(ProxyHttpGet("http://chatgpt.com/ping") == "VIA_VPN:US" &&
+                                ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:JP", "cycle " + cycle + " non-whitelisted traffic unaffected");
+
+                            // 3) Remove websites from whitelist -> immediately resumes VPN routing!
+                            Check(ApiPost("/api/direct-websites", "{\"action\":\"delete\",\"domain\":\"example.org\"}").Contains("\"ok\":true"), "cycle " + cycle + " API delete whitelist example.org");
+                            Check(ApiPost("/api/direct-websites", "{\"action\":\"delete\",\"domain\":\"claude.ai\"}").Contains("\"ok\":true"), "cycle " + cycle + " API delete whitelist claude.ai");
+                            Check(ProxyHttpGet("http://example.org/ping") == "VIA_VPN:JP" &&
+                                ProxyHttpGet("http://claude.ai/ping") == "VIA_VPN:US", "cycle " + cycle + " removed whitelist sites return to VPN");
+
+                            // 4) Disconnect ONLY GPT-Direct -> GPT bypasses VPN, Gemini & General stay on VPN!
+                            string gptOff = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"GPT-Direct\",\"bypass_direct\":true}");
+                            Check(gptOff.Contains("\"ok\":true") && GroupNow("GPT-Direct", "DIRECT") &&
+                                GroupNow("Gemini-Direct", "JP Mock") && GroupNow("Browser-JP-Direct", "JP Mock"), "cycle " + cycle + " GPT bypassed alone");
+                            Check(engine.SelectNode("GPT-Direct", "US Mock") != "", "cycle " + cycle + " SelectNode blocked while bypassed");
+                            mockUs.ClearHosts();
+                            string gptDirectResp = ProxyHttpGet("http://chatgpt.com/ping");
+                            Check(gptDirectResp != "VIA_VPN:US" && !mockUs.SawHost("chatgpt.com"), "cycle " + cycle + " GPT traffic leaves VPN when bypassed");
+                            Check(ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:JP", "cycle " + cycle + " Gemini unaffected while GPT bypassed");
+                            Check(ApiGet("/api/status").Contains("\"bypass_direct\":true"), "cycle " + cycle + " status reports bypass_direct=true");
+
+                            // 5) Reconnect GPT-Direct -> restores exact remembered US Mock node & traffic resumes VPN!
+                            string gptOn = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"GPT-Direct\",\"bypass_direct\":false}");
+                            Check(gptOn.Contains("\"ok\":true") && GroupNow("GPT-Direct", "US Mock"), "cycle " + cycle + " GPT reconnected with remembered node");
+                            Check(ProxyHttpGet("http://chatgpt.com/ping") == "VIA_VPN:US", "cycle " + cycle + " GPT traffic back on US VPN");
+
+                            // 6) Disconnect ONLY Gemini-Direct -> Gemini bypasses VPN, GPT stays on US VPN!
+                            string gemOff = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"Gemini-Direct\",\"bypass_direct\":true}");
+                            Check(gemOff.Contains("\"ok\":true") && GroupNow("Gemini-Direct", "DIRECT") && GroupNow("GPT-Direct", "US Mock"), "cycle " + cycle + " Gemini bypassed alone");
+                            mockJp.ClearHosts();
+                            string gemDirectResp = ProxyHttpGet("http://gemini.google.com/ping");
+                            Check(gemDirectResp != "VIA_VPN:JP" && !mockJp.SawHost("gemini.google.com"), "cycle " + cycle + " Gemini traffic leaves VPN when bypassed");
+                            Check(ProxyHttpGet("http://chatgpt.com/ping") == "VIA_VPN:US", "cycle " + cycle + " GPT unaffected while Gemini bypassed");
+                            string gemOn = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"Gemini-Direct\",\"bypass_direct\":false}");
+                            Check(gemOn.Contains("\"ok\":true") && GroupNow("Gemini-Direct", "JP Mock") &&
+                                ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:JP", "cycle " + cycle + " Gemini reconnected cleanly");
+
+                            // 7) Disconnect ONLY Browser-JP-Direct -> Browser is DIRECT while General-Proxy, GPT, Gemini stay on VPN!
+                            string brOff = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"Browser-JP-Direct\",\"bypass_direct\":true}");
+                            Check(brOff.Contains("\"ok\":true") && GroupNow("Browser-JP-Direct", "DIRECT") &&
+                                GroupNow("General-Proxy", "JP Mock") && GroupNow("GPT-Direct", "US Mock") && GroupNow("Gemini-Direct", "JP Mock"),
+                                "cycle " + cycle + " Browser bypassed without affecting General/GPT/Gemini");
+                            Check(ProxyHttpGet("http://example.net/ping") == "VIA_VPN:JP", "cycle " + cycle + " General-Proxy stays on VPN while Browser bypassed");
+                            string brOn = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"Browser-JP-Direct\",\"bypass_direct\":false}");
+                            Check(brOn.Contains("\"ok\":true") && GroupNow("Browser-JP-Direct", "JP Mock"), "cycle " + cycle + " Browser reconnected cleanly");
+                        }
+                    }
+                    finally { api.Stop(); }
+                }
             }
             finally { listener.Stop(); }
             return 0;

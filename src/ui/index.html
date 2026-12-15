@@ -385,6 +385,17 @@
   .route-card.state-slow { border-top-color: var(--orange); }
   .route-card.state-bad { border-top-color: var(--red); }
   .route-card.state-idle { border-top-color: var(--border-strong); }
+  .route-card.state-bypass { border-top-color: var(--orange); border-style: dashed; }
+  .bypass-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 9px;
+    background: var(--orange-tint); border: 1px solid var(--orange-border);
+    color: var(--orange-text); font-size: 11.5px; font-weight: 580; line-height: 1.45;
+  }
+  .wl-domain-cell {
+    display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 620; color: var(--text);
+  }
 
   .rc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .rc-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -819,7 +830,7 @@
         <span id="routeSummary" class="layer-pill green">检测中</span>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <span class="sec-hint">在卡片内直接修改锁定国家、切换同国线路或清理卡顿</span>
+        <span class="sec-hint">可修改锁定国家、切换同国线路、清卡顿，或单独断开某个套组代理直连本机原网络</span>
         <button class="btn btn-tinted btn-sm" onclick="openAddLineModal()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>新增自定义专线</span>
@@ -841,6 +852,11 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
             <span>应用分流规则</span>
             <span class="seg-count" id="cntRules">0</span>
+          </button>
+          <button class="seg-btn" id="seg-whitelist" onclick="switchTab('whitelist')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span>网站直连白名单</span>
+            <span class="seg-count" id="cntWhitelist">0</span>
           </button>
           <button class="seg-btn" id="seg-conns" onclick="switchTab('conns')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
@@ -892,6 +908,35 @@
           <button class="btn btn-danger-soft btn-sm" id="btnRepairBar" onclick="repairBlockedRules()" style="display:none">一键修复失效规则</button>
           <button class="btn btn-ghost btn-sm" onclick="resetDefaultRules()">恢复默认软件规则</button>
         </div>
+      </div>
+    </div>
+
+    <!-- TAB 1.5: Direct Website Whitelist -->
+    <div class="tab-pane hidden" id="pane-whitelist">
+      <div class="composer-bar">
+        <input class="mac-input" style="flex:1.6;min-width:220px" type="text" id="inpWlDomain" placeholder="输入域名或粘贴网址（如 example.com、https://pan.baidu.com 或 IP）" onkeydown="if(event.key==='Enter')addDirectWebsite()">
+        <input class="mac-input note" type="text" id="inpWlNote" placeholder="备注（可选，如 公司内网 / 网银）" onkeydown="if(event.key==='Enter')addDirectWebsite()">
+        <button class="btn btn-primary" onclick="addDirectWebsite()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>加入白名单</span>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="mac-table">
+          <thead>
+            <tr>
+              <th style="width:38%">直连网站 / IP（不走任何 VPN）</th>
+              <th style="width:22%">生效范围</th>
+              <th style="width:24%">备注</th>
+              <th style="width:16%;text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="whitelistBody"></tbody>
+        </table>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:9px;padding:0 2px;gap:8px;flex-wrap:wrap">
+        <span class="sec-hint">白名单优先级高于所有软件分流与 VPN 规则：加入后的网站直接走电脑原网络，不经过任何代理通道，增删后立即生效。</span>
+        <button class="btn btn-ghost btn-sm" id="btnClearWhitelist" style="display:none" onclick="clearDirectWebsites()">清空全部白名单</button>
       </div>
     </div>
 
@@ -1230,10 +1275,10 @@ function setTheme(theme, notify) {
   return appearanceQueue;
 }
 
-/* Segmented Tabs (3 clean tabs only!) */
+/* Segmented Tabs */
 function switchTab(name) {
   activeTab = name;
-  ['rules', 'conns', 'logs'].forEach(t => {
+  ['rules', 'whitelist', 'conns', 'logs'].forEach(t => {
     document.getElementById('seg-' + t).classList.toggle('active', t === name);
     document.getElementById('pane-' + t).classList.toggle('hidden', t !== name);
   });
@@ -1331,6 +1376,9 @@ function renderTargetBadge(target, isBlocked) {
   const lines = (latestStatus && latestStatus.route_lines) || [];
   const line = lines.find(l => l.id.toLowerCase() === String(target || '').toLowerCase());
   if (line) {
+    if (line.bypass_direct) {
+      return `<span class="target-badge">${flagSvg(line.country)}<span>${esc(line.name)}</span><span class="target-country-tag" style="background:var(--orange-tint);color:var(--orange-text)">已断开·直连本机</span></span>`;
+    }
     if (latestStatus.source_type === 'local_port') {
       return `<span class="target-badge">${esc(line.name)} · 本地上游</span>`;
     }
@@ -1350,14 +1398,19 @@ function renderRouteCards() {
   const lines = (latestStatus && latestStatus.route_lines) || [];
   const grid = document.getElementById('routesGrid');
   const local = latestStatus.source_type === 'local_port';
-  const okLines = lines.filter(l => l.ok && l.node !== 'REJECT').length;
+  const bypassLines = lines.filter(l => !!l.bypass_direct).length;
+  const activeVpnLines = lines.filter(l => !l.bypass_direct);
+  const okLines = activeVpnLines.filter(l => l.ok && l.node !== 'REJECT').length;
   const sumEl = document.getElementById('routeSummary');
   if (latestStatus.paused) {
     sumEl.className = 'layer-pill warn';
     sumEl.textContent = '代理已关闭';
-  } else if (lines.some(l => l.node === 'REJECT') || (lines.length && okLines === 0 && latestStatus.last_probe)) {
+  } else if (activeVpnLines.some(l => l.node === 'REJECT') || (activeVpnLines.length && okLines === 0 && latestStatus.last_probe)) {
     sumEl.className = 'layer-pill bad';
-    sumEl.textContent = okLines + ' / ' + lines.length + ' 连通 · 需关注';
+    sumEl.textContent = okLines + ' / ' + activeVpnLines.length + ' 连通 · 需关注';
+  } else if (bypassLines > 0) {
+    sumEl.className = 'layer-pill warn';
+    sumEl.textContent = activeVpnLines.length + ' 组走代理 · ' + bypassLines + ' 组已断开直连';
   } else {
     sumEl.className = 'layer-pill green';
     sumEl.textContent = okLines + ' / ' + lines.length + ' 连通正常';
@@ -1376,15 +1429,18 @@ function renderRouteCards() {
   lastSig['routeCards'] = sig;
 
   grid.innerHTML = lines.map(l => {
+    const bypassed = !!l.bypass_direct;
     let badgeCls = 'latency-pill idle', badgeText = '检测中', cardState = 'state-idle';
-    if (l.ok === true) {
+    if (bypassed) {
+      badgeCls = 'latency-pill slow'; badgeText = '已断开·直连'; cardState = 'state-bypass';
+    } else if (l.ok === true) {
       if (l.ms && l.ms > 1500) { badgeCls = 'latency-pill slow'; cardState = 'state-slow'; }
       else { badgeCls = 'latency-pill'; cardState = ''; }
       badgeText = l.ms ? (l.ms + ' ms') : '连通';
     } else if (l.ok === false) {
       badgeCls = 'latency-pill bad'; badgeText = '超时·未换IP'; cardState = 'state-bad';
     }
-    const blocked = l.node === 'REJECT';
+    const blocked = !bypassed && l.node === 'REJECT';
     if (blocked) { badgeCls = 'latency-pill bad'; badgeText = '已阻止'; cardState = 'state-bad'; }
     if (latestStatus.paused) { badgeCls = 'latency-pill idle'; badgeText = '已关闭'; cardState = 'state-idle'; }
 
@@ -1395,17 +1451,27 @@ function renderRouteCards() {
 
     const fixed = latestStatus.line_exits?.[l.id] || '';
     const count = (l.options || []).filter(o => o !== 'REJECT').length;
-    const tierBadge = blocked
-      ? '<span class="node-tier bad">需重选</span>'
-      : l.node_tier === 'core'
-        ? '<span class="node-tier">优选</span>'
-        : '';
+    const tierBadge = bypassed
+      ? '<span class="node-tier edge">直连原网络</span>'
+      : blocked
+        ? '<span class="node-tier bad">需重选</span>'
+        : l.node_tier === 'core'
+          ? '<span class="node-tier">优选</span>'
+          : '';
 
     const nodeOptsHtml = (l.options || []).map(opt => {
       if (opt === 'REJECT') return '<option value="" disabled selected>原节点不可用，请手动选择</option>';
       const sel = (opt === l.node) ? ' selected' : '';
       return `<option value="${esc(opt)}"${sel}>${esc(opt)}</option>`;
     }).join('');
+
+    const bypassBtnHtml = bypassed
+      ? `<button class="btn btn-primary btn-xs" title="重新接上出口稳定器通道（恢复原固定节点）" onclick="toggleLineBypass(${jsArg(l.id)}, ${jsArg(l.name)}, false, this)">接上代理</button>`
+      : `<button class="btn btn-xs" style="color:var(--orange-text);border-color:var(--orange-border);background:var(--orange-tint)" title="单独断开此套组代理，让它直连电脑原网络，不影响其他套组" onclick="toggleLineBypass(${jsArg(l.id)}, ${jsArg(l.name)}, true, this)">断开代理</button>`;
+
+    const bypassBannerHtml = bypassed
+      ? `<div class="bypass-banner"><span>当前已断开此组代理，独自走本机原网络（已记住：${esc(l.node || l.country_name)}）</span></div>`
+      : '';
 
     return `
       <article class="route-card ${cardState}">
@@ -1419,9 +1485,11 @@ function renderRouteCards() {
           </div>
           <div class="rc-top-right">
             <span class="${badgeCls}"><span class="latency-dot"></span>${esc(badgeText)}</span>
+            ${bypassBtnHtml}
             ${l.builtin ? '' : `<button class="btn btn-danger-soft btn-xs" title="删除自定义专线" onclick="deleteRouteLine(${jsArg(l.id)}, ${jsArg(l.name)})">×</button>`}
           </div>
         </div>
+        ${bypassBannerHtml}
 
         <div class="inline-field">
           <div class="inline-field-label">
@@ -1433,7 +1501,7 @@ function renderRouteCards() {
           </div>
           <div class="country-row">
             ${local ? '' : flagSvg(l.country)}
-            <select class="mac-select card-country-sel" ${local ? 'disabled title="本地端口模式下由上游客户端决定出口，请在第 01 步选择具体订阅以按国家锁定"' : ''}
+            <select class="mac-select card-country-sel" ${(local || bypassed) ? ('disabled title="' + (bypassed ? '当前已断开此组代理，点击「接上代理」后可修改' : '本地端口模式下由上游客户端决定出口，请在第 01 步选择具体订阅以按国家锁定') + '"') : ''}
               onchange="changeLineCountry(${jsArg(l.id)}, ${jsArg(l.name)}, this.value, this)">
               ${local ? '<option selected>本地上游端口（请在第 01 步选订阅）</option>' : buildActiveCountryOptionsHtml(l.country)}
             </select>
@@ -1446,13 +1514,13 @@ function renderRouteCards() {
             ${tierBadge}
           </div>
           <div class="rc-controls">
-            <select class="mac-select card-node-sel" aria-label="${esc(l.name)}节点" title="${esc(l.node)}"
+            <select class="mac-select card-node-sel" aria-label="${esc(l.name)}节点" title="${esc(l.node)}" ${bypassed ? 'disabled' : ''}
               onchange="this.value === '__reset_exit__' ? clearLineExit(${jsArg(l.id)}, this) : selectNode(${jsArg(l.id)}, this.value)">
               ${fixed ? '<option value="" selected disabled>独立覆盖出口（建议切回当前订阅）</option><option value="__reset_exit__">恢复跟随当前第 01 步订阅</option>'
                 : local ? '<option selected>' + esc(latestStatus.independent_node || latestStatus.source_label || '本地上游') + '</option>'
                 : nodeOptsHtml}
             </select>
-            <button class="btn" title="仅清理此线路卡顿旧连接，绝不改变固定 IP" onclick="resetConn(${jsArg(l.id)}, ${jsArg(l.name)})">
+            <button class="btn" ${bypassed ? 'disabled title="当前已断开此组代理（直连本机网络）"' : 'title="仅清理此线路卡顿旧连接，绝不改变固定 IP"'} onclick="resetConn(${jsArg(l.id)}, ${jsArg(l.name)})">
               <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               <span>清卡顿</span>
             </button>
@@ -1460,6 +1528,34 @@ function renderRouteCards() {
         </div>
       </article>`;
   }).join('');
+}
+
+async function toggleLineBypass(id, name, bypassDirect, el) {
+  if (el) el.disabled = true;
+  showToast(bypassDirect
+    ? ('正在单独断开「' + name + '」代理，切换为直连本机原网络...')
+    : ('正在重新接上「' + name + '」出口稳定器通道...'));
+  try {
+    const r = await request('/api/route-lines', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set_bypass', id: id, bypass_direct: !!bypassDirect })
+    });
+    const d = await r.json();
+    if (d.ok) {
+      lastSig = {};
+      showToast(bypassDirect
+        ? ('已断开「' + name + '」代理，现直连本机原网络（其他套组不受影响）')
+        : ('已重新接上「' + name + '」代理，已恢复原固定出口节点'));
+    } else {
+      showToast('切换失败：' + (d.error || '未知错误'));
+    }
+  } catch (e) {
+    showToast('请求失败，请重试');
+  } finally {
+    if (el) el.disabled = false;
+    lastSig = {};
+    await refresh();
+  }
 }
 
 async function changeLineCountry(id, name, country, el) {
@@ -1654,10 +1750,104 @@ async function repairBlockedRules() {
   } else showToast('修复失败：' + (d.error || '未知错误'));
 }
 
+/* Direct Website Whitelist Table */
+function renderWhitelist() {
+  const list = (latestStatus && latestStatus.direct_websites) || [];
+  const cntEl = document.getElementById('cntWhitelist');
+  if (cntEl) cntEl.textContent = list.length;
+  const clearBtn = document.getElementById('btnClearWhitelist');
+  if (clearBtn) clearBtn.style.display = list.length > 0 ? '' : 'none';
+
+  const sig = JSON.stringify(list);
+  if (lastSig['whitelistTable'] === sig) return;
+  lastSig['whitelistTable'] = sig;
+
+  const tbody = document.getElementById('whitelistBody');
+  if (!tbody) return;
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">暂无白名单网站。在上方输入域名或粘贴网址，加入后将始终走电脑原网络直连。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = list.map(item => {
+    const dom = item.domain || '';
+    const isCidr = dom.indexOf('/') >= 0;
+    return `
+      <tr>
+        <td>
+          <span class="wl-domain-cell">
+            <span>${esc(dom)}</span>
+            <span class="layer-pill green">直连原网络</span>
+          </span>
+        </td>
+        <td style="color:var(--text-2)">${isCidr ? 'IPv4 / 网段直连' : '主域名及全部子域名'}</td>
+        <td style="color:var(--text-2)">${esc(item.note || '—')}</td>
+        <td style="text-align:right">
+          <button class="btn btn-danger-soft btn-sm" onclick="removeDirectWebsite(${jsArg(dom)})">删除</button>
+        </td>
+      </tr>`;
+  }).join('');
+}
+
+async function addDirectWebsite(domainOverride, noteOverride) {
+  const domEl = document.getElementById('inpWlDomain');
+  const noteEl = document.getElementById('inpWlNote');
+  const domain = (domainOverride != null ? String(domainOverride) : (domEl ? domEl.value : '')).trim();
+  const note = (noteOverride != null ? String(noteOverride) : (noteEl ? noteEl.value : '')).trim();
+  if (!domain) { showToast('请输入需要直连的网站域名或网址（如 example.com）'); return; }
+  showToast('正在加入直连白名单并热重载...');
+  const r = await request('/api/direct-websites', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'add', domain: domain, note: note })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    if (domainOverride == null && domEl) domEl.value = '';
+    if (noteOverride == null && noteEl) noteEl.value = '';
+    lastSig = {};
+    showToast('已加入白名单（直连原网络）：' + ((d.added && d.added.domain) || domain));
+    await refresh();
+  } else {
+    showToast(d.error || '添加白名单失败');
+  }
+}
+
+async function removeDirectWebsite(domain) {
+  showToast('正在移出直连白名单并热重载...');
+  const r = await request('/api/direct-websites', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', domain: domain })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast('已移出直连白名单：' + domain);
+    await refresh();
+  } else {
+    showToast(d.error || '移出白名单失败');
+  }
+}
+
+async function clearDirectWebsites() {
+  if (!confirm('确定清空全部网站直连白名单吗？清空后这些网站将恢复按原分流规则走代理或国内直连。')) return;
+  const r = await request('/api/direct-websites', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'clear' })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast('已清空网站直连白名单');
+    await refresh();
+  } else {
+    showToast(d.error || '清空失败');
+  }
+}
+
 /* Connections Table */
 function renderConns() {
   const conns = (latestStatus && latestStatus.conns) || [];
   document.getElementById('cntConns').textContent = conns.length;
+  const wlSet = new Set(((latestStatus && latestStatus.direct_websites) || []).map(x => String(x.domain || '').toLowerCase()));
   const kw = (document.getElementById('connFilter').value || '').trim().toLowerCase();
   const filtered = kw
     ? conns.filter(c => (c.proc + ' ' + c.host + ' ' + c.chain).toLowerCase().includes(kw))
@@ -1667,7 +1857,14 @@ function renderConns() {
     : (`展示最近 ${conns.length} 条活跃连接`);
 
   document.getElementById('connsBody').innerHTML = filtered.length
-    ? filtered.map(c => `<tr><td class="proc-cell">${esc(c.proc)}</td><td class="host-cell" title="${esc(c.host)}">${esc(c.host)}</td><td class="chain-cell">${esc(c.chain)}</td></tr>`).join('')
+    ? filtered.map(c => {
+        const bareHost = String(c.host || '').replace(/:\d+$/, '').trim().toLowerCase();
+        const canWl = bareHost.includes('.') && !bareHost.startsWith('127.') && !bareHost.startsWith('192.168.') && !bareHost.startsWith('10.') && !wlSet.has(bareHost);
+        const quickBtn = canWl
+          ? ` <button class="btn btn-ghost btn-xs" style="margin-left:6px;color:var(--green-text)" title="将此网站加入直连白名单（不走 VPN）" onclick="addDirectWebsite(${jsArg(bareHost)}, '从实时连接加入')">+直连</button>`
+          : '';
+        return `<tr><td class="proc-cell">${esc(c.proc)}</td><td class="host-cell" title="${esc(c.host)}">${esc(c.host)}${quickBtn}</td><td class="chain-cell">${esc(c.chain)}</td></tr>`;
+      }).join('')
     : '<tr><td colspan="3" class="empty-state">暂无匹配的活跃连接</td></tr>';
 }
 
@@ -1778,6 +1975,7 @@ async function refresh() {
     renderRouteCards();
     syncComposerTargets();
     renderAppRules(false);
+    renderWhitelist();
     renderConns();
     document.getElementById('logsPre').textContent = d.logs || '暂无日志';
 

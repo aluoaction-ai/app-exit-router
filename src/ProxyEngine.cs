@@ -109,6 +109,7 @@ namespace AppExitRouter
         public bool country_fallback = false;
         public string icon = "custom";
         public bool builtin = false;
+        public bool bypass_direct = false;
         public string node = "未配置";
         public string node_tier = "std";
         public string node_country = "";
@@ -267,6 +268,7 @@ namespace AppExitRouter
         private ProbeSnapshot _probe = new ProbeSnapshot();
         private Dictionary<string, ParsedNode> _nodeMap = new Dictionary<string, ParsedNode>(StringComparer.Ordinal);
         private Dictionary<string, bool> _groupFallbackMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, List<string>> _groupPools = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         private volatile bool _running = false;
         private Thread _watchdogThread;
         private Thread _probeThread;
@@ -2372,6 +2374,11 @@ namespace AppExitRouter
 
                 foreach (var line in _routerCfg.route_lines)
                 {
+                    if (line.bypass_direct)
+                    {
+                        writeGroup(line.id, new List<string> { "DIRECT" });
+                        continue;
+                    }
                     List<string> pool;
                     if (groupPools.TryGetValue(line.id, out pool) && pool.Count > 0)
                         writeGroup(line.id, pool);
@@ -2387,6 +2394,24 @@ namespace AppExitRouter
                 sb.AppendLine("  - \"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\"");
                 sb.AppendLine("  - \"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve\"");
                 sb.AppendLine("  - \"DOMAIN-SUFFIX,local,DIRECT\"");
+                if (_routerCfg.direct_websites != null && _routerCfg.direct_websites.Count > 0)
+                {
+                    sb.AppendLine("  # 1.5 User Direct Website Whitelist -> DIRECT (overrides all app & VPN rules)");
+                    var emittedDirect = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var dw in _routerCfg.direct_websites)
+                    {
+                        if (dw == null || string.IsNullOrWhiteSpace(dw.domain)) continue;
+                        bool isCidr;
+                        string norm;
+                        if (NormalizeDirectWebsite(dw.domain, out isCidr, out norm) && emittedDirect.Add(norm))
+                        {
+                            string ruleLine = isCidr
+                                ? ("IP-CIDR," + norm + ",DIRECT,no-resolve")
+                                : ("DOMAIN-SUFFIX," + norm + ",DIRECT");
+                            sb.AppendLine("  - " + YamlQuote(ruleLine));
+                        }
+                    }
+                }
                 sb.AppendLine("  # 2. Domestic China domains -> DIRECT");
                 if (hasGeoSite)
                 {
@@ -2408,7 +2433,7 @@ namespace AppExitRouter
                 foreach (var line in _routerCfg.route_lines) validTargets.Add(line.id);
                 foreach (var n in nodes) validTargets.Add(n.Name);
                 validTargets.UnionWith(available);
-                bool berryGroup = _routerCfg.route_lines.Any(l=>l.id == BrowserGroup && l.exit_id == Berry);
+                bool berryGroup = _routerCfg.route_lines.Any(l => l.id == BrowserGroup && !l.bypass_direct && l.exit_id == Berry);
 
                 var blockedApps = new List<string>();
                 foreach (var rule in _routerCfg.app_rules)
@@ -2444,6 +2469,7 @@ namespace AppExitRouter
 
                 _nodeMap = newNodeMap;
                 _groupFallbackMap = fallbackMap;
+                _groupPools = groupPools.ToDictionary(kv => kv.Key, kv => new List<string>(kv.Value), StringComparer.OrdinalIgnoreCase);
 
                 var initialLines = new List<RouteLineStatusDto>();
                 foreach (var line in _routerCfg.route_lines)
@@ -2491,14 +2517,15 @@ namespace AppExitRouter
                         country_fallback = fb,
                         icon = line.icon,
                         builtin = line.builtin,
+                        bypass_direct = line.bypass_direct,
                         node = curNode,
                         node_tier = hasCurMeta ? curMeta.Tier : DetectTier(curNode),
                         node_country = hasCurMeta ? curMeta.CountryCode : CountryCatalog.Detect(curNode).Code,
                         options = pool,
                         options_meta = optMetas,
                         same_country_count = pool.Count,
-                        ok = prevOk,
-                        ms = prevMs,
+                        ok = line.bypass_direct ? (bool?)true : prevOk,
+                        ms = line.bypass_direct ? (int?)null : prevMs,
                         bound_apps = bound
                     });
                 }
@@ -2675,10 +2702,13 @@ namespace AppExitRouter
         public void ApplySavedNodeSelections()
         {
             Dictionary<string, string> copy;
+            string generalBrowserNode = "";
             lock (_cfgLock)
             {
                 copy = new Dictionary<string, string>(_routerCfg.selected_nodes);
-                foreach (var line in _routerCfg.route_lines.Where(l=>!string.IsNullOrEmpty(l.exit_id))) copy.Remove(line.id);
+                copy.TryGetValue("Browser-JP-Direct", out generalBrowserNode);
+                foreach (var line in _routerCfg.route_lines.Where(l => !string.IsNullOrEmpty(l.exit_id) || l.bypass_direct))
+                    copy.Remove(line.id);
             }
             foreach (var kv in copy)
             {
@@ -2689,10 +2719,9 @@ namespace AppExitRouter
                 }
                 catch { }
             }
-            string browserNode;
-            if (copy.TryGetValue("Browser-JP-Direct", out browserNode) && !string.IsNullOrEmpty(browserNode))
+            if (!string.IsNullOrEmpty(generalBrowserNode))
             {
-                try { MihomoApi("/proxies/General-Proxy", "PUT", new { name = browserNode }, 2500); }
+                try { MihomoApi("/proxies/General-Proxy", "PUT", new { name = generalBrowserNode }, 2500); }
                 catch { }
             }
         }
@@ -2703,6 +2732,7 @@ namespace AppExitRouter
             {
                 var line = _routerCfg.route_lines.FirstOrDefault(r => r.id == group);
                 ParsedNode meta;
+                if (line != null && line.bypass_direct) return "该套组当前已断开代理（直连本机网络），请先点击「接上代理」";
                 if (line != null && !string.IsNullOrEmpty(line.exit_id)) return "请先恢复默认通道";
                 if (line == null || string.IsNullOrEmpty(node) || !_nodeMap.TryGetValue(node, out meta))
                     return "未知专线或节点";
@@ -2853,6 +2883,257 @@ namespace AppExitRouter
             return "";
         }
 
+        public string SetRouteLineBypass(string id, bool bypassDirect)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return "缺少专线 ID";
+            string targetId = id.Trim();
+            string resolvedId = targetId;
+            string err = ChangeConfig(() =>
+            {
+                var line = _routerCfg.route_lines.FirstOrDefault(r => r.id.Equals(targetId, StringComparison.OrdinalIgnoreCase));
+                if (line == null) return "未找到指定的流量套组: " + targetId;
+                resolvedId = line.id;
+                line.bypass_direct = bypassDirect;
+                Logger.Info("套组代理状态变更 [" + line.name + " / " + line.id + "] -> " + (bypassDirect ? "已断开代理（直连本机原网络）" : "已重新接上出口稳定器通道"));
+                return "";
+            }, false);
+            if (err == "")
+            {
+                CloseConnectionsByGroupExact(resolvedId);
+                ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
+            }
+            return err;
+        }
+
+        public static bool NormalizeDirectWebsite(string rawInput, out bool isCidr, out string normalized)
+        {
+            isCidr = false;
+            normalized = "";
+            if (string.IsNullOrWhiteSpace(rawInput)) return false;
+            string rawTrim = rawInput.Trim();
+            foreach (char c in rawTrim) if (char.IsControl(c)) return false;
+            if (rawTrim.IndexOfAny(new[] { ' ', '\t', ',', ';', '"', '\'' }) >= 0) return false;
+
+            // Check IPv4 CIDR first (e.g. 198.51.100.0/24) when rawInput has no URL scheme
+            if (rawTrim.IndexOf("://", StringComparison.Ordinal) < 0 && rawTrim.IndexOf('/') > 0)
+            {
+                var parts = rawTrim.Split('/');
+                IPAddress ipAddr;
+                int prefix;
+                if (parts.Length == 2 && IPAddress.TryParse(parts[0], out ipAddr) &&
+                    ipAddr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                    int.TryParse(parts[1], out prefix) && prefix >= 0 && prefix <= 32)
+                {
+                    isCidr = true;
+                    normalized = ipAddr.ToString() + "/" + prefix;
+                    return true;
+                }
+            }
+
+            string s = rawTrim;
+            int schemeIdx = s.IndexOf("://", StringComparison.Ordinal);
+            if (schemeIdx >= 0) s = s.Substring(schemeIdx + 3);
+            int slashIdx = s.IndexOfAny(new[] { '/', '?', '#' });
+            if (slashIdx >= 0) s = s.Substring(0, slashIdx);
+            int atIdx = s.LastIndexOf('@');
+            if (atIdx >= 0) s = s.Substring(atIdx + 1);
+            if (s.IndexOf('#') >= 0) return false;
+
+            // Strip optional :port (IPv4 or hostname)
+            int colonIdx = s.LastIndexOf(':');
+            if (colonIdx > 0 && s.IndexOf(':') == colonIdx)
+            {
+                int portNum;
+                if (int.TryParse(s.Substring(colonIdx + 1), out portNum) && portNum > 0 && portNum <= 65535)
+                    s = s.Substring(0, colonIdx);
+            }
+
+            while (s.StartsWith("*.", StringComparison.Ordinal)) s = s.Substring(2);
+            s = s.Trim('.');
+            if (string.IsNullOrEmpty(s) || s.Length > 253) return false;
+
+            // Plain IPv4 -> /32 CIDR
+            IPAddress plainIp;
+            if (IPAddress.TryParse(s, out plainIp))
+            {
+                if (plainIp.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+                isCidr = true;
+                normalized = plainIp.ToString() + "/32";
+                return true;
+            }
+
+            // Domain name (supports IDN punycode)
+            try
+            {
+                var idn = new IdnMapping();
+                s = idn.GetAscii(s).ToLowerInvariant();
+            }
+            catch { return false; }
+
+            if (s.Length > 253 || !s.Contains(".")) return false;
+            if (!Regex.IsMatch(s, @"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"))
+                return false;
+
+            normalized = s;
+            return true;
+        }
+
+        public List<DirectWebsiteRule> GetDirectWebsitesCopy()
+        {
+            lock (_cfgLock)
+            {
+                return Copy(_routerCfg.direct_websites ?? new List<DirectWebsiteRule>());
+            }
+        }
+
+        public string AddDirectWebsite(string rawInput, string note, out DirectWebsiteRule added)
+        {
+            added = null;
+            bool isCidr;
+            string norm;
+            if (!NormalizeDirectWebsite(rawInput, out isCidr, out norm))
+                return "请输入有效的网站域名、网址或 IPv4/CIDR（如 example.com 或 https://pan.baidu.com）";
+
+            string cleanNote = (note ?? "").Trim();
+            if (cleanNote.Length > 80) cleanNote = cleanNote.Substring(0, 80);
+            DirectWebsiteRule created = null;
+            string err = ChangeConfig(() =>
+            {
+                if (_routerCfg.direct_websites == null) _routerCfg.direct_websites = new List<DirectWebsiteRule>();
+                var existing = _routerCfg.direct_websites.FirstOrDefault(x => x != null && x.domain.Equals(norm, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    if (!string.IsNullOrEmpty(cleanNote)) existing.note = cleanNote;
+                    created = existing;
+                }
+                else
+                {
+                    created = new DirectWebsiteRule { domain = norm, note = cleanNote };
+                    _routerCfg.direct_websites.Insert(0, created);
+                }
+                Logger.Info("已加入网站直连白名单: " + norm + " -> DIRECT");
+                return "";
+            }, false);
+            if (err == "")
+            {
+                added = created;
+                CloseConnectionsByDomain(norm);
+            }
+            return err;
+        }
+
+        public string RemoveDirectWebsite(string domain)
+        {
+            if (string.IsNullOrWhiteSpace(domain)) return "缺少白名单域名";
+            string target = domain.Trim();
+            string removedDomain = target;
+            string err = ChangeConfig(() =>
+            {
+                if (_routerCfg.direct_websites == null) return "白名单为空";
+                var existing = _routerCfg.direct_websites.FirstOrDefault(x => x != null && x.domain.Equals(target, StringComparison.OrdinalIgnoreCase));
+                if (existing == null) return "未找到该白名单网站: " + target;
+                removedDomain = existing.domain;
+                _routerCfg.direct_websites.Remove(existing);
+                Logger.Info("已从网站直连白名单移除: " + removedDomain);
+                return "";
+            }, false);
+            if (err == "") CloseConnectionsByDomain(removedDomain);
+            return err;
+        }
+
+        public string ClearDirectWebsites()
+        {
+            var oldDomains = GetDirectWebsitesCopy().Select(x => x.domain).ToList();
+            string err = ChangeConfig(() =>
+            {
+                _routerCfg.direct_websites = new List<DirectWebsiteRule>();
+                Logger.Info("已清空网站直连白名单");
+                return "";
+            }, false);
+            if (err == "")
+            {
+                foreach (var d in oldDomains) CloseConnectionsByDomain(d);
+            }
+            return err;
+        }
+
+        public int CloseConnectionsByGroupExact(string groupId)
+        {
+            if (string.IsNullOrWhiteSpace(groupId)) return 0;
+            try
+            {
+                string raw = MihomoApi("/connections", "GET", null, 3000);
+                var obj = Json.DeserializeObject(raw) as Dictionary<string, object>;
+                if (obj == null || !obj.ContainsKey("connections") || !(obj["connections"] is object[])) return 0;
+                int closed = 0;
+                foreach (object item in (object[])obj["connections"])
+                {
+                    var c = item as Dictionary<string, object>;
+                    if (c == null) continue;
+                    string id = c.ContainsKey("id") ? Convert.ToString(c["id"]) : "";
+                    bool hit = false;
+                    if (c.ContainsKey("chains") && c["chains"] is object[])
+                    {
+                        foreach (object ch in (object[])c["chains"])
+                        {
+                            if (Convert.ToString(ch).Equals(groupId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (hit && !string.IsNullOrEmpty(id))
+                    {
+                        try { MihomoApi("/connections/" + id, "DELETE", null, 1500); closed++; }
+                        catch { }
+                    }
+                }
+                return closed;
+            }
+            catch { return 0; }
+        }
+
+        public int CloseConnectionsByDomain(string domainOrCidr)
+        {
+            if (string.IsNullOrWhiteSpace(domainOrCidr)) return 0;
+            try
+            {
+                string raw = MihomoApi("/connections", "GET", null, 3000);
+                var obj = Json.DeserializeObject(raw) as Dictionary<string, object>;
+                if (obj == null || !obj.ContainsKey("connections") || !(obj["connections"] is object[])) return 0;
+                string needle = domainOrCidr.Trim().ToLowerInvariant();
+                string ipOnly = needle.Contains("/") ? needle.Split('/')[0] : "";
+                int closed = 0;
+                foreach (object item in (object[])obj["connections"])
+                {
+                    var c = item as Dictionary<string, object>;
+                    if (c == null) continue;
+                    string id = c.ContainsKey("id") ? Convert.ToString(c["id"]) : "";
+                    var meta = c.ContainsKey("metadata") ? c["metadata"] as Dictionary<string, object> : null;
+                    if (meta == null || string.IsNullOrEmpty(id)) continue;
+                    string host = meta.ContainsKey("host") ? Convert.ToString(meta["host"]).Trim().ToLowerInvariant() : "";
+                    string destIp = meta.ContainsKey("destinationIP") ? Convert.ToString(meta["destinationIP"]).Trim().ToLowerInvariant() : "";
+                    bool hit = false;
+                    if (!string.IsNullOrEmpty(ipOnly))
+                    {
+                        if (destIp == ipOnly || host == ipOnly) hit = true;
+                    }
+                    else if (!string.IsNullOrEmpty(host))
+                    {
+                        if (host == needle || host.EndsWith("." + needle, StringComparison.Ordinal)) hit = true;
+                    }
+                    if (hit)
+                    {
+                        try { MihomoApi("/connections/" + id, "DELETE", null, 1500); closed++; }
+                        catch { }
+                    }
+                }
+                return closed;
+            }
+            catch { return 0; }
+        }
+
         public int CloseConnectionsByKey(string key)
         {
             if (string.IsNullOrWhiteSpace(key)) return 0;
@@ -2993,12 +3274,16 @@ namespace AppExitRouter
             int revision;
             List<RouteLineRule> linesCopy;
             List<AppRouteRule> rulesCopy;
+            Dictionary<string, string> selectedCopy;
+            Dictionary<string, List<string>> poolsCopy;
             lock (_cfgLock)
             {
                 StateStore.EnsureBuiltinRouteLines(_routerCfg);
                 revision = _revision;
                 linesCopy = Copy(_routerCfg.route_lines);
                 rulesCopy = Copy(_routerCfg.app_rules);
+                selectedCopy = new Dictionary<string, string>(_routerCfg.selected_nodes, StringComparer.OrdinalIgnoreCase);
+                poolsCopy = _groupPools.ToDictionary(kv => kv.Key, kv => new List<string>(kv.Value), StringComparer.OrdinalIgnoreCase);
             }
 
             var lineDtos = new List<RouteLineStatusDto>();
@@ -3009,17 +3294,29 @@ namespace AppExitRouter
             {
                 string now;
                 List<string> opts;
-                ReadGroupInfo(line.id, out now, out opts);
-
-                string probeUrl = string.IsNullOrWhiteSpace(line.probe_url) ? "https://www.gstatic.com/generate_204" : line.probe_url;
-                string cacheKey = now + "|" + probeUrl;
                 Tuple<bool, int?> res;
-                if (!probedCache.TryGetValue(cacheKey, out res))
+                if (line.bypass_direct)
                 {
-                    res = ProbeNodeDelay(now, probeUrl);
-                    probedCache[cacheKey] = res;
+                    if (!poolsCopy.TryGetValue(line.id, out opts)) opts = new List<string>();
+                    string remembered;
+                    if (!selectedCopy.TryGetValue(line.id, out remembered) || string.IsNullOrEmpty(remembered))
+                        remembered = opts.Count > 0 ? opts[0] : "未配置";
+                    now = remembered;
+                    res = Tuple.Create(true, (int?)null);
                 }
-                if (res.Item1) okCount++;
+                else
+                {
+                    ReadGroupInfo(line.id, out now, out opts);
+
+                    string probeUrl = string.IsNullOrWhiteSpace(line.probe_url) ? "https://www.gstatic.com/generate_204" : line.probe_url;
+                    string cacheKey = now + "|" + probeUrl;
+                    if (!probedCache.TryGetValue(cacheKey, out res))
+                    {
+                        res = ProbeNodeDelay(now, probeUrl);
+                        probedCache[cacheKey] = res;
+                    }
+                    if (res.Item1) okCount++;
+                }
 
                 ParsedNode nowMeta;
                 bool hasNowMeta = _nodeMap.TryGetValue(now, out nowMeta);
@@ -3051,6 +3348,7 @@ namespace AppExitRouter
                     country_fallback = isFallback,
                     icon = line.icon,
                     builtin = line.builtin,
+                    bypass_direct = line.bypass_direct,
                     node = now,
                     node_tier = hasNowMeta ? nowMeta.Tier : DetectTier(now),
                     node_country = hasNowMeta ? nowMeta.CountryCode : CountryCatalog.Detect(now).Code,
@@ -3068,7 +3366,7 @@ namespace AppExitRouter
             {
                 if (_revision != revision) return;
                 _probe.route_lines = lineDtos;
-                _probe.all_lines_down = (lineDtos.Any(l => l.node != "REJECT") && okCount == 0);
+                _probe.all_lines_down = (lineDtos.Any(l => !l.bypass_direct && l.node != "REJECT") && okCount == 0);
                 _probe.last_probe = DateTime.Now.ToString("HH:mm:ss");
 
                 var g = lineDtos.FirstOrDefault(x => x.id.Equals("GPT-Direct", StringComparison.OrdinalIgnoreCase));

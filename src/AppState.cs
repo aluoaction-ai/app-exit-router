@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.6.2";
+        public const string Version = "1.7.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -138,7 +138,14 @@ namespace AppExitRouter
         public string country = "JP";   // Locked country code (JP, US, SG, TW, KR, UK, DE, ...) or ANY
         public string icon = "custom";  // gpt | gemini | browser | custom
         public bool builtin = false;    // Built-in core lines cannot be deleted, but their country/name/node are fully editable
+        public bool bypass_direct = false; // True = manually disconnected from VPN (routes DIRECT via local ISP, preserving country & pinned node)
         public string probe_url = "";   // Read-only probe URL
+    }
+
+    public class DirectWebsiteRule
+    {
+        public string domain = "";
+        public string note = "";
     }
 
     public class AppRouteRule
@@ -166,6 +173,7 @@ namespace AppExitRouter
         public List<string> hidden_channels = new List<string>();
         public List<RouteLineRule> route_lines = new List<RouteLineRule>();
         public List<AppRouteRule> app_rules = new List<AppRouteRule>();
+        public List<DirectWebsiteRule> direct_websites = new List<DirectWebsiteRule>();
     }
 
     public static class StateStore
@@ -350,6 +358,7 @@ namespace AppExitRouter
                             if (cfg.hidden_channels == null) cfg.hidden_channels = new List<string>();
                             if (cfg.app_rules == null) cfg.app_rules = DefaultAppRules();
                             if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
+                            if (cfg.direct_websites == null) cfg.direct_websites = new List<DirectWebsiteRule>();
                             // Backfill active_source_id for v1.0/v1.1 configs
                             if (string.IsNullOrEmpty(cfg.active_source_id) && !string.IsNullOrEmpty(cfg.source_type))
                             {

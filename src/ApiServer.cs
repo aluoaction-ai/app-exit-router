@@ -301,6 +301,7 @@ namespace AppExitRouter
                         { "running_processes", GetRunningProcessesCached(false) },
                         { "last_probe", probe.last_probe },
                         { "app_rules", rcfg.app_rules },
+                        { "direct_websites", rcfg.direct_websites ?? new List<DirectWebsiteRule>() },
                         { "settings", settings },
                         { "update_info", _lastUpdateCheck },
                         { "conns", _engine.GetRecentConnections() },
@@ -451,6 +452,11 @@ namespace AppExitRouter
                         err = _engine.AddRouteLine(name, desc, country, node, out created);
                     else if (action == "delete")
                         err = _engine.DeleteRouteLine(id);
+                    else if (action == "set_bypass")
+                    {
+                        bool bypass = body.ContainsKey("bypass_direct") && Convert.ToBoolean(body["bypass_direct"]);
+                        err = _engine.SetRouteLineBypass(id, bypass);
+                    }
                     else
                         err = "不支持的操作类型: " + action;
 
@@ -460,6 +466,33 @@ namespace AppExitRouter
                         error = err,
                         created = created,
                         route_lines = _engine.GetProbeSnapshot().route_lines
+                    });
+                    return;
+                }
+
+                if (path == "/api/direct-websites" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string action = body.ContainsKey("action") ? Convert.ToString(body["action"]) : "";
+                    string domain = body.ContainsKey("domain") ? Convert.ToString(body["domain"]) : "";
+                    string note = body.ContainsKey("note") ? Convert.ToString(body["note"]) : "";
+                    string err = "";
+                    DirectWebsiteRule added = null;
+                    if (action == "add")
+                        err = _engine.AddDirectWebsite(domain, note, out added);
+                    else if (action == "delete")
+                        err = _engine.RemoveDirectWebsite(domain);
+                    else if (action == "clear")
+                        err = _engine.ClearDirectWebsites();
+                    else
+                        err = "不支持的操作类型: " + action;
+
+                    WriteJson(resp, new
+                    {
+                        ok = string.IsNullOrEmpty(err),
+                        error = err,
+                        added = added,
+                        direct_websites = _engine.GetDirectWebsitesCopy()
                     });
                     return;
                 }
