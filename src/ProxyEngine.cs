@@ -147,6 +147,8 @@ namespace AppExitRouter
         public bool active_quota_exhausted = false;
         public bool all_lines_down = false;
         public string source_warning = "";
+        public int secondary_node_count = 0;
+        public string secondary_warning = "";
         public string last_probe = "";
     }
 
@@ -267,6 +269,7 @@ namespace AppExitRouter
         private RouterConfig _routerCfg;
         private ProbeSnapshot _probe = new ProbeSnapshot();
         private Dictionary<string, ParsedNode> _nodeMap = new Dictionary<string, ParsedNode>(StringComparer.Ordinal);
+        private HashSet<string> _browserOnlyNodes = new HashSet<string>(StringComparer.Ordinal);
         private Dictionary<string, bool> _groupFallbackMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, List<string>> _groupPools = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         private volatile bool _running = false;
@@ -329,6 +332,8 @@ namespace AppExitRouter
                     active_quota_exhausted = _probe.active_quota_exhausted,
                     all_lines_down = _probe.all_lines_down,
                     source_warning = _probe.source_warning,
+                    secondary_node_count = _probe.secondary_node_count,
+                    secondary_warning = _probe.secondary_warning,
                     last_probe = _probe.last_probe
                 };
             }
@@ -1950,6 +1955,17 @@ namespace AppExitRouter
                 _routerCfg.subscription_url = subUrl ?? "";
                 _routerCfg.upstream_port = (type == "local_port") ? port : 0;
                 _routerCfg.source_label = string.IsNullOrWhiteSpace(label) ? newId : label;
+                if (!string.IsNullOrEmpty(_routerCfg.secondary_source_id) &&
+                    _routerCfg.secondary_source_id.Equals(newId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _routerCfg.secondary_source_id = "";
+                    _routerCfg.secondary_channel = "";
+                    _routerCfg.secondary_channel_name = "";
+                    _routerCfg.secondary_source_type = "";
+                    _routerCfg.secondary_source_path = "";
+                    _routerCfg.secondary_source_label = "";
+                    _routerCfg.secondary_sub_url = "";
+                }
 
                 // Restore previously remembered fixed nodes for THIS specific subscription (if any)
                 Dictionary<string, string> remembered;
@@ -2217,6 +2233,7 @@ namespace AppExitRouter
 
                 var byCountry = new Dictionary<string, List<ParsedNode>>(StringComparer.OrdinalIgnoreCase);
                 var newNodeMap = new Dictionary<string, ParsedNode>(StringComparer.Ordinal);
+                var newBrowserOnly = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var n in nodes)
                 {
                     newNodeMap[n.Name] = n;
@@ -2229,14 +2246,132 @@ namespace AppExitRouter
                     bucket.Add(n);
                 }
 
+                // Optional VPN Channel 2 (active when UserSettings.dual_vpn_channels == true)
+                var secondaryNodes = new List<ParsedNode>();
+                var secondaryByCountry = new Dictionary<string, List<ParsedNode>>(StringComparer.OrdinalIgnoreCase);
+                int secNodeCount = 0;
+                string secWarning = "";
+                bool dualEnabled = StateStore.LoadSettings().dual_vpn_channels;
+                bool secIsBlueberry = false;
+                if (dualEnabled && _routerCfg.source_type != "local_port" &&
+                    !string.IsNullOrWhiteSpace(_routerCfg.secondary_source_id) &&
+                    !_routerCfg.secondary_source_id.Equals(_routerCfg.active_source_id, StringComparison.OrdinalIgnoreCase))
+                {
+                    var secParsed = new ParsedYamlInfo();
+                    try
+                    {
+                        if (_routerCfg.secondary_source_type == "blueberry_dir" && !string.IsNullOrEmpty(_routerCfg.secondary_source_path) && Directory.Exists(_routerCfg.secondary_source_path))
+                        {
+                            secParsed = ExtractBlueberryNodesFromDir(_routerCfg.secondary_source_path);
+                            secIsBlueberry = true;
+                        }
+                        else if ((_routerCfg.secondary_source_type == "local_file" || _routerCfg.secondary_source_type == "subscription_url") &&
+                            !string.IsNullOrEmpty(_routerCfg.secondary_source_path) && File.Exists(_routerCfg.secondary_source_path))
+                        {
+                            secParsed = ExtractNodesAndHintsFromYaml(File.ReadAllText(_routerCfg.secondary_source_path, Encoding.UTF8));
+                        }
+                    }
+                    catch { }
+
+                    if (secParsed.Nodes.Count == 0 || secParsed.QuotaExhausted)
+                    {
+                        secWarning = "VPN 通道 2 当前不可用或流量已耗尽（通道 1 正常运行不受影响）";
+                    }
+                    else
+                    {
+                        foreach (var sn in secParsed.Nodes)
+                        {
+                            string baseName = secIsBlueberry ? ("蓝莓 · " + sn.Name) : ("[通道2] " + sn.Name);
+                            string uniq = baseName;
+                            int idx = 2;
+                            while (newNodeMap.ContainsKey(uniq)) uniq = baseName + " #" + (idx++);
+                            var copyNode = new ParsedNode
+                            {
+                                Name = uniq,
+                                RawYamlBlock = sn.RawYamlBlock,
+                                CountryCode = sn.CountryCode,
+                                CountryName = sn.CountryName,
+                                Tier = sn.Tier,
+                                AiRisk = sn.AiRisk
+                            };
+                            secondaryNodes.Add(copyNode);
+                            newNodeMap[uniq] = copyNode;
+                            if (secIsBlueberry)
+                            {
+                                newBrowserOnly.Add(uniq);
+                            }
+                            else
+                            {
+                                List<ParsedNode> sbkt;
+                                if (!secondaryByCountry.TryGetValue(copyNode.CountryCode, out sbkt))
+                                {
+                                    sbkt = new List<ParsedNode>();
+                                    secondaryByCountry[copyNode.CountryCode] = sbkt;
+                                }
+                                sbkt.Add(copyNode);
+                            }
+                        }
+                        secNodeCount = secondaryNodes.Count;
+                    }
+                }
+
+                // Always merge local Blueberry VPN same-country VLESS+REALITY nodes into Browser-JP-Direct ONLY (never into desktop AI groups or General-Proxy!)
+                var browserBerryNodes = new List<ParsedNode>();
+                if (_routerCfg.source_type != "local_port" && _routerCfg.source_type != "blueberry_dir" && !secIsBlueberry)
+                {
+                    try
+                    {
+                        string berryDir = FindBlueberryGuiConfigsDir();
+                        if (!string.IsNullOrEmpty(berryDir) && Directory.Exists(berryDir))
+                        {
+                            var bp = ExtractBlueberryNodesFromDir(berryDir);
+                            if (bp != null && bp.Nodes.Count > 0 && !bp.QuotaExhausted)
+                            {
+                                foreach (var bn in bp.Nodes)
+                                {
+                                    string bBase = "蓝莓 · " + bn.Name;
+                                    string bUniq = bBase;
+                                    int idx = 2;
+                                    while (newNodeMap.ContainsKey(bUniq)) bUniq = bBase + " #" + (idx++);
+                                    var bCopy = new ParsedNode
+                                    {
+                                        Name = bUniq,
+                                        RawYamlBlock = bn.RawYamlBlock,
+                                        CountryCode = bn.CountryCode,
+                                        CountryName = bn.CountryName,
+                                        Tier = bn.Tier,
+                                        AiRisk = bn.AiRisk
+                                    };
+                                    browserBerryNodes.Add(bCopy);
+                                    newNodeMap[bUniq] = bCopy;
+                                    newBrowserOnly.Add(bUniq);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                else if (secIsBlueberry)
+                {
+                    browserBerryNodes.AddRange(secondaryNodes);
+                }
+
+                // Merge non-browser-only Channel 2 nodes AFTER Channel 1 nodes per country so Channel 1 remains default priority
+                var mergedByCountry = new Dictionary<string, List<ParsedNode>>(StringComparer.OrdinalIgnoreCase);
+                var allCountryKeys = new HashSet<string>(byCountry.Keys, StringComparer.OrdinalIgnoreCase);
+                allCountryKeys.UnionWith(secondaryByCountry.Keys);
                 var countryDtos = new List<CountryGroupDto>();
                 var allMeta = new List<NodeMetaDto>();
-                var orderedCodes = byCountry.Keys.OrderBy(c => CountryCatalog.GetOrder(c)).ThenBy(c => c, StringComparer.Ordinal).ToList();
+                var orderedCodes = allCountryKeys.OrderBy(c => CountryCatalog.GetOrder(c)).ThenBy(c => c, StringComparer.Ordinal).ToList();
                 foreach (var code in orderedCodes)
                 {
-                    var sorted = SortNodesWithinCountry(byCountry[code]);
-                    byCountry[code] = sorted;
-                    var metas = sorted.Select(n => new NodeMetaDto
+                    var combined = new List<ParsedNode>();
+                    List<ParsedNode> pList;
+                    if (byCountry.TryGetValue(code, out pList)) combined.AddRange(SortNodesWithinCountry(pList));
+                    List<ParsedNode> sList;
+                    if (secondaryByCountry.TryGetValue(code, out sList)) combined.AddRange(SortNodesWithinCountry(sList));
+                    mergedByCountry[code] = combined;
+                    var metas = combined.Select(n => new NodeMetaDto
                     {
                         name = n.Name,
                         country = n.CountryCode,
@@ -2249,15 +2384,15 @@ namespace AppExitRouter
                     {
                         code = code,
                         name = CountryCatalog.GetName(code),
-                        count = sorted.Count,
+                        count = combined.Count,
                         ai_risk = CountryCatalog.IsAiRisk(code),
                         nodes = metas
                     });
                 }
 
-                var cleanAll = nodes.Where(n => !n.AiRisk).ToList();
-
-                cleanAll = SortNodesWithinCountry(cleanAll);
+                var cleanAll = new List<ParsedNode>();
+                cleanAll.AddRange(SortNodesWithinCountry(nodes.Where(n => !n.AiRisk).ToList()));
+                cleanAll.AddRange(SortNodesWithinCountry(secondaryNodes.Where(n => !newBrowserOnly.Contains(n.Name) && !n.AiRisk).ToList()));
 
                 var fallbackMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                 var groupPools = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -2269,16 +2404,29 @@ namespace AppExitRouter
 
                     if (string.IsNullOrEmpty(line.country) || line.country.Equals("ANY", StringComparison.OrdinalIgnoreCase))
                     {
-                        matched = cleanAll;
+                        matched = new List<ParsedNode>(cleanAll);
                     }
-                    else if (byCountry.TryGetValue(line.country, out matched) && matched.Count > 0)
+                    else if (mergedByCountry.TryGetValue(line.country, out matched) && matched.Count > 0)
                     {
-                        // Strictly same-country nodes ONLY
+                        matched = new List<ParsedNode>(matched);
                     }
                     else
                     {
-                        matched = _routerCfg.source_type == "local_port" ? cleanAll : new List<ParsedNode>();
+                        matched = _routerCfg.source_type == "local_port" ? new List<ParsedNode>(cleanAll) : new List<ParsedNode>();
                         isFallback = true;
+                    }
+
+                    // For Browser-JP-Direct ONLY, append same-country Blueberry VLESS+REALITY nodes!
+                    if (line.id.Equals(BrowserGroup, StringComparison.OrdinalIgnoreCase) && browserBerryNodes.Count > 0)
+                    {
+                        var berryMatched = (string.IsNullOrEmpty(line.country) || line.country.Equals("ANY", StringComparison.OrdinalIgnoreCase))
+                            ? SortNodesWithinCountry(browserBerryNodes.Where(n => !n.AiRisk).ToList())
+                            : SortNodesWithinCountry(browserBerryNodes.Where(n => n.CountryCode.Equals(line.country, StringComparison.OrdinalIgnoreCase)).ToList());
+                        if (berryMatched.Count > 0)
+                        {
+                            matched.AddRange(berryMatched);
+                            if (isFallback && matched.Count > 0) isFallback = false;
+                        }
                     }
 
                     fallbackMap[line.id] = isFallback;
@@ -2306,10 +2454,16 @@ namespace AppExitRouter
                 }
 
                 List<string> generalPool;
-                if (groupPools.TryGetValue("Browser-JP-Direct", out generalPool) && generalPool.Count > 0)
-                    generalPool = new List<string>(generalPool);
+                List<string> browserPool;
+                if (groupPools.TryGetValue("Browser-JP-Direct", out browserPool) && browserPool.Count > 0)
+                {
+                    generalPool = browserPool.Where(x => !newBrowserOnly.Contains(x)).ToList();
+                    if (generalPool.Count == 0) generalPool = cleanAll.Select(n => n.Name).ToList();
+                }
                 else
+                {
                     generalPool = cleanAll.Select(n => n.Name).ToList();
+                }
 
                 var blocks = new List<string>();
                 var available = new HashSet<string>();
@@ -2358,7 +2512,14 @@ namespace AppExitRouter
                 sb.AppendLine("proxies:");
                 string transport = _routerCfg.source_type == "local_port" ? null : TransportInterface();
                 foreach (var n in nodes)
-                    sb.AppendLine(transport == null ? n.RawYamlBlock : RenameNode(n,n.Name,transport));
+                    sb.AppendLine(transport == null ? n.RawYamlBlock : RenameNode(n, n.Name, transport));
+                foreach (var sn in secondaryNodes)
+                    sb.AppendLine(RenameNode(sn, sn.Name, transport));
+                if (!secIsBlueberry)
+                {
+                    foreach (var bn in browserBerryNodes)
+                        sb.AppendLine(RenameNode(bn, bn.Name, transport));
+                }
                 foreach (var block in blocks) sb.AppendLine(block);
 
                 sb.AppendLine();
@@ -2447,7 +2608,7 @@ namespace AppExitRouter
                     string tgt = validTargets.Contains(rule.target) ? rule.target :
                         (_routerCfg.source_type == "local_port" ? "General-Proxy" : "REJECT");
                     if (rule.target.StartsWith("Exit-",StringComparison.Ordinal) && !available.Contains(rule.target)) tgt="REJECT";
-                    if (!Browser(proc) && (tgt == Berry || (berryGroup && tgt == BrowserGroup))) tgt="General-Proxy";
+                    if (!Browser(proc) && (tgt == Berry || (berryGroup && tgt == BrowserGroup) || newBrowserOnly.Contains(tgt))) tgt="General-Proxy";
                     if (tgt == "REJECT" && !rule.target.Equals("REJECT", StringComparison.OrdinalIgnoreCase))
                         blockedApps.Add(proc);
                     sb.AppendLine("  - " + YamlQuote("PROCESS-NAME," + proc + "," + tgt));
@@ -2468,6 +2629,7 @@ namespace AppExitRouter
                 generatedYaml = sb.ToString();
 
                 _nodeMap = newNodeMap;
+                _browserOnlyNodes = newBrowserOnly;
                 _groupFallbackMap = fallbackMap;
                 _groupPools = groupPools.ToDictionary(kv => kv.Key, kv => new List<string>(kv.Value), StringComparer.OrdinalIgnoreCase);
 
@@ -2543,6 +2705,8 @@ namespace AppExitRouter
                     _probe.source_warning = parsed.QuotaExhausted
                         ? ("当前订阅存在流量/到期提醒：" + string.Join(" / ", parsed.QuotaHints.ToArray()))
                         : "";
+                    _probe.secondary_node_count = secNodeCount;
+                    _probe.secondary_warning = secWarning;
                 }
 
                 // Keep per-subscription memory synced
@@ -2719,7 +2883,7 @@ namespace AppExitRouter
                 }
                 catch { }
             }
-            if (!string.IsNullOrEmpty(generalBrowserNode))
+            if (!string.IsNullOrEmpty(generalBrowserNode) && !_browserOnlyNodes.Contains(generalBrowserNode))
             {
                 try { MihomoApi("/proxies/General-Proxy", "PUT", new { name = generalBrowserNode }, 2500); }
                 catch { }
@@ -2736,6 +2900,8 @@ namespace AppExitRouter
                 if (line != null && !string.IsNullOrEmpty(line.exit_id)) return "请先恢复默认通道";
                 if (line == null || string.IsNullOrEmpty(node) || !_nodeMap.TryGetValue(node, out meta))
                     return "未知专线或节点";
+                if (_browserOnlyNodes.Contains(node) && !group.Equals(BrowserGroup, StringComparison.OrdinalIgnoreCase))
+                    return "蓝莓节点仅允许浏览器组使用";
                 if (_routerCfg.source_type == "local_port") return "请在上游客户端选择节点";
                 if (line.country == "ANY" ? meta.AiRisk : meta.CountryCode != line.country)
                     return "仅允许切换同国家节点";
@@ -2768,7 +2934,11 @@ namespace AppExitRouter
             else
             {
             if (_routerCfg.source_type == "local_port") return "请在多通道节点中选择固定出口";
-            if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry)) return "该国家没有可用节点";
+            bool allowBrowserOnly = targetId.Equals(BrowserGroup, StringComparison.OrdinalIgnoreCase);
+            if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry && (allowBrowserOnly || !_browserOnlyNodes.Contains(n.Name))))
+                return "该国家没有可用节点";
+            if (!string.IsNullOrWhiteSpace(selectedNode) && !allowBrowserOnly && _browserOnlyNodes.Contains(selectedNode))
+                return "蓝莓节点仅允许浏览器组使用";
             if (!string.IsNullOrWhiteSpace(selectedNode) && (!_nodeMap.ContainsKey(selectedNode) ||
                 (cleanCountry != "ANY" && _nodeMap[selectedNode].CountryCode != cleanCountry))) return "所选节点不属于目标国家";
             }
@@ -2791,7 +2961,9 @@ namespace AppExitRouter
                 else if (countryChanged)
                     _routerCfg.selected_nodes.Remove(line.id);
 
-                if (line.id.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase) && _routerCfg.selected_nodes.ContainsKey(line.id))
+                if (line.id.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase) &&
+                    _routerCfg.selected_nodes.ContainsKey(line.id) &&
+                    !_browserOnlyNodes.Contains(_routerCfg.selected_nodes[line.id]))
                     _routerCfg.selected_nodes["General-Proxy"] = _routerCfg.selected_nodes[line.id];
 
                 Logger.Info("已更新定死规则 [" + line.name + " / " + line.id + "] -> 锁死国家: " + CountryCatalog.GetName(line.country) +
@@ -2825,7 +2997,10 @@ namespace AppExitRouter
             else
             {
             if (_routerCfg.source_type == "local_port") return "请在多通道节点中选择固定出口";
-            if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry)) return "该国家没有可用节点";
+            if (cleanCountry != "ANY" && !_nodeMap.Values.Any(n => n.CountryCode == cleanCountry && !_browserOnlyNodes.Contains(n.Name)))
+                return "该国家没有可用节点";
+            if (!string.IsNullOrWhiteSpace(selectedNode) && _browserOnlyNodes.Contains(selectedNode))
+                return "蓝莓节点仅允许浏览器组使用";
             if (!string.IsNullOrWhiteSpace(selectedNode) && (!_nodeMap.ContainsKey(selectedNode) ||
                 (cleanCountry != "ANY" && _nodeMap[selectedNode].CountryCode != cleanCountry))) return "所选节点不属于目标国家";
             }
@@ -2974,8 +3149,215 @@ namespace AppExitRouter
             if (!Regex.IsMatch(s, @"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"))
                 return false;
 
+            // Smartly strip leading "www." so pasting https://www.site.com covers site.com & all subdomains (*.site.com),
+            // while never stripping if remainder is a bare multi-part public suffix (e.g. www.com.cn).
+            if (s.StartsWith("www.", StringComparison.Ordinal) && s.Length > 4)
+            {
+                string rest = s.Substring(4);
+                var barePublicSuffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
+                    "co.uk", "org.uk", "co.jp", "ne.jp", "or.jp", "com.hk", "com.tw", "com.au", "co.kr"
+                };
+                if (rest.Contains(".") && !barePublicSuffixes.Contains(rest))
+                    s = rest;
+            }
+
             normalized = s;
             return true;
+        }
+
+        public string SetSecondarySource(string sourceId, string channelId, string channelName, string type, string pathOrUrl, string label, string subUrl = "")
+        {
+            if (string.IsNullOrWhiteSpace(sourceId)) return "缺少通道 2 订阅 ID";
+            if (type == "local_port") return "VPN 通道 2 暂不支持本地端口串接，请选择具体 VPN 订阅或蓝莓加速";
+            return ChangeConfig(() =>
+            {
+                if (_routerCfg.source_type == "local_port")
+                    return "请先在 VPN 通道 1 选择具体 VPN 订阅，再配置 VPN 通道 2";
+                if (sourceId.Equals(_routerCfg.active_source_id, StringComparison.OrdinalIgnoreCase))
+                    return "VPN 通道 2 不能与通道 1 选择同一个订阅，请选择另一个订阅";
+
+                if (type == "blueberry_dir")
+                {
+                    if (string.IsNullOrWhiteSpace(pathOrUrl) || !Directory.Exists(pathOrUrl))
+                        return "未找到蓝莓加速配置目录";
+                    var bp = ExtractBlueberryNodesFromDir(pathOrUrl);
+                    if (bp.Nodes.Count == 0) return "蓝莓加速目录中未解析到可用节点";
+                }
+                else if (type == "local_file" || type == "subscription_url")
+                {
+                    if (string.IsNullOrWhiteSpace(pathOrUrl) || !File.Exists(pathOrUrl))
+                        return "找不到通道 2 订阅文件: " + pathOrUrl;
+                    var parsed = ExtractNodesAndHintsFromYaml(File.ReadAllText(pathOrUrl, Encoding.UTF8));
+                    if (parsed.Nodes.Count == 0 || parsed.QuotaExhausted)
+                        return "所选通道 2 订阅当前不可用或流量已耗尽，请选择其他可用订阅";
+                }
+                else return "不支持的通道 2 类型: " + type;
+
+                _routerCfg.secondary_source_id = sourceId;
+                _routerCfg.secondary_channel = channelId ?? "";
+                _routerCfg.secondary_channel_name = channelName ?? "";
+                _routerCfg.secondary_source_type = type;
+                _routerCfg.secondary_source_path = pathOrUrl ?? "";
+                _routerCfg.secondary_source_label = label ?? "";
+                _routerCfg.secondary_sub_url = subUrl ?? "";
+                Logger.Info("已配置 VPN 通道 2: [" + label + "]");
+                return "";
+            }, false);
+        }
+
+        public string ClearSecondarySource()
+        {
+            return ChangeConfig(() =>
+            {
+                _routerCfg.secondary_source_id = "";
+                _routerCfg.secondary_channel = "";
+                _routerCfg.secondary_channel_name = "";
+                _routerCfg.secondary_source_type = "";
+                _routerCfg.secondary_source_path = "";
+                _routerCfg.secondary_source_label = "";
+                _routerCfg.secondary_sub_url = "";
+                // Clean any [通道2] node bindings so lines gracefully fall back to Channel 1
+                var secKeys = _routerCfg.selected_nodes
+                    .Where(kv => kv.Value != null && kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
+                    .Select(kv => kv.Key).ToList();
+                foreach (var k in secKeys) _routerCfg.selected_nodes.Remove(k);
+                Logger.Info("已清空 VPN 通道 2");
+                return "";
+            }, false);
+        }
+
+        public string PromoteSecondaryToPrimary()
+        {
+            return ChangeConfig(() =>
+            {
+                if (string.IsNullOrWhiteSpace(_routerCfg.secondary_source_id) || string.IsNullOrWhiteSpace(_routerCfg.secondary_source_type))
+                    return "尚未配置 VPN 通道 2";
+                // Verify Channel 2 is healthy before promoting
+                if (_routerCfg.secondary_source_type == "blueberry_dir")
+                {
+                    if (!Directory.Exists(_routerCfg.secondary_source_path) || ExtractBlueberryNodesFromDir(_routerCfg.secondary_source_path).Nodes.Count == 0)
+                        return "VPN 通道 2（蓝莓加速）当前不可用，无法升为主力";
+                }
+                else
+                {
+                    if (!File.Exists(_routerCfg.secondary_source_path)) return "找不到通道 2 配置文件";
+                    var sp = ExtractNodesAndHintsFromYaml(File.ReadAllText(_routerCfg.secondary_source_path, Encoding.UTF8));
+                    if (sp.Nodes.Count == 0 || sp.QuotaExhausted) return "VPN 通道 2 当前不可用或流量已耗尽，无法升为主力";
+                }
+
+                // Check if old Channel 1 is still healthy (swap if healthy, otherwise clear secondary)
+                bool oldHealthy = false;
+                if (_routerCfg.source_type == "blueberry_dir" && Directory.Exists(_routerCfg.source_path))
+                    oldHealthy = ExtractBlueberryNodesFromDir(_routerCfg.source_path).Nodes.Count > 0;
+                else if ((_routerCfg.source_type == "local_file" || _routerCfg.source_type == "subscription_url") && File.Exists(_routerCfg.source_path))
+                {
+                    var op = ExtractNodesAndHintsFromYaml(File.ReadAllText(_routerCfg.source_path, Encoding.UTF8));
+                    oldHealthy = op.Nodes.Count > 0 && !op.QuotaExhausted;
+                }
+
+                string oldId = _routerCfg.active_source_id, oldCh = _routerCfg.active_channel, oldChName = _routerCfg.active_channel_name;
+                string oldType = _routerCfg.source_type, oldPath = _routerCfg.source_path, oldLabel = _routerCfg.source_label, oldUrl = _routerCfg.subscription_url;
+
+                _routerCfg.active_source_id = _routerCfg.secondary_source_id;
+                _routerCfg.active_channel = _routerCfg.secondary_channel;
+                _routerCfg.active_channel_name = _routerCfg.secondary_channel_name;
+                _routerCfg.source_type = _routerCfg.secondary_source_type;
+                _routerCfg.source_path = _routerCfg.secondary_source_path;
+                _routerCfg.source_label = _routerCfg.secondary_source_label;
+                _routerCfg.subscription_url = _routerCfg.secondary_sub_url;
+                _routerCfg.upstream_port = 0;
+
+                if (oldHealthy)
+                {
+                    _routerCfg.secondary_source_id = oldId;
+                    _routerCfg.secondary_channel = oldCh;
+                    _routerCfg.secondary_channel_name = oldChName;
+                    _routerCfg.secondary_source_type = oldType;
+                    _routerCfg.secondary_source_path = oldPath;
+                    _routerCfg.secondary_source_label = oldLabel;
+                    _routerCfg.secondary_sub_url = oldUrl;
+                }
+                else
+                {
+                    _routerCfg.secondary_source_id = "";
+                    _routerCfg.secondary_channel = "";
+                    _routerCfg.secondary_channel_name = "";
+                    _routerCfg.secondary_source_type = "";
+                    _routerCfg.secondary_source_path = "";
+                    _routerCfg.secondary_source_label = "";
+                    _routerCfg.secondary_sub_url = "";
+                }
+
+                // Seamlessly remap any "[通道2] <node>" selection -> "<node>", and drop old Channel 1 node names so new primary picks matching locked country cleanly
+                var remapped = new Dictionary<string, string>();
+                foreach (var kv in _routerCfg.selected_nodes)
+                {
+                    if (kv.Value != null && kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
+                        remapped[kv.Key] = kv.Value.Substring("[通道2] ".Length);
+                }
+                _routerCfg.selected_nodes = remapped;
+                Logger.Info("已将 VPN 通道 2 无缝切为主力通道 1: [" + _routerCfg.source_label + "]");
+                return "";
+            }, false);
+        }
+
+        public string SetDualChannelEnabled(bool enable)
+        {
+            if (string.IsNullOrEmpty(_routerCfg.source_type)) return "";
+            return ChangeConfig(() =>
+            {
+                if (!enable)
+                {
+                    var secKeys = _routerCfg.selected_nodes
+                        .Where(kv => kv.Value != null && kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
+                        .Select(kv => kv.Key).ToList();
+                    foreach (var k in secKeys) _routerCfg.selected_nodes.Remove(k);
+                }
+                Logger.Info("VPN 双通道模式已" + (enable ? "开启" : "关闭"));
+                return "";
+            }, false);
+        }
+
+        /// <summary>
+        /// Rescans all local VPN client folders for newly added subscriptions AND reloads active subscription(s)
+        /// (plus refreshes remote subscription_url if applicable) so new nodes appear immediately without jumping pinned IPs.
+        /// </summary>
+        public string RefreshChannelsAndReload(out int channelCount, out int sourceCount, out int nodeCount, out int secondaryNodeCount)
+        {
+            channelCount = 0; sourceCount = 0; nodeCount = 0; secondaryNodeCount = 0;
+            string activeId, activeType, secId, secType;
+            lock (_cfgLock)
+            {
+                activeId = _routerCfg.active_source_id ?? "";
+                activeType = _routerCfg.source_type ?? "";
+                secId = _routerCfg.secondary_source_id ?? "";
+                secType = _routerCfg.secondary_source_type ?? "";
+            }
+            if (activeType == "subscription_url" && !string.IsNullOrEmpty(activeId))
+            {
+                try { RefreshSavedSubscription(activeId); } catch { }
+            }
+            if (StateStore.LoadSettings().dual_vpn_channels && secType == "subscription_url" && !string.IsNullOrEmpty(secId))
+            {
+                try { RefreshSavedSubscription(secId); } catch { }
+            }
+
+            var channels = DiscoverChannels(false);
+            channelCount = channels.Count;
+            sourceCount = channels.Sum(c => c.sources != null ? c.sources.Count : 0);
+
+            string err = "";
+            if (!string.IsNullOrEmpty(activeType))
+            {
+                err = ChangeConfig(() => "", false);
+            }
+            var snap = GetProbeSnapshot();
+            nodeCount = snap.all_nodes != null ? snap.all_nodes.Count : 0;
+            secondaryNodeCount = snap.secondary_node_count;
+            Logger.Info("已刷新本机 VPN 通道与节点：发现 " + channelCount + " 个通道 / " + sourceCount + " 个订阅，当前加载 " + nodeCount + " 个可用节点");
+            return err;
         }
 
         public List<DirectWebsiteRule> GetDirectWebsitesCopy()

@@ -407,10 +407,14 @@ class Regression
                 Check(engine.ImportSource("blueberry_dir", berryDir, 0, "蓝莓加速 · 全部节点") == "" &&
                     Active("美国(高带宽)") && engine.SelectNode("GPT-Direct", "日本(高带宽)") != "", "blueberry_dir full channel with country lock");
 
-                // === Independent Multi-Cycle Loop Verification: Direct Website Whitelist + Per-Group Proxy Bypass ===
+                // === Independent Multi-Cycle Loop Verification: Direct Website Whitelist + Per-Group Proxy Bypass + Dual VPN + Blueberry Browser + Refresh ===
                 bool normCidr; string normVal;
                 Check(ProxyEngine.NormalizeDirectWebsite("https://www.Demo-Site.example:8443/path?k=1#top", out normCidr, out normVal) &&
-                    !normCidr && normVal == "www.demo-site.example", "normalize URL to domain");
+                    !normCidr && normVal == "demo-site.example", "normalize URL + strip leading www");
+                Check(ProxyEngine.NormalizeDirectWebsite("https://pan.baidu.com/disk/main#/index", out normCidr, out normVal) &&
+                    !normCidr && normVal == "pan.baidu.com", "normalize non-www subdomain preserved");
+                Check(ProxyEngine.NormalizeDirectWebsite("https://www.com.cn/", out normCidr, out normVal) &&
+                    !normCidr && normVal == "www.com.cn", "normalize keeps bare public suffix safe");
                 Check(ProxyEngine.NormalizeDirectWebsite("*.Corp-Test.example.", out normCidr, out normVal) &&
                     !normCidr && normVal == "corp-test.example", "normalize wildcard domain");
                 Check(ProxyEngine.NormalizeDirectWebsite("198.51.100.7", out normCidr, out normVal) &&
@@ -510,6 +514,83 @@ class Regression
                             Check(ProxyHttpGet("http://example.net/ping") == "VIA_VPN:JP", "cycle " + cycle + " General-Proxy stays on VPN while Browser bypassed");
                             string brOn = ApiPost("/api/route-lines", "{\"action\":\"set_bypass\",\"id\":\"Browser-JP-Direct\",\"bypass_direct\":false}");
                             Check(brOn.Contains("\"ok\":true") && GroupNow("Browser-JP-Direct", "JP Mock"), "cycle " + cycle + " Browser reconnected cleanly");
+                        }
+
+                        // === Verify Developer Email & Share Metadata in /api/status ===
+                        string stJson = ApiGet("/api/status");
+                        Check(stJson.Contains("\"developer_email\":\"aluo0625@qq.com\"") && stJson.Contains("\"repo\":\"aluoaction-ai/app-exit-router\""), "share repo & developer email exposed");
+
+                        // === Verify Real Domestic Website Whitelist Bypass even when process is bound to Browser-JP-Direct (simulating Chrome!) ===
+                        var browserSimRules = engine.GetAppRulesCopy();
+                        browserSimRules.Insert(0, new AppRouteRule { process = "Regression.exe", target = "Browser-JP-Direct", note = "sim-browser" });
+                        Check(engine.UpdateAppRules(browserSimRules) == "", "bind Regression.exe to Browser-JP-Direct");
+                        // Add domestic IP check site https://www.ipip.net/ (normalizes to ipip.net -> covers myip.ipip.net!)
+                        Check(ApiPost("/api/direct-websites", "{\"action\":\"add\",\"domain\":\"https://www.ipip.net/\",\"note\":\"domestic-check\"}").Contains("\"ipip.net\""), "add domestic ipip.net to whitelist");
+                        mockJp.ClearHosts(); mockUs.ClearHosts();
+                        string cnResp = ProxyHttpGet("http://myip.ipip.net/");
+                        Check(!cnResp.StartsWith("VIA_VPN:") && !mockJp.SawHost("ipip.net") && !mockUs.SawHost("ipip.net") &&
+                            (cnResp.Contains("IP") || cnResp.Contains("中国") || cnResp.StartsWith("ERR:")),
+                            "domestic site whitelisted bypasses browser PROCESS-NAME VPN (resp=" + (cnResp.Length > 40 ? cnResp.Substring(0, 40) : cnResp) + ")");
+                        Check(ApiPost("/api/direct-websites", "{\"action\":\"delete\",\"domain\":\"ipip.net\"}").Contains("\"ok\":true"), "cleanup domestic whitelist");
+                        browserSimRules.RemoveAll(r => r.process.Equals("Regression.exe", StringComparison.OrdinalIgnoreCase));
+                        Check(engine.UpdateAppRules(browserSimRules) == "", "cleanup Regression.exe sim rule");
+
+                        // === Verify Browser-Group Same-Country Blueberry Nodes (strictly isolated to Browser-JP-Direct!) ===
+                        var browserLine = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "Browser-JP-Direct");
+                        var gptLine = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "GPT-Direct");
+                        var firstBerryJp = browserLine != null ? browserLine.options.FirstOrDefault(o => o.StartsWith("蓝莓 · ")) : null;
+                        if (firstBerryJp != null)
+                        {
+                            Check(gptLine != null && !gptLine.options.Any(o => o.StartsWith("蓝莓 · ")), "Blueberry nodes isolated from GPT-Direct");
+                            Check(engine.SelectNode("GPT-Direct", firstBerryJp) != "", "GPT-Direct refuses Blueberry node");
+                            Check(engine.SelectNode("Browser-JP-Direct", firstBerryJp) == "" && GroupNow("Browser-JP-Direct", firstBerryJp) &&
+                                GroupNow("General-Proxy", "JP Mock"), "Browser-JP-Direct selects Blueberry same-country node cleanly");
+                            Check(engine.SelectNode("Browser-JP-Direct", "JP Mock") == "" && GroupNow("Browser-JP-Direct", "JP Mock"), "Browser-JP-Direct restores primary node");
+                        }
+
+                        // === Verify VPN Dual-Channel (Channel 1 + Channel 2), Channel Refresh, & Seamless Promote ===
+                        using (var mockCh2Us = new MockUpstreamProxy("CH2_US"))
+                        using (var mockCh2Jp = new MockUpstreamProxy("CH2_JP"))
+                        {
+                            var ch2Yaml = Path.Combine(AppMeta.BaseDir, "dual-cheap.yaml");
+                            File.WriteAllText(ch2Yaml,
+                                "proxies:\n" +
+                                "  - {name: 'Cheap US 1', server: 127.0.0.1, type: http, port: " + mockCh2Us.Port + "}\n" +
+                                "  - {name: 'Cheap JP 1', server: 127.0.0.1, type: http, port: " + mockCh2Jp.Port + "}\n");
+                            SavedSubscription ch2Sub;
+                            Check(engine.AddSavedSubscription("CheapAirport", "便宜节点订阅", "local_file", ch2Yaml, false, out ch2Sub) == "", "register Channel 2 subscription");
+
+                            Check(ApiPost("/api/settings/set?dual_vpn_channels=1", "{}").Contains("\"ok\":true") &&
+                                StateStore.LoadSettings().dual_vpn_channels, "enable dual_vpn_channels setting");
+                            Check(ApiPost("/api/channels/secondary", "{\"action\":\"set\",\"source_id\":\"" + ch2Sub.id + "\"}").Contains("\"ok\":true"), "set VPN Channel 2");
+                            Check(ApiGet("/api/status").Contains("\"secondary_node_count\":2"), "status reports Channel 2 node count");
+                            // Channel 1 pinned nodes untouched when Channel 2 enabled!
+                            Check(GroupNow("GPT-Direct", "US Mock") && GroupNow("Gemini-Direct", "JP Mock"), "Channel 1 pinned IPs unchanged after enabling Channel 2");
+                            // Select cheap Channel 2 node on Gemini-Direct while keeping GPT-Direct on fast Channel 1!
+                            Check(engine.SelectNode("Gemini-Direct", "[通道2] Cheap JP 1") == "" && GroupNow("Gemini-Direct", "[通道2] Cheap JP 1"), "select Channel 2 node on Gemini-Direct");
+                            Check(ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:CH2_JP" &&
+                                ProxyHttpGet("http://chatgpt.com/ping") == "VIA_VPN:US", "dual-channel simultaneous routing (CH1 US + CH2 JP)");
+
+                            // Simulate adding a new node in local VPN file -> hit /api/channels/refresh -> detects new node without jumping pinned IP!
+                            File.WriteAllText(ch2Yaml,
+                                "proxies:\n" +
+                                "  - {name: 'Cheap US 1', server: 127.0.0.1, type: http, port: " + mockCh2Us.Port + "}\n" +
+                                "  - {name: 'Cheap JP 1', server: 127.0.0.1, type: http, port: " + mockCh2Jp.Port + "}\n" +
+                                "  - {name: 'Cheap JP New', server: 127.0.0.1, type: http, port: " + mockCh2Jp.Port + "}\n");
+                            string refRes = ApiPost("/api/channels/refresh", "{}");
+                            Check(refRes.Contains("\"ok\":true") && refRes.Contains("\"secondary_node_count\":3") &&
+                                engine.GetProbeSnapshot().all_nodes.Contains("[通道2] Cheap JP New") &&
+                                GroupNow("Gemini-Direct", "[通道2] Cheap JP 1"), "channel refresh detects newly added local VPN node without IP jump");
+
+                            // Promote Channel 2 to Primary Channel 1 seamlessly -> remaps [通道2] Cheap JP 1 -> Cheap JP 1!
+                            Check(ApiPost("/api/channels/secondary", "{\"action\":\"promote\"}").Contains("\"ok\":true"), "promote Channel 2 to Primary Channel 1");
+                            Check(GroupNow("Gemini-Direct", "Cheap JP 1") &&
+                                ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:CH2_JP", "promoted Channel 2 seamlessly keeps Gemini node");
+
+                            // Disable dual_vpn_channels cleanly -> no REJECT, UI returns to single-channel
+                            Check(ApiPost("/api/settings/set?dual_vpn_channels=0", "{}").Contains("\"ok\":true") &&
+                                !StateStore.LoadSettings().dual_vpn_channels &&
+                                GroupNow("Gemini-Direct", "Cheap JP 1"), "disable dual_vpn_channels cleanly");
                         }
                     }
                     finally { api.Stop(); }

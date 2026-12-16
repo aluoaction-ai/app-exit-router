@@ -256,6 +256,7 @@ namespace AppExitRouter
                         { "app_name", AppMeta.AppName },
                         { "version", AppMeta.Version },
                         { "repo", AppMeta.RepoSlug },
+                        { "developer_email", "aluo0625@qq.com" },
                         { "proxy_addr", AppMeta.ProxyAddr },
                         { "paused", _guard.Paused },
                         { "tun_mode", _engine.TunMode },
@@ -273,6 +274,13 @@ namespace AppExitRouter
                         { "active_source_id", rcfg.active_source_id },
                         { "source_type", rcfg.source_type },
                         { "source_label", rcfg.source_label },
+                        { "secondary_channel", rcfg.secondary_channel ?? "" },
+                        { "secondary_channel_name", rcfg.secondary_channel_name ?? "" },
+                        { "secondary_source_id", rcfg.secondary_source_id ?? "" },
+                        { "secondary_source_type", rcfg.secondary_source_type ?? "" },
+                        { "secondary_source_label", rcfg.secondary_source_label ?? "" },
+                        { "secondary_node_count", probe.secondary_node_count },
+                        { "secondary_warning", probe.secondary_warning ?? "" },
                         { "active_quota_hints", probe.active_quota_hints },
                         { "blocked_app_rules", probe.blocked_app_rules },
                         { "active_quota_exhausted", probe.active_quota_exhausted },
@@ -346,6 +354,57 @@ namespace AppExitRouter
                     var saved = _engine.RouterCfg.saved_sources.FirstOrDefault(x => x.id == sourceId);
                     string err = _engine.SwitchSource(candidate.id, candidate.channel_id, candidate.channel_name, candidate.type,
                         candidate.path, candidate.port, candidate.label, saved == null ? "" : saved.url);
+                    InvalidateChannelsCache();
+                    WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
+                    return;
+                }
+
+                if (path == "/api/channels/refresh" && req.HttpMethod == "POST")
+                {
+                    int chCnt, srcCnt, nodeCnt, secNodeCnt;
+                    string err = _engine.RefreshChannelsAndReload(out chCnt, out srcCnt, out nodeCnt, out secNodeCnt);
+                    InvalidateChannelsCache();
+                    var channels = GetChannelsCached(true);
+                    WriteJson(resp, new
+                    {
+                        ok = string.IsNullOrEmpty(err),
+                        error = err,
+                        channels = channels,
+                        channel_count = chCnt,
+                        source_count = srcCnt,
+                        node_count = nodeCnt,
+                        secondary_node_count = secNodeCnt,
+                        hidden_count = _engine.GetHiddenCount()
+                    });
+                    return;
+                }
+
+                if (path == "/api/channels/secondary" && req.HttpMethod == "POST")
+                {
+                    var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req)) ?? new Dictionary<string, object>();
+                    string action = body.ContainsKey("action") ? Convert.ToString(body["action"]) : "set";
+                    string err = "";
+                    if (action == "clear")
+                    {
+                        err = _engine.ClearSecondarySource();
+                    }
+                    else if (action == "promote")
+                    {
+                        err = _engine.PromoteSecondaryToPrimary();
+                    }
+                    else
+                    {
+                        string sourceId = body.ContainsKey("source_id") ? Convert.ToString(body["source_id"]) : "";
+                        var candidate = GetChannelsCached(true).SelectMany(ch => ch.sources).FirstOrDefault(x => x.id == sourceId);
+                        if (candidate == null || candidate.type == "browser_only" || candidate.quota_exhausted || candidate.node_count == 0)
+                        {
+                            WriteJson(resp, new { ok = false, error = "所选通道 2 订阅不可用、已过期或流量耗尽，请刷新列表" });
+                            return;
+                        }
+                        var saved = _engine.RouterCfg.saved_sources.FirstOrDefault(x => x.id == sourceId);
+                        err = _engine.SetSecondarySource(candidate.id, candidate.channel_id, candidate.channel_name, candidate.type,
+                            candidate.path, candidate.label, saved == null ? "" : saved.url);
+                    }
                     InvalidateChannelsCache();
                     WriteJson(resp, new { ok = string.IsNullOrEmpty(err), error = err });
                     return;
@@ -642,6 +701,13 @@ namespace AppExitRouter
                         s.minimize_to_tray = qs["minimize_to_tray"] == "1" || qs["minimize_to_tray"].Equals("true", StringComparison.OrdinalIgnoreCase);
                     if (qs.ContainsKey("auto_start"))
                         s.auto_start = qs["auto_start"] == "1" || qs["auto_start"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                    bool dualChanged = false;
+                    if (qs.ContainsKey("dual_vpn_channels"))
+                    {
+                        bool wantDual = qs["dual_vpn_channels"] == "1" || qs["dual_vpn_channels"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                        dualChanged = (s.dual_vpn_channels != wantDual);
+                        s.dual_vpn_channels = wantDual;
+                    }
                     if (qs.ContainsKey("theme"))
                     {
                         string t = (qs["theme"] ?? "").Trim().ToLowerInvariant();
@@ -653,6 +719,15 @@ namespace AppExitRouter
                     }
                     StateStore.SaveSettings(s, qs.ContainsKey("auto_start"));
                     if (qs.ContainsKey("theme") && _onThemeChanged != null) _onThemeChanged(s.theme);
+                    if (dualChanged)
+                    {
+                        string dualErr = _engine.SetDualChannelEnabled(s.dual_vpn_channels);
+                        if (!string.IsNullOrEmpty(dualErr))
+                        {
+                            WriteJson(resp, new { ok = false, error = dualErr, settings = s });
+                            return;
+                        }
+                    }
                     WriteJson(resp, new { ok = true, settings = s });
                     return;
                 }

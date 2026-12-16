@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.7.0";
+        public const string Version = "1.8.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -110,6 +110,7 @@ namespace AppExitRouter
         public bool minimize_to_tray = true;
         public bool auto_start = true;
         public string theme = "light"; // light | dark
+        public bool dual_vpn_channels = false; // Expand Step 01 into VPN Channel 1 (primary) + VPN Channel 2 (secondary)
     }
 
     public class SavedSubscription
@@ -165,6 +166,14 @@ namespace AppExitRouter
         public string source_path = "";        // Local YAML path (or cached remote YAML)
         public string subscription_url = "";   // Active remote URL if subscription_url
         public int upstream_port = 0;
+        // Optional VPN Channel 2 (active when UserSettings.dual_vpn_channels == true)
+        public string secondary_channel = "";
+        public string secondary_channel_name = "";
+        public string secondary_source_id = "";
+        public string secondary_source_type = ""; // local_file | subscription_url | blueberry_dir
+        public string secondary_source_label = "";
+        public string secondary_source_path = "";
+        public string secondary_sub_url = "";
         public Dictionary<string, string> selected_nodes = new Dictionary<string, string>();
         // Per-subscription memory of fixed nodes: source_id -> (group_id -> node_name)
         public Dictionary<string, Dictionary<string, string>> source_selected_nodes = new Dictionary<string, Dictionary<string, string>>();
@@ -359,6 +368,13 @@ namespace AppExitRouter
                             if (cfg.app_rules == null) cfg.app_rules = DefaultAppRules();
                             if (cfg.route_lines == null) cfg.route_lines = new List<RouteLineRule>();
                             if (cfg.direct_websites == null) cfg.direct_websites = new List<DirectWebsiteRule>();
+                            if (cfg.secondary_channel == null) cfg.secondary_channel = "";
+                            if (cfg.secondary_channel_name == null) cfg.secondary_channel_name = "";
+                            if (cfg.secondary_source_id == null) cfg.secondary_source_id = "";
+                            if (cfg.secondary_source_type == null) cfg.secondary_source_type = "";
+                            if (cfg.secondary_source_label == null) cfg.secondary_source_label = "";
+                            if (cfg.secondary_source_path == null) cfg.secondary_source_path = "";
+                            if (cfg.secondary_sub_url == null) cfg.secondary_sub_url = "";
                             // Backfill active_source_id for v1.0/v1.1 configs
                             if (string.IsNullOrEmpty(cfg.active_source_id) && !string.IsNullOrEmpty(cfg.source_type))
                             {

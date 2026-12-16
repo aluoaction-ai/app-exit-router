@@ -673,6 +673,31 @@
     font-size: 11px; line-height: 1.5; color: var(--text-2);
     word-break: break-all; max-height: 92px; overflow-y: auto;
   }
+  .parent-row.secondary-row { margin-top: 8px; padding-top: 9px; border-top: 1px dashed var(--divider); }
+  .channel-role-tag {
+    font-size: 10.6px; font-weight: 660; padding: 1.5px 7px; border-radius: 999px; flex-shrink: 0;
+    background: var(--blue-tint); color: var(--blue-text); border: 1px solid var(--blue-border);
+  }
+  .channel-role-tag.sec {
+    background: rgba(139, 92, 246, 0.12); color: var(--purple); border-color: rgba(139, 92, 246, 0.30);
+  }
+  .share-card {
+    margin-top: 16px; padding: 13px 14px; border-radius: 12px;
+    background: var(--surface-subtle); border: 1px solid var(--divider);
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .share-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 660; color: var(--text); }
+  .share-url-box {
+    padding: 7px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--divider);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.4px; color: var(--blue-text);
+    word-break: break-all;
+  }
+  .share-email-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: var(--text-2);
+  }
+  @keyframes spinIcon { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .spinning { animation: spinIcon 0.8s linear infinite; }
   .form-field label { font-size: 11.8px; font-weight: 620; color: var(--text-2); }
 
   /* Settings */
@@ -796,20 +821,39 @@
       </div>
       <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
         <span id="activeQuotaChips" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"></span>
+        <button class="btn btn-sm" id="btnRefreshChannels" onclick="refreshAllChannelsAndNodes()" title="重新扫描本地 VPN 软件新增的订阅，并刷新当前订阅的新节点（不改固定 IP）">
+          <svg id="icoRefreshChannels" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span>刷新通道与节点</span>
+        </button>
         <button class="btn btn-tinted btn-sm" onclick="openSourceModal()">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           <span>管理多通道订阅</span>
         </button>
       </div>
     </div>
-    <div class="parent-row">
+    <div class="parent-row" id="channelRow1">
       <div class="parent-pickers">
-        <span class="parent-step-label">VPN 通道</span>
+        <span class="parent-step-label" id="ch1Label">VPN 通道</span>
+        <span class="channel-role-tag" id="ch1RoleTag" style="display:none">主力</span>
         <select class="mac-select ch-sel" id="quickChannelSel" onchange="onQuickChannelChange()"></select>
         <span class="cascade-arrow">→</span>
         <span class="parent-step-label" id="sourceFieldLabel">子订阅</span>
         <select class="mac-select sub-sel" id="quickSubSel" onchange="onQuickSubChange()"></select>
         <button class="btn btn-primary btn-sm" id="btnQuickSwitch" onclick="applyQuickSwitch()" style="display:none">立即应用</button>
+      </div>
+    </div>
+    <div class="parent-row secondary-row" id="channelRow2" style="display:none">
+      <div class="parent-pickers">
+        <span class="parent-step-label">VPN 通道 2</span>
+        <span class="channel-role-tag sec">备用 / 省流</span>
+        <select class="mac-select ch-sel" id="quickChannelSel2" onchange="onQuickChannel2Change()"></select>
+        <span class="cascade-arrow">→</span>
+        <span class="parent-step-label">子订阅 2</span>
+        <select class="mac-select sub-sel" id="quickSubSel2" onchange="onQuickSub2Change()"></select>
+        <button class="btn btn-primary btn-sm" id="btnQuickSwitch2" onclick="applyQuickSwitch2()" style="display:none">应用通道 2</button>
+        <button class="btn btn-tinted btn-sm" id="btnPromoteSec" onclick="promoteSecondaryChannel()" style="display:none" title="将通道 2 无缝切为主力通道 1（适合通道 1 到期或流量耗尽时一键衔接）">切为主力</button>
+        <button class="btn btn-ghost btn-sm" id="btnClearSec" onclick="clearSecondaryChannel()" style="display:none" title="停用 VPN 通道 2">清空</button>
+        <span id="secNodeChip" class="quota-chip" style="display:none"></span>
       </div>
     </div>
     <div class="health-alert" id="healthAlert">
@@ -1083,6 +1127,22 @@
       </button>
     </div>
     <div id="updateBody" style="font-size:13px;line-height:1.6">正在连接 GitHub Releases 检查最新版本...</div>
+    <div class="share-card" id="shareRepoBox">
+      <div class="share-title">
+        <span>分享给好友 · 欢迎点个 Star ⭐</span>
+        <span class="layer-pill">开源免费</span>
+      </div>
+      <div class="sec-hint" style="line-height:1.55">觉得「IP出口稳定器」稳定好用？点击下方按钮一键复制推广文案与 GitHub 下载地址发给好友，也欢迎到仓库点一颗 Star 支持持续更新！</div>
+      <div class="share-url-box" id="shareRepoUrl">https://github.com/aluoaction-ai/app-exit-router/releases/latest</div>
+      <div class="share-email-row">
+        <span>开发者联系邮箱：<strong id="devEmailText" style="color:var(--text)">aluo0625@qq.com</strong></span>
+        <button class="btn btn-ghost btn-xs" onclick="copyDeveloperEmail()">复制邮箱</button>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:2px">
+        <button class="btn btn-sm" onclick="copyDownloadLinkOnly()">仅复制下载链接</button>
+        <button class="btn btn-primary btn-sm" onclick="copyShareInvite()">一键复制分享文案与下载链接</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1139,6 +1199,13 @@
     </div>
     <div class="setting-row">
       <div>
+        <div class="setting-name">开启 VPN 双通道与订阅</div>
+        <div class="setting-desc">开启后第 01 步卡片自动展开为「VPN 通道 1（主力）」与「VPN 通道 2（备用/省流）」，可同时并联两个订阅节点池自由搭配高速或低价线路，到期一键无缝切为主力。</div>
+      </div>
+      <label class="mac-switch"><input type="checkbox" id="chkDualVpn" onchange="saveSetting('dual_vpn_channels', this.checked)"><span class="mac-slider"></span></label>
+    </div>
+    <div class="setting-row">
+      <div>
         <div class="setting-name">ChatGPT 桌面版代理修复</div>
         <div class="setting-desc">若 ChatGPT 左下角头像/用户名灰白或显示断连，先完全退出 ChatGPT 后点此清理其私有配置中的禁用代理残留（自动备份，不改系统代理）。</div>
       </div>
@@ -1171,6 +1238,7 @@ let hiddenSourcesCount = 0;
 let selectedModalChannelId = null;
 let modalShowAddForm = false;
 let quickSelectedChannelId = '';
+let quickSelectedChannel2Id = '';
 let toastTimer = null;
 
 function esc(s) {
@@ -1982,6 +2050,8 @@ async function refresh() {
     if (d.settings) {
       document.getElementById('chkTray').checked = !!d.settings.minimize_to_tray;
       document.getElementById('chkAutoStart').checked = !!d.settings.auto_start;
+      const chkDual = document.getElementById('chkDualVpn');
+      if (chkDual) chkDual.checked = !!d.settings.dual_vpn_channels;
     }
   } catch (e) {
     document.getElementById('statusDot').className = 'status-dot err';
@@ -2209,34 +2279,64 @@ function renderHealthAlert(d) {
 function renderParentChannelBar() {
   const chSel = document.getElementById('quickChannelSel');
   const subSel = document.getElementById('quickSubSel');
-  if (document.activeElement === chSel || document.activeElement === subSel) return;
+  const chSel2 = document.getElementById('quickChannelSel2');
+  const subSel2 = document.getElementById('quickSubSel2');
+  const dualOn = !!(latestStatus && latestStatus.settings && latestStatus.settings.dual_vpn_channels);
+
+  // Dynamically transform Step 01 UI layout according to dual_vpn_channels setting
+  document.getElementById('ch1Label').textContent = dualOn ? 'VPN 通道 1' : 'VPN 通道';
+  document.getElementById('ch1RoleTag').style.display = dualOn ? '' : 'none';
+  document.getElementById('channelRow2').style.display = dualOn ? '' : 'none';
 
   const activeCh = (latestStatus && latestStatus.active_channel) || '';
   const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
+  const secCh = (latestStatus && latestStatus.secondary_channel) || '';
+  const secSubId = (latestStatus && latestStatus.secondary_source_id) || '';
+  const secNodeCnt = (latestStatus && latestStatus.secondary_node_count) || 0;
+  const secWarn = (latestStatus && latestStatus.secondary_warning) || '';
 
-  const sig = JSON.stringify(channelsCache.map(c => ({ id: c.id, n: c.name, h: c.healthy_count, t: c.total_count, s: (c.sources || []).map(x => x.id + ':' + x.node_count + ':' + x.quota_exhausted + ':' + x.quota_text) }))) + '|' + activeCh + '|' + activeSubId + '|' + quickSelectedChannelId;
-  if (lastSig['parentBar'] === sig) return;
-  lastSig['parentBar'] = sig;
-
-  if (!quickSelectedChannelId || !channelsCache.some(c => c.id === quickSelectedChannelId)) {
-    const found = channelsCache.find(c => c.id === activeCh) || channelsCache.find(c => c.active) || channelsCache[0];
-    quickSelectedChannelId = found ? found.id : '';
+  if (document.activeElement !== chSel && document.activeElement !== subSel) {
+    const sig1 = JSON.stringify(channelsCache.map(c => ({ id: c.id, n: c.name, h: c.healthy_count, t: c.total_count, s: (c.sources || []).map(x => x.id + ':' + x.node_count + ':' + x.quota_exhausted + ':' + x.quota_text) }))) + '|' + activeCh + '|' + activeSubId + '|' + quickSelectedChannelId + '|' + dualOn;
+    if (lastSig['parentBar'] !== sig1) {
+      lastSig['parentBar'] = sig1;
+      if (!quickSelectedChannelId || !channelsCache.some(c => c.id === quickSelectedChannelId)) {
+        const found = channelsCache.find(c => c.id === activeCh) || channelsCache.find(c => c.active) || channelsCache[0];
+        quickSelectedChannelId = found ? found.id : '';
+      }
+      chSel.innerHTML = channelsCache.map(c => {
+        const tag = c.total_count > 0 ? (` (${c.healthy_count}/${c.total_count} 可用)`) : ' (空)';
+        const sel = (c.id === quickSelectedChannelId) ? ' selected' : '';
+        return `<option value="${esc(c.id)}"${sel}>${esc(c.kind === 'port' ? '本地代理端口' : c.name)}${tag}</option>`;
+      }).join('');
+      populateQuickSubSelect();
+      renderActiveQuotaChips();
+    }
   }
 
-  chSel.innerHTML = channelsCache.map(c => {
-    const tag = c.total_count > 0 ? (` (${c.healthy_count}/${c.total_count} 可用)`) : ' (空)';
-    const sel = (c.id === quickSelectedChannelId) ? ' selected' : '';
-    return `<option value="${esc(c.id)}"${sel}>${esc(c.kind === 'port' ? '本地代理端口' : c.name)}${tag}</option>`;
-  }).join('');
-
-  populateQuickSubSelect();
-  renderActiveQuotaChips();
+  if (dualOn && chSel2 && subSel2 && document.activeElement !== chSel2 && document.activeElement !== subSel2) {
+    const dualEligible = channelsCache.filter(c => c.kind !== 'port' && (c.sources || []).length > 0);
+    const sig2 = JSON.stringify(dualEligible.map(c => ({ id: c.id, h: c.healthy_count, t: c.total_count, s: (c.sources || []).map(x => x.id + ':' + x.node_count + ':' + x.quota_exhausted) }))) + '|' + activeSubId + '|' + secCh + '|' + secSubId + '|' + secNodeCnt + '|' + secWarn + '|' + quickSelectedChannel2Id;
+    if (lastSig['parentBar2'] !== sig2) {
+      lastSig['parentBar2'] = sig2;
+      if (!quickSelectedChannel2Id || (quickSelectedChannel2Id !== '' && !dualEligible.some(c => c.id === quickSelectedChannel2Id))) {
+        quickSelectedChannel2Id = (secCh && dualEligible.some(c => c.id === secCh)) ? secCh : '';
+      }
+      const opts = ['<option value="">— 选择备用 / 省流 VPN 通道 —</option>'].concat(dualEligible.map(c => {
+        const tag = ` (${c.healthy_count}/${c.total_count} 可用)`;
+        const sel = (c.id === quickSelectedChannel2Id) ? ' selected' : '';
+        return `<option value="${esc(c.id)}"${sel}>${esc(c.name)}${tag}</option>`;
+      }));
+      chSel2.innerHTML = opts.join('');
+      populateQuickSub2Select();
+    }
+  }
 }
 
 function populateQuickSubSelect() {
   const subSel = document.getElementById('quickSubSel');
   const previous = subSel.value;
-  document.getElementById('sourceFieldLabel').textContent = quickSelectedChannelId === 'local_port' ? '监听端口' : '子订阅';
+  const dualOn = !!(latestStatus && latestStatus.settings && latestStatus.settings.dual_vpn_channels);
+  document.getElementById('sourceFieldLabel').textContent = quickSelectedChannelId === 'local_port' ? '监听端口' : (dualOn ? '子订阅 1' : '子订阅');
   const ch = channelsCache.find(c => c.id === quickSelectedChannelId);
   const subs = ch ? (ch.sources || []) : [];
   const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
@@ -2259,6 +2359,153 @@ function populateQuickSubSelect() {
 
   if (subs.some(s => s.id === previous)) subSel.value = previous;
   onQuickSubChange();
+}
+
+function populateQuickSub2Select() {
+  const subSel2 = document.getElementById('quickSubSel2');
+  const previous = subSel2.value;
+  const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
+  const secSubId = (latestStatus && latestStatus.secondary_source_id) || '';
+  const ch = channelsCache.find(c => c.id === quickSelectedChannel2Id);
+  const subs = ch ? (ch.sources || []) : [];
+
+  if (!quickSelectedChannel2Id || !subs.length) {
+    subSel2.innerHTML = '<option value="">请先选择 VPN 通道 2</option>';
+    onQuickSub2Change();
+    return;
+  }
+
+  subSel2.innerHTML = subs.map(s => {
+    const isSameAsCh1 = s.id === activeSubId;
+    const statusTxt = isSameAsCh1 ? '通道 1 使用中' : s.quota_exhausted
+      ? (s.quota_hints && s.quota_hints.length ? ('⚠ ' + s.quota_hints[0]) : '⚠ 流量耗尽/0节点')
+      : (s.node_count + ' 节点');
+    const curMark = (s.id === secSubId) ? '✓ ' : '';
+    const sel = (s.id === secSubId) ? ' selected' : '';
+    return `<option value="${esc(s.id)}"${sel}${isSameAsCh1 ? ' disabled' : ''}>${curMark}${esc(s.name)} — ${esc(statusTxt)}</option>`;
+  }).join('');
+
+  if (previous && subs.some(s => s.id === previous && s.id !== activeSubId)) subSel2.value = previous;
+  else if (secSubId && subs.some(s => s.id === secSubId)) subSel2.value = secSubId;
+  else {
+    const firstValid = subs.find(s => s.id !== activeSubId && !s.quota_exhausted);
+    if (firstValid) subSel2.value = firstValid.id;
+  }
+  onQuickSub2Change();
+}
+
+function onQuickChannel2Change() {
+  quickSelectedChannel2Id = document.getElementById('quickChannelSel2').value;
+  populateQuickSub2Select();
+}
+
+function onQuickSub2Change() {
+  const chosenId = document.getElementById('quickSubSel2').value;
+  const activeSubId = (latestStatus && latestStatus.active_source_id) || '';
+  const secSubId = (latestStatus && latestStatus.secondary_source_id) || '';
+  const secNodeCnt = (latestStatus && latestStatus.secondary_node_count) || 0;
+  const secWarn = (latestStatus && latestStatus.secondary_warning) || '';
+  const btnApply = document.getElementById('btnQuickSwitch2');
+  const btnPromote = document.getElementById('btnPromoteSec');
+  const btnClear = document.getElementById('btnClearSec');
+  const chip = document.getElementById('secNodeChip');
+  const sub = findSubById(chosenId);
+
+  const canApply = !!(chosenId && chosenId !== secSubId && chosenId !== activeSubId && sub && !sub.quota_exhausted);
+  btnApply.style.display = canApply ? '' : 'none';
+  btnPromote.style.display = secSubId ? '' : 'none';
+  btnClear.style.display = secSubId ? '' : 'none';
+  if (secWarn) {
+    chip.className = 'quota-chip bad';
+    chip.textContent = '⚠ ' + secWarn;
+    chip.style.display = '';
+  } else if (secSubId && secNodeCnt > 0) {
+    chip.className = 'quota-chip';
+    chip.textContent = '已并联 ' + secNodeCnt + ' 节点';
+    chip.style.display = '';
+  } else {
+    chip.style.display = 'none';
+  }
+}
+
+async function applyQuickSwitch2() {
+  const subId = document.getElementById('quickSubSel2').value;
+  if (!subId) return;
+  showToast('正在并联加载 VPN 通道 2 节点池（不影响通道 1 固定 IP）...');
+  const r = await request('/api/channels/secondary', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'set', source_id: subId })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast('VPN 通道 2 已启用！各套组同国节点列表已新增 [通道2] 可选线路');
+    await refresh();
+  } else showToast(d.error || '启用通道 2 失败');
+}
+
+async function promoteSecondaryChannel() {
+  if (!confirm('确定将 VPN 通道 2 一键切为主力通道 1 吗？\n所有国家锁定将完整保留；若原通道 1 仍可用会自动互换为通道 2。')) return;
+  showToast('正在将 VPN 通道 2 无缝切为主力通道 1...');
+  const r = await request('/api/channels/secondary', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'promote' })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    quickSelectedChannelId = '';
+    quickSelectedChannel2Id = '';
+    lastSig = {};
+    showToast('已将 VPN 通道 2 无缝切为主力通道 1！');
+    await refresh();
+  } else showToast(d.error || '切换失败');
+}
+
+async function clearSecondaryChannel() {
+  showToast('正在清空 VPN 通道 2...');
+  const r = await request('/api/channels/secondary', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'clear' })
+  });
+  const d = await r.json();
+  if (d.ok) {
+    quickSelectedChannel2Id = '';
+    lastSig = {};
+    showToast('已清空 VPN 通道 2');
+    await refresh();
+  } else showToast(d.error || '清空失败');
+}
+
+async function refreshAllChannelsAndNodes() {
+  const btn = document.getElementById('btnRefreshChannels');
+  const ico = document.getElementById('icoRefreshChannels');
+  if (btn) btn.disabled = true;
+  if (ico) ico.classList.add('spinning');
+  showToast('正在扫描本地 VPN 新增订阅并同步最新节点（保持固定 IP 不变）...');
+  try {
+    const r = await request('/api/channels/refresh', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const d = await r.json();
+    if (d.ok) {
+      if (d.channels) channelsCache = d.channels;
+      if (typeof d.hidden_count === 'number') hiddenSourcesCount = d.hidden_count;
+      lastSig = {};
+      const secPart = d.secondary_node_count > 0 ? (' + 通道2 ' + d.secondary_node_count + ' 节点') : '';
+      showToast('刷新完成：识别 ' + (d.channel_count || 0) + ' 个通道 / ' + (d.source_count || 0) + ' 个订阅，同步 ' + (d.node_count || 0) + ' 节点' + secPart);
+      await refresh();
+    } else {
+      showToast('刷新提醒：' + (d.error || '部分订阅不可用'));
+      lastSig = {};
+      await refresh();
+    }
+  } catch (e) {
+    showToast('刷新失败，请检查本地守护服务');
+  } finally {
+    if (btn) btn.disabled = false;
+    if (ico) ico.classList.remove('spinning');
+  }
 }
 
 function onQuickChannelChange() {
@@ -2710,8 +2957,67 @@ async function restoreHiddenSources() {
   } else showToast(d.error || '恢复失败');
 }
 
+function copyTextToClipboard(text, successMsg) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => fallbackCopyText(text, successMsg));
+  } else {
+    fallbackCopyText(text, successMsg);
+  }
+}
+
+function fallbackCopyText(text, successMsg) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(successMsg);
+  } catch (e) {
+    showToast('复制失败，请手动复制上方链接');
+  }
+}
+
+function getRepoDownloadUrl() {
+  const slug = (latestStatus && latestStatus.repo) || 'aluoaction-ai/app-exit-router';
+  return 'https://github.com/' + slug + '/releases/latest';
+}
+
+function getRepoHomeUrl() {
+  const slug = (latestStatus && latestStatus.repo) || 'aluoaction-ai/app-exit-router';
+  return 'https://github.com/' + slug;
+}
+
+function copyShareInvite() {
+  const dlUrl = getRepoDownloadUrl();
+  const repoUrl = getRepoHomeUrl();
+  const email = (latestStatus && latestStatus.developer_email) || 'aluo0625@qq.com';
+  const text =
+    '推荐一款超稳的免费开源工具【IP出口稳定器】：专门给 ChatGPT、Codex、Gemini、Antigravity 和浏览器锁死固定国家/固定 IP 出口，绝不自动跳 IP 防风控！支持多 VPN 双通道并联、单套组一键断连直连、网站直连白名单，内置 Mihomo 独立运行免开原客户端。\n' +
+    'GitHub 最新安装包下载：' + dlUrl + '\n' +
+    '项目主页（好用麻烦顺手点个 Star ⭐ 支持一下开发者）：' + repoUrl + '\n' +
+    '开发者联系与建议反馈邮箱：' + email;
+  copyTextToClipboard(text, '已复制分享文案与 GitHub 下载链接，快分享给好友吧！');
+}
+
+function copyDownloadLinkOnly() {
+  copyTextToClipboard(getRepoDownloadUrl(), '已复制 GitHub 最新下载链接');
+}
+
+function copyDeveloperEmail() {
+  const email = (latestStatus && latestStatus.developer_email) || 'aluo0625@qq.com';
+  copyTextToClipboard(email, '已复制开发者邮箱：' + email);
+}
+
 async function openUpdateModal() {
   document.getElementById('updateModal').classList.add('open');
+  const urlEl = document.getElementById('shareRepoUrl');
+  if (urlEl) urlEl.textContent = getRepoDownloadUrl();
+  const emailEl = document.getElementById('devEmailText');
+  if (emailEl) emailEl.textContent = (latestStatus && latestStatus.developer_email) || 'aluo0625@qq.com';
   const body = document.getElementById('updateBody');
   body.innerHTML = '<div class="sec-hint">正在连接 GitHub Releases 检查最新版本...</div>';
   const r = await request('/api/update/check');
@@ -2747,7 +3053,17 @@ function openSettingsModal() { document.getElementById('settingsModal').classLis
 
 async function saveSetting(key, val) {
   const r = await request('/api/settings/set?' + encodeURIComponent(key) + '=' + (val ? '1' : '0'));
-  if ((await r.json()).ok) showToast('偏好设置已保存并立即生效');
+  const d = await r.json();
+  if (d.ok) {
+    lastSig = {};
+    showToast(key === 'dual_vpn_channels'
+      ? (val ? '已开启 VPN 双通道与订阅，第 01 步卡片已展开通道 1 + 通道 2' : '已关闭 VPN 双通道模式，恢复单通道布局')
+      : '偏好设置已保存并立即生效');
+    await refresh();
+  } else {
+    showToast(d.error || '保存设置失败');
+    await refresh();
+  }
 }
 
 refresh();
