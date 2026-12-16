@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IP出口稳定器（app-exit-router）— Windows 防风控固定 IP 与分软件网络调度客户端</title>
+  <meta name="description" content="IP出口稳定器是 Windows 零依赖防风控固定 IP 与分软件网络调度客户端：自动识别本机 Clash Verge、阡陌星云、蓝莓加速、FlClash、Mihomo Party 等 VPN 客户端，按软件锁死不同国家出口 IP 绝不跳变，支持双通道热切、最高优先级网站直连白名单、单套组独立断连、可选双模式 TUN 与零断网一键更新。" />
+  <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.8.0" />
+  <meta property="og:description" content="Windows 零依赖防风控固定 IP 与分软件网络调度客户端，一键为 ChatGPT / Codex、Gemini / Antigravity 与浏览器锁死不同国家稳定出口。" />
+  <meta property="og:image" content="https://aluoaction-ai.github.io/app-exit-router/app.png" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" href="favicon.ico" />
+  <style>
+    :root,
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --bg-elev: #121722;
+      --surface: #161c29;
+      --surface-soft: #1d2536;
+      --glass: rgba(11, 14, 20, 0.80);
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --blue: #3b82f6;
+      --cyan: #06b6d4;
+      --blue-tint: rgba(59, 130, 246, 0.15);
+      --blue-text: #60a5fa;
+      --green: #10b981;
+      --green-tint: rgba(16, 185, 129, 0.15);
+      --green-text: #34d399;
+      --amber: #f59e0b;
+      --amber-tint: rgba(245, 158, 11, 0.16);
+      --amber-text: #fbbf24;
+      --red: #ef4444;
+      --red-tint: rgba(239, 68, 68, 0.16);
+      --red-text: #f87171;
+      --glow-a: rgba(59, 130, 246, 0.18);
+      --glow-b: rgba(16, 185, 129, 0.15);
+      --shadow: 0 24px 72px rgba(0, 0, 0, 0.56);
+      --shadow-sm: 0 10px 28px rgba(0, 0, 0, 0.32);
+      --code-bg: #0d111a;
+      --cta-ink: #ffffff;
+    }
+
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #f6f8fb;
+      --bg-elev: #eef2f8;
+      --surface: #ffffff;
+      --surface-soft: #f1f5f9;
+      --glass: rgba(246, 248, 251, 0.86);
+      --border: rgba(15, 23, 42, 0.09);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --text: #0f172a;
+      --muted: #475569;
+      --blue: #2563eb;
+      --cyan: #0891b2;
+      --blue-tint: rgba(37, 99, 235, 0.10);
+      --blue-text: #1d4ed8;
+      --green: #059669;
+      --green-tint: rgba(16, 185, 129, 0.12);
+      --green-text: #047857;
+      --amber: #d97706;
+      --amber-tint: rgba(245, 158, 11, 0.13);
+      --amber-text: #b45309;
+      --red: #dc2626;
+      --red-tint: rgba(239, 68, 68, 0.11);
+      --red-text: #b91c1c;
+      --glow-a: rgba(37, 99, 235, 0.12);
+      --glow-b: rgba(16, 185, 129, 0.12);
+      --shadow: 0 22px 60px rgba(15, 23, 42, 0.11);
+      --shadow-sm: 0 8px 22px rgba(15, 23, 42, 0.07);
+      --code-bg: #eef2f7;
+      --cta-ink: #ffffff;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", "HarmonyOS Sans SC", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    code, pre, .mono {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+
+    .ambient {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      background:
+        radial-gradient(680px 420px at 16% 6%, var(--glow-a), transparent 70%),
+        radial-gradient(620px 420px at 84% 12%, var(--glow-b), transparent 72%),
+        radial-gradient(740px 460px at 50% 72%, var(--glow-a), transparent 78%);
+    }
+
+    .container {
+      width: min(1160px, calc(100% - 32px));
+      margin: 0 auto;
+    }
+
+    /* Navbar */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(18px) saturate(160%);
+      -webkit-backdrop-filter: blur(18px) saturate(160%);
+      background: var(--glass);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      height: 66px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+    }
+    .brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    }
+    .brand small {
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 650;
+      border-radius: 999px;
+      background: var(--blue-tint);
+      color: var(--blue-text);
+      border: 1px solid var(--border-strong);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .theme-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      gap: 2px;
+    }
+    .theme-opt {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .theme-opt[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+      white-space: nowrap;
+    }
+    .btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--blue);
+      box-shadow: var(--shadow-sm);
+    }
+    .btn-primary {
+      border: none;
+      background: linear-gradient(135deg, var(--blue), var(--cyan) 60%, var(--green));
+      color: var(--cta-ink);
+      box-shadow: 0 10px 28px rgba(37, 99, 235, 0.30);
+    }
+    .btn-primary:hover {
+      box-shadow: 0 14px 36px rgba(16, 185, 129, 0.32);
+      filter: brightness(1.05);
+    }
+    .btn-lg { padding: 14px 24px; font-size: 15px; border-radius: 14px; }
+    .btn-sm { padding: 7px 13px; font-size: 13px; border-radius: 10px; }
+
+    /* Hero */
+    .hero {
+      padding: 68px 0 42px;
+      text-align: center;
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 22px;
+    }
+    .dot-ok {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--green);
+      box-shadow: 0 0 0 4px var(--green-tint);
+      display: inline-block;
+    }
+    .dot-amber {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--amber);
+      box-shadow: 0 0 0 4px var(--amber-tint);
+      display: inline-block;
+    }
+    .dot-red {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--red);
+      box-shadow: 0 0 0 4px var(--red-tint);
+      display: inline-block;
+    }
+    .hero h1 {
+      margin: 0 auto 18px;
+      max-width: 900px;
+      font-size: clamp(32px, 5vw, 54px);
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+      font-weight: 800;
+    }
+    .grad-text {
+      background: linear-gradient(120deg, var(--blue-text), var(--cyan), var(--green-text));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      margin: 0 auto 28px;
+      max-width: 750px;
+      font-size: clamp(15px, 1.8vw, 18px);
+      color: var(--muted);
+    }
+    .hero-cta {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .hero-stats {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px 22px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    /* Sections */
+    section.block { padding: 56px 0; }
+    .sec-head {
+      text-align: center;
+      max-width: 720px;
+      margin: 0 auto 32px;
+    }
+    .sec-kicker {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--blue-text);
+      margin-bottom: 8px;
+    }
+    .sec-head h2 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 3.2vw, 34px);
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    .sec-head p { margin: 0; color: var(--muted); font-size: 15px; }
+
+    /* Interactive App Console Preview */
+    .step-tabs {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .step-tab {
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .step-tab:hover { color: var(--text); border-color: var(--border-strong); }
+    .step-tab[aria-selected="true"] {
+      background: var(--blue-tint);
+      border-color: var(--blue);
+      color: var(--text);
+    }
+
+    .app-shell {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .app-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .app-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+    .app-brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.blue { background: var(--blue-tint); color: var(--blue-text); border-color: transparent; }
+    .pill.green { background: var(--green-tint); color: var(--green-text); border-color: transparent; }
+    .pill.amber { background: var(--amber-tint); color: var(--amber-text); border-color: transparent; }
+    .pill.red { background: var(--red-tint); color: var(--red-text); border-color: transparent; }
+
+    .console-body {
+      padding: 16px;
+      display: grid;
+      gap: 12px;
+    }
+    .stage-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .stage-card.active-stage {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 1px var(--blue), 0 12px 32px rgba(59, 130, 246, 0.14);
+    }
+    .stage-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .stage-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+    .step-badge {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--blue-tint);
+      color: var(--blue-text);
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .channel-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .ch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .route-cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .route-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .route-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .route-node {
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .route-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .rule-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .callout {
+      margin-top: 14px;
+      padding: 13px 18px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 14px;
+    }
+    .callout strong { color: var(--blue-text); }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: var(--shadow-sm);
+    }
+    .card-highlight {
+      border-color: var(--blue);
+      background: linear-gradient(180deg, var(--blue-tint), var(--surface) 38%);
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    .compare-list {
+      list-style: none;
+      margin: 14px 0 0;
+      padding: 0;
+      display: grid;
+      gap: 11px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .compare-list li { display: flex; gap: 10px; align-items: flex-start; }
+    .compare-list strong { color: var(--text); }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+    .feat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      transition: transform 0.16s ease, border-color 0.16s ease;
+    }
+    .feat-card:hover { transform: translateY(-3px); border-color: var(--border-strong); }
+    .feat-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: var(--blue-tint);
+      color: var(--blue-text);
+    }
+    .feat-icon.green { background: var(--green-tint); color: var(--green-text); }
+    .feat-card h3 { margin: 0; font-size: 17px; line-height: 1.35; }
+    .feat-card p { margin: 0; font-size: 13.8px; color: var(--muted); }
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 6px;
+    }
+    .tag {
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 7px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    /* Quickstart */
+    .qs-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .step-list { display: grid; gap: 12px; }
+    .step-item {
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 14px;
+      padding: 16px 18px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .step-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--blue), var(--green));
+      color: #fff;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+    }
+    .step-item h4 { margin: 0 0 4px; font-size: 15px; }
+    .step-item p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+    /* Table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    tr:last-child td { border-bottom: none; }
+    th { background: var(--surface-soft); font-weight: 700; font-size: 12.8px; }
+
+    /* Releases */
+    .release-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 20px;
+    }
+    .rel-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .rel-title { margin: 0 0 4px; font-size: 20px; }
+    .rel-bullets {
+      margin: 0 0 18px;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 14px;
+      display: grid;
+      gap: 8px;
+    }
+    .rel-bullets strong { color: var(--text); }
+    .dl-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .hash-details {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .hash-details summary { cursor: pointer; font-weight: 600; color: var(--text); user-select: none; }
+    .hash-row {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      word-break: break-all;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .notice-box {
+      margin-top: 20px;
+      padding: 16px 20px;
+      border-radius: 14px;
+      background: var(--amber-tint);
+      border: 1px solid var(--border-strong);
+      font-size: 13.5px;
+    }
+
+    /* Ecosystem Cross-link */
+    .eco-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+      padding: 22px 24px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, var(--blue-tint), var(--green-tint));
+      border: 1px solid var(--border-strong);
+    }
+
+    /* FAQ */
+    .faq-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    details.faq {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+    details.faq summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14.5px;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    details.faq summary::-webkit-details-marker { display: none; }
+    details.faq summary::after { content: "+"; font-size: 18px; color: var(--blue-text); flex-shrink: 0; }
+    details.faq[open] summary::after { content: "−"; }
+    details.faq p { margin: 10px 0 0; font-size: 13.5px; color: var(--muted); }
+
+    footer {
+      margin-top: 30px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elev);
+      padding: 36px 0 44px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .foot-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 18px;
+    }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+    .foot-links a:hover { color: var(--text); }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 90;
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--blue);
+      color: var(--text);
+      font-size: 13px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 960px) {
+      .nav-links { display: none; }
+      .channel-bar,
+      .route-cards,
+      .compare-grid,
+      .feature-grid,
+      .qs-grid,
+      .release-grid,
+      .faq-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .hero { padding-top: 46px; }
+      .brand small, .theme-switch { display: none; }
+      .btn-lg { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="app.png" alt="IP出口稳定器图标" />
+        <span>IP 出口稳定器</span>
+        <small id="nav-ver">v1.8.0</small>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#preview">3 步操作流</a>
+        <a href="#features">核心特性</a>
+        <a href="#quickstart">快速上手</a>
+        <a href="#download">版本下载</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="theme-switch" role="group" aria-label="切换浅色或深色主题">
+          <button type="button" class="theme-opt" data-theme-set="light" aria-pressed="false">浅色</button>
+          <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="true">深色</button>
+        </div>
+        <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary btn-sm" id="nav-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">立即下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero container">
+      <div class="hero-badge">
+        <span class="dot-ok"></span>
+        <span id="hero-badge-text">v1.8.0 正式版 · 161 项隔离测试通过 · Windows x64 · MIT 开源免费</span>
+      </div>
+      <h1>
+        让不同软件<span class="grad-text">锁死不同国家出口 IP</span>，<br />
+        防风控、不跳 IP、零依赖开箱即用
+      </h1>
+      <p class="hero-sub">
+        专为多账号 AI 创作者与开发者打造的 Windows 分软件网络调度客户端。无需开 TUN、无需装 Python，自动识别本机 Clash Verge / 阡陌星云 / 蓝莓加速 / FlClash / Mihomo Party 节点，一键让 ChatGPT / Codex 锁死美国、Gemini / Antigravity 锁死日本、国内网站极速直连。
+      </p>
+      <div class="hero-cta">
+        <a class="btn btn-primary btn-lg" id="hero-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="hero-dl-label">下载 Windows 安装包（v1.8.0 · 30.9 MB）</span>
+        </a>
+        <a class="btn btn-lg" href="#quickstart">3 步快速上手</a>
+        <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">全部发行版 (12)</a>
+      </div>
+      <div class="hero-stats">
+        <span>✓ 内置 Mihomo 内核 · 免开原客户端</span>
+        <span>✓ 节点失效自动拦截 · 绝不跨国跳 IP</span>
+        <span>✓ 双 VPN 通道热切 + 网站直连白名单</span>
+        <span>✓ 零断网平滑更新 · 纯本地无隐私上传</span>
+      </div>
+    </section>
+
+    <!-- Interactive 3-Step App Console Preview -->
+    <section class="block container" id="preview">
+      <div class="sec-head">
+        <span class="sec-kicker">Interactive Console</span>
+        <h2>清晰递进的 01 → 02 → 03 操作流，点选体验核心逻辑</h2>
+        <p>界面采用 Codex 风格亮暗双主题与高辨识度红/绿/蓝/琥珀状态灯，一眼看清每款软件正走哪个国家、哪个节点。</p>
+      </div>
+
+      <div class="step-tabs" role="tablist" aria-label="控制台步骤切换">
+        <button type="button" class="step-tab" role="tab" aria-selected="true" data-stage="0">01 确定 VPN 通道与双订阅</button>
+        <button type="button" class="step-tab" role="tab" aria-selected="false" data-stage="1">02 锁死国家与同国切换</button>
+        <button type="button" class="step-tab" role="tab" aria-selected="false" data-stage="2">03 网站白名单 & 分软件规则</button>
+      </div>
+
+      <div class="app-shell" aria-label="IP出口稳定器主界面示意">
+        <div class="app-header">
+          <div class="app-brand">
+            <img src="app.png" alt="" />
+            <div>
+              <div>IP出口稳定器 <span class="pill blue" style="margin-left:4px;">v1.8.0</span></div>
+              <div style="font-size:11.5px;color:var(--green-text);font-weight:600;margin-top:2px;">● 固定网络守护中 · 127.0.0.1:7891 · ↓ 4.8 MB/s ↑ 620 KB/s</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <span class="pill">⚙ 偏好设置</span>
+            <span class="pill blue">↻ 检查更新</span>
+            <span class="pill amber">⏸ 暂停代理</span>
+          </div>
+        </div>
+
+        <div class="console-body">
+          <!-- Stage 01 -->
+          <div class="stage-card active-stage" data-card="0">
+            <div class="stage-head">
+              <div class="stage-title"><span class="step-badge">01</span>确定 VPN 通道与订阅（支持双通道热切）</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <span class="pill blue">↻ 刷新通道与节点</span>
+                <span class="pill">📂 管理订阅</span>
+              </div>
+            </div>
+            <div class="channel-bar">
+              <div class="ch-row">
+                <span><strong>通道 1（主力）：</strong>Clash Verge · 旗舰高速订阅</span>
+                <span class="pill green">● 48 个节点</span>
+              </div>
+              <div class="ch-row">
+                <span><strong>通道 2（备用 / 省流）：</strong>阡陌星云 · 按量订阅</span>
+                <span class="pill blue">⇄ 切为主力</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage 02 -->
+          <div class="stage-card" data-card="1">
+            <div class="stage-head">
+              <div class="stage-title"><span class="step-badge">02</span>出口线路（国家锁死 · 仅同国切换 · 独立断连）</div>
+              <span class="pill green">🔒 严格防跳 IP 模式</span>
+            </div>
+            <div class="route-cards">
+              <div class="route-card">
+                <div class="route-top">
+                  <strong>ChatGPT / Codex</strong>
+                  <span class="pill green">🇺🇸 美国锁死</span>
+                </div>
+                <div class="route-node">美国 · 硅谷 02（固定节点）</div>
+                <div class="route-foot">
+                  <span><i class="dot-ok"></i> 142ms · 稳定运行</span>
+                  <span>清卡顿 · 断开代理</span>
+                </div>
+              </div>
+
+              <div class="route-card">
+                <div class="route-top">
+                  <strong>Gemini / Antigravity</strong>
+                  <span class="pill green">🇯🇵 日本锁死</span>
+                </div>
+                <div class="route-node">日本 · 东京 01（固定节点）</div>
+                <div class="route-foot">
+                  <span><i class="dot-ok"></i> 68ms · 稳定运行</span>
+                  <span>清卡顿 · 断开代理</span>
+                </div>
+              </div>
+
+              <div class="route-card">
+                <div class="route-top">
+                  <strong>浏览器组（Chrome / Edge）</strong>
+                  <span class="pill blue">🇯🇵 日本 + 蓝莓原生</span>
+                </div>
+                <div class="route-node">蓝莓 · 日本(高带宽) [隔离仅限浏览器]</div>
+                <div class="route-foot">
+                  <span><i class="dot-ok"></i> 国内站自动直连</span>
+                  <span>清卡顿 · 断开代理</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Stage 03 -->
+          <div class="stage-card" data-card="2">
+            <div class="stage-head">
+              <div class="stage-title"><span class="step-badge">03</span>网站直连白名单 / 分软件规则 / 实时连接</div>
+              <span class="pill amber">白名单规则置顶生效</span>
+            </div>
+            <div class="rule-strip">
+              <span class="pill green">🌐 直连白名单：ipip.net</span>
+              <span class="pill green">🌐 直连白名单：dramaly.com</span>
+              <span class="pill blue">⚡ codex.exe → 美国专线</span>
+              <span class="pill blue">⚡ antigravity.exe → 日本专线</span>
+              <span class="pill">➕ 添加任意 .exe 规则</span>
+              <span class="pill red">🛡 节点失效 → REJECT（绝不跨国）</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout" id="stage-callout">
+        <strong>01 确定 VPN 通道与双订阅：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、蓝莓加速、Clash for Windows、FlClash、Mihomo Party 配置；在偏好设置开启「VPN 双通道」后，可同时挂主力高速订阅与备用省流订阅，到期时一键「切为主力」无感衔接。
+      </div>
+    </section>
+
+    <!-- Pain vs Solution -->
+    <section class="block container">
+      <div class="sec-head">
+        <span class="sec-kicker">Why Stabilizer</span>
+        <h2>为什么普通代理客户端容易导致 AI 账号风控？</h2>
+        <p>普通客户端追求「测速自动换最快节点」，但对 ChatGPT、Codex、Claude、Gemini 账号来说，频繁换国家/换 IP 反而是最大隐患。</p>
+      </div>
+      <div class="compare-grid">
+        <div class="card">
+          <h3 style="margin:0;font-size:18px;">普通 VPN / 代理客户端常见痛点</h3>
+          <ul class="compare-list">
+            <li>❌ <span>自动测速或故障转移时静默从美国切到香港/新加坡，AI 账号瞬间触发风控封号。</span></li>
+            <li>❌ <span>全电脑共用同一个出口：Codex 想走美国、Gemini 想走日本，来回手动切节点极其痛苦。</span></li>
+            <li>❌ <span>不开 TUN 时 ChatGPT / Codex 经常莫名断网或账号栏空白；开了全局 TUN 又经常和国内软件打架。</span></li>
+            <li>❌ <span>换订阅或刷新节点时整机断网，正在跑的 AI 长任务和下载全部报错中断。</span></li>
+          </ul>
+        </div>
+        <div class="card card-highlight">
+          <h3 style="margin:0;font-size:18px;">IP 出口稳定器的防风控设计</h3>
+          <ul class="compare-list">
+            <li>✅ <span><strong>严格国家锁死 + REJECT 熔断：</strong>每个套组走手动固定节点，原节点失效宁可「已阻止」也绝不静默跨国跳 IP。</span></li>
+            <li>✅ <span><strong>按软件独立调度：</strong>同一时刻 ChatGPT/Codex 稳走美国、Gemini/Antigravity 稳走日本、浏览器国内站自动直连。</span></li>
+            <li>✅ <span><strong>免开 TUN 稳如磐石 + 可选双模式 TUN：</strong>系统代理守卫实时守护端口与 DNS，按需还可开启「仅 Antigravity」或「全局规则」TUN。</span></li>
+            <li>✅ <span><strong>清卡顿不换 IP & 零断网升级：</strong>卡死连接一键清理不换出口；版本升级自动 <code>--attach-running</code> 接管运行中内核。</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 Core Features -->
+    <section class="block container" id="features">
+      <div class="sec-head">
+        <span class="sec-kicker">Core Features</span>
+        <h2>六大核心能力，覆盖从入门到重度多账号场景</h2>
+        <p>历经 12 个版本迭代与 161 项自动化隔离测试，每一条规则都以「稳、准、不串 IP」为第一准则。</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feat-card">
+          <div class="feat-icon green">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          </div>
+          <h3>按软件锁死国家 · 严防跨国跳 IP</h3>
+          <p>预设 ChatGPT/Codex、Gemini/Antigravity、浏览器三大专线，并支持无限新增自定义专线与任意 <code>.exe</code> 绑定。缺少锁定国家或固定节点时映射为 <code>REJECT</code>，绝不静默漂移；「清卡顿」仅清理死连接不换 IP。</p>
+          <div class="tag-row">
+            <span class="tag">严格锁国</span>
+            <span class="tag">REJECT 防泄漏</span>
+            <span class="tag">清卡顿不换 IP</span>
+          </div>
+        </article>
+
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+          </div>
+          <h3>多 VPN 自动发现 & 双通道并联热切</h3>
+          <p>内置 Mihomo 内核免开原客户端，自动扫描 Clash Verge、阡陌星云、蓝莓加速（全协议 VLESS+REALITY / Trojan / VMess / SS / Hysteria2）、FlClash、Mihomo Party。v1.8.0 支持双 VPN 通道并联选节点与一键「切为主力」。</p>
+          <div class="tag-row">
+            <span class="tag">双通道热切</span>
+            <span class="tag">蓝莓全节点原生</span>
+            <span class="tag">一键刷新节点</span>
+          </div>
+        </article>
+
+        <article class="feat-card">
+          <div class="feat-icon green">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          </div>
+          <h3>网站直连白名单 & 单套组独立断连</h3>
+          <p>粘贴含 <code>www.</code> 或路径的完整网址自动提取根域名，排在全部 VPN 与进程规则最上方强制走本机原网（实时连接也可一键 <code>+直连</code>）。每个流量套组均可独立「断开代理 / 接上代理」，互不干扰。</p>
+          <div class="tag-row">
+            <span class="tag">规则最高优先级</span>
+            <span class="tag">单套组直连开关</span>
+            <span class="tag">热重载即时生效</span>
+          </div>
+        </article>
+
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </div>
+          <h3>可选双模式 TUN & ChatGPT 代理修复</h3>
+          <p>日常无需开 TUN；需接管不走系统代理的进程时，可按需管理员开启「仅 Antigravity」按进程分流或「全局规则」TUN。内置基于 <code>offreg.dll</code> 的 Win11 MSIX ChatGPT 桌面版代理一键无损修复。</p>
+          <div class="tag-row">
+            <span class="tag">仅 Antigravity TUN</span>
+            <span class="tag">全局规则 TUN</span>
+            <span class="tag">MSIX 无损修复</span>
+          </div>
+        </article>
+
+        <article class="feat-card">
+          <div class="feat-icon green">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </div>
+          <h3>系统代理守卫 & 零断网平滑更新</h3>
+          <p>自动守护本地端口与内核归属，发现 <code>Meta Tunnel</code> 自动绑定物理网卡杜绝套娃代理；通过 GitHub 一键检查更新，内核 SHA-256 一致时自动 <code>--attach-running</code> 接管，升级过程完全不断网。</p>
+          <div class="tag-row">
+            <span class="tag">防重复代理</span>
+            <span class="tag">零断网接管</span>
+            <span class="tag">GitHub 一键更新</span>
+          </div>
+        </article>
+
+        <article class="feat-card">
+          <div class="feat-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          </div>
+          <h3>轻量零依赖 · 亮暗双主题 · 智能清理</h3>
+          <p>免装 Python 与任何外部运行库，30.9 MB 独立安装包自带安装向导与托盘管理；支持删除旧/失效订阅并可选同步清理磁盘 YAML（带活跃引用防误删保护）；内置 Codex 风格浅色 / 深色双主题。</p>
+          <div class="tag-row">
+            <span class="tag">30.9 MB 零依赖</span>
+            <span class="tag">旧订阅防误删清理</span>
+            <span class="tag">161 项自动化验证</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Quickstart -->
+    <section class="block container" id="quickstart">
+      <div class="sec-head">
+        <span class="sec-kicker">3-Step Onboarding</span>
+        <h2>小白 3 步快速上手，2 分钟锁定稳定出口</h2>
+        <p>无需手写任何配置文件，安装启动即可自动扫描本机已有 VPN 与节点。</p>
+      </div>
+      <div class="qs-grid">
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-num">1</div>
+            <div>
+              <h4>下载运行安装向导（30.9 MB）</h4>
+              <p>下载下方 <code>IP.-Setup-v1.8.0.exe</code>，双击安装（升级自动沿用原目录，保留全部规则；建议勾选「创建桌面快捷方式」与「开机自启并最小化到托盘」）。</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">2</div>
+            <div>
+              <h4>自动识别本机 VPN 或一键导入订阅</h4>
+              <p>启动后自动扫描本机 <strong>Clash Verge、阡陌星云、蓝莓加速、Clash for Windows、FlClash、Mihomo Party</strong>；也可点「管理订阅」粘贴 Clash 订阅链接或导入本地 <code>.yaml</code>。</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">3</div>
+            <div>
+              <h4>确认各套组固定国家与节点，安心长期运行</h4>
+              <p>默认已为 <strong>ChatGPT / Codex（美国）</strong>、<strong>Gemini / Antigravity（日本）</strong>、<strong>浏览器组（日本）</strong> 分别锁定固定节点；有其他软件或直连网站需求，直接在第 03 步添加即可。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 10px;font-size:16px;">两种运行模式对比</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>节点来源模式</th>
+                  <th>是否需开原 VPN</th>
+                  <th>适用场景</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>直读订阅 / YAML / 蓝莓全节点</strong><br /><span style="font-size:12px;color:var(--muted);">（推荐）</span></td>
+                  <td style="color:var(--green-text);font-weight:700;">无需打开</td>
+                  <td>内置 Mihomo 原生直连，完整支持按国家锁死、同国手切与双通道热切</td>
+                </tr>
+                <tr>
+                  <td><strong>本地代理端口上游</strong></td>
+                  <td style="color:var(--amber-text);font-weight:700;">通常需要</td>
+                  <td>复用现有上游端口，支持按线路/应用额外指定跨通道同国独立节点</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="margin:12px 0 0;font-size:12.8px;color:var(--muted);">
+            💡 <strong>小贴士：</strong>请只在一个客户端中开启「系统代理」，避免与其他代理软件互相覆盖；若需同时使用其他 VPN，记得关闭对方的 TUN 虚拟网卡。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Releases -->
+    <section class="block container" id="download">
+      <div class="sec-head">
+        <span class="sec-kicker">Official Releases</span>
+        <h2>正式版本下载与 SHA-256 校验</h2>
+        <p>内置「检查更新」功能，后续版本可在软件右上角一键零断网升级。</p>
+      </div>
+
+      <div class="release-grid">
+        <!-- v1.8.0 -->
+        <article class="card card-highlight">
+          <div class="rel-head">
+            <div>
+              <h3 class="rel-title">v1.8.0 · 双通道热切 & 蓝莓同国并入</h3>
+              <span style="font-size:12.5px;color:var(--muted);">发布日期：2026-12-16 · Windows x64 · 161 项隔离测试通过</span>
+            </div>
+            <span class="pill green">最新正式版 Latest</span>
+          </div>
+          <ul class="rel-bullets">
+            <li><strong>VPN 双通道与动态布局：</strong>偏好设置可开启「VPN 双通道」，主力高速 + 备用省流并联注入套组下拉，到期一键「切为主力」无缝衔接。</li>
+            <li><strong>浏览器组并入蓝莓同国原生节点：</strong>无需启动蓝莓客户端即可在浏览器组下拉直接选用同国 VLESS+REALITY 节点，严格隔离绝不泄漏至 AI 专线。</li>
+            <li><strong>刷新通道与节点：</strong>本地客户端更新订阅后一键热重载最新节点，保持当前固定 IP 绝不跳变。</li>
+            <li><strong>白名单智能提取根域名 + 好友分享卡片：</strong>粘贴 <code>www.</code> 网址自动覆盖主站与全部 API 子域名；检查更新窗口支持一键复制分享文案。</li>
+          </ul>
+          <div class="dl-actions">
+            <a class="btn btn-primary" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">⬇️ 下载安装包 IP.-Setup-v1.8.0.exe (30.9 MB)</a>
+            <a class="btn" href="https://github.com/aluoaction-ai/app-exit-router/releases/tag/v1.8.0" target="_blank" rel="noopener">查看 Release 详情</a>
+          </div>
+          <details class="hash-details">
+            <summary>查看 v1.8.0 SHA-256 校验值与校验命令</summary>
+            <div class="hash-row mono">
+              <div><strong>IP.-Setup-v1.8.0.exe:</strong><br/>6f26a49de6376693f720383c165f7300d841baf1aab3a11f486f369315c85ce4</div>
+              <div>
+                <button type="button" class="btn btn-sm" data-copy="certutil -hashfile IP.-Setup-v1.8.0.exe SHA256">复制 SHA-256 校验命令</button>
+              </div>
+            </div>
+          </details>
+        </article>
+
+        <!-- Recent History -->
+        <article class="card">
+          <div class="rel-head">
+            <div>
+              <h3 class="rel-title">近期重要里程碑版本</h3>
+              <span style="font-size:12.5px;color:var(--muted);">全系历史版本均可在 GitHub Releases 随时回溯</span>
+            </div>
+            <span class="pill">持续迭代</span>
+          </div>
+          <ul class="rel-bullets">
+            <li><strong>v1.7.0（2026-12-15）：</strong>新增最高优先级「网站直连白名单」、实时连接一键 <code>+直连</code>、主页单套组独立「断开 / 接上代理」开关。</li>
+            <li><strong>v1.6.2（2026-12-14）：</strong>多 VPN 通道与订阅支持隐藏/删除、一键清理不可用订阅、可选安全清理磁盘 YAML（带活跃引用防误删保护）。</li>
+            <li><strong>v1.6.1（2026-12-13）：</strong>基于 <code>offreg.dll</code> 无损修复 Win11 MSIX 版 ChatGPT 桌面端代理失效问题。</li>
+            <li><strong>v1.6.0（2026-12-13）：</strong>新增可选双模式 TUN（仅 Antigravity / 全局规则）。</li>
+          </ul>
+          <div class="dl-actions">
+            <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.7.0/IP.-Setup-v1.7.0.exe">v1.7.0 安装包</a>
+            <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.6.2/IP.-Setup-v1.6.2.exe">v1.6.2 安装包</a>
+            <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">查看全部 12 个版本 →</a>
+          </div>
+          <details class="hash-details">
+            <summary>查看 v1.7.0 / v1.6.2 SHA-256</summary>
+            <div class="hash-row mono">
+              <div><strong>v1.7.0:</strong> 8937e5eacaa590b93d2a9715aa0cf4408dbe44322f54d7330b7ba148a55f7dc5</div>
+              <div><strong>v1.6.2:</strong> 2dcfc623e92627f261cd75a278c0ff300a2fedd5aee5c3d3577af74a2b67c298</div>
+            </div>
+          </details>
+        </article>
+      </div>
+
+      <div class="notice-box">
+        <strong>🛡️ 关于未签名安装包与隐私说明：</strong>
+        本软件为个人开源免费项目（MIT 协议），未购买商业代码签名证书。Windows SmartScreen 如提示「未知发布者」，核对上方 SHA-256 一致后点击 <strong>「更多信息」→「仍要运行」</strong> 即可。所有订阅、规则与日志均只保存在本机安装目录，切勿将安装目录上传到公开仓库。
+      </div>
+    </section>
+
+    <!-- Companion Project Banner -->
+    <section class="block container" style="padding-top:10px;padding-bottom:24px;">
+      <div class="eco-banner">
+        <div>
+          <span class="pill blue" style="margin-bottom:8px;">官方原生联动 · 配套开源项目</span>
+          <h3 style="margin:0 0 6px;font-size:20px;">搭配「AI 视频工作台」使用，体验拉满</h3>
+          <p style="margin:0;font-size:14px;color:var(--muted);max-width:660px;">
+            <strong>AI 视频工作台（AI Video Workbench）</strong> 原生联动本软件的本地状态接口，在工作台右下角实时显示 Codex 与 Antigravity 的分流国家、固定节点与延迟，一键同步双 CLI 端口，为 AI 短剧批量生产保驾护航。
+          </p>
+        </div>
+        <a class="btn btn-primary" href="https://aluoaction-ai.github.io/AI-Video-Workbench/" target="_blank" rel="noopener">访问 AI 视频工作台发布页 →</a>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="block container" id="faq">
+      <div class="sec-head">
+        <span class="sec-kicker">FAQ</span>
+        <h2>常见问题解答</h2>
+        <p>上手前最常问的 6 个问题，一眼搞懂不踩坑。</p>
+      </div>
+      <div class="faq-grid">
+        <details class="faq" open>
+          <summary>节点变慢时会自动帮我切换其他国家节点吗？</summary>
+          <p><strong>绝不会。</strong>稳定器严格使用手动固定选择组，不会因延迟波动自动换节点，更不会跨国跳转；原固定节点不可用时会映射为「已阻止（REJECT）」，需要换同国备用节点时由你亲自在下拉列表中切换。</p>
+        </details>
+        <details class="faq" open>
+          <summary>用它的时候，原来的 Clash Verge 或蓝莓加速还需要开着吗？</summary>
+          <p>使用默认的「直读订阅 / YAML / 蓝莓全节点」模式时，<strong>完全不需要打开原客户端</strong>，稳定器内置的 Mihomo 内核会直接接管代理；仅在使用「本地代理端口上游」模式时才需要保持上游运行。</p>
+        </details>
+        <details class="faq">
+          <summary>需要开启 TUN 虚拟网卡吗？</summary>
+          <p><strong>日常使用不需要。</strong>默认系统代理模式即可覆盖浏览器、Codex、多数桌面应用且不改动系统路由表。只有遇到不遵循系统代理的程序（如部分语言服务或后台进程）时，再按需以管理员身份启动并在偏好设置开启「仅 Antigravity」或「全局规则」TUN。</p>
+        </details>
+        <details class="faq">
+          <summary>ChatGPT 桌面版（MSIX）账号或用量栏一直加载不出来怎么办？</summary>
+          <p>先保存工作并完全退出 ChatGPT，保持稳定器正常运行，右键右下角托盘图标点击 <strong>「修复 ChatGPT 应用代理」</strong>（或在偏好设置点「检测并修复」）。程序会先备份并仅移除异常的代理禁用项，不会破坏你的应用数据。</p>
+        </details>
+        <details class="faq">
+          <summary>某条线路偶尔卡住了，点「清理连接」会换 IP 吗？</summary>
+          <p><strong>不会换 IP。</strong>「清理连接 / 清卡顿」只会断开当前线路上卡死的旧 TCP/UDP 连接让软件立即重新握手，固定出口节点保持完全不变。</p>
+        </details>
+        <details class="faq">
+          <summary>想临时恢复直连上网，或把某个网站设为永远直连怎么做？</summary>
+          <p>想临时全机直连可点右上角「暂停代理」；只想让某一个套组直连，直接点该套组右上角「断开代理」；想让某个网站永远不走代理，把它贴进第 03 步的「网站直连白名单」即可最高优先级生效。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-inner">
+      <div style="display:flex;align-items:center;gap:12px;">
+        <img src="app.png" width="32" height="32" style="border-radius:8px;" alt="IP出口稳定器" />
+        <div>
+          <strong style="color:var(--text);">IP 出口稳定器（app-exit-router）</strong><br />
+          <span>开源 MIT 协议 · Windows x64 防风控固定 IP 与分软件调度客户端</span>
+        </div>
+      </div>
+      <div class="foot-links">
+        <a href="https://github.com/aluoaction-ai/app-exit-router" target="_blank" rel="noopener">GitHub 源码</a>
+        <a href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">全部发行版</a>
+        <a href="https://github.com/aluoaction-ai/app-exit-router/issues" target="_blank" rel="noopener">反馈与建议</a>
+        <a href="https://aluoaction-ai.github.io/AI-Video-Workbench/" target="_blank" rel="noopener">配套：AI 视频工作台</a>
+        <button type="button" class="btn btn-sm" data-copy="aluo0625@qq.com">联系作者：aluo0625@qq.com</button>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const saved = localStorage.getItem('aer-release-theme');
+      if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);
+
+      const themeBtns = document.querySelectorAll('[data-theme-set]');
+      function syncTheme() {
+        const cur = root.getAttribute('data-theme');
+        themeBtns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themeSet === cur)));
+      }
+      syncTheme();
+      themeBtns.forEach(b => {
+        b.addEventListener('click', () => {
+          const next = b.dataset.themeSet;
+          root.setAttribute('data-theme', next);
+          try { localStorage.setItem('aer-release-theme', next); } catch (e) {}
+          syncTheme();
+        });
+      });
+
+      const callouts = [
+        '<strong>01 确定 VPN 通道与双订阅：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、蓝莓加速、Clash for Windows、FlClash、Mihomo Party 配置；在偏好设置开启「VPN 双通道」后，可同时挂主力高速订阅与备用省流订阅，到期时一键「切为主力」无感衔接。',
+        '<strong>02 锁死国家与同国切换：</strong>每条出口线路严格锁定目标国家，仅允许手动同国切换；原固定节点不可用时自动映射为 REJECT 绝不跨国跳 IP；单套组支持独立「断开 / 接上代理」，浏览器组自动并入同国蓝莓原生节点且与 AI 专线严格隔离。',
+        '<strong>03 网站直连白名单 & 分软件规则：</strong>白名单排在所有 VPN 与进程规则最上方，直接粘贴完整网址即可自动提取根域名强制直连；下方可随时为电脑上任意 .exe 指定专属出口或强制直连，并在实时连接中一键 +直连。'
+      ];
+      const stageTabs = document.querySelectorAll('[data-stage]');
+      const stageCards = document.querySelectorAll('[data-card]');
+      const callout = document.getElementById('stage-callout');
+      stageTabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+          const idx = Number(tab.dataset.stage);
+          stageTabs.forEach(t => t.setAttribute('aria-selected', String(t === tab)));
+          stageCards.forEach(c => c.classList.toggle('active-stage', Number(c.dataset.card) === idx));
+          if (callout) callout.innerHTML = callouts[idx];
+        });
+      });
+
+      const toast = document.getElementById('toast');
+      let toastTimer = 0;
+      function showToast(msg) {
+        if (!toast) return;
+        toast.textContent = msg;
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
+      }
+      document.querySelectorAll('[data-copy]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy || '');
+            showToast('已复制到剪贴板');
+          } catch (e) {
+            showToast('复制失败，请手动复制');
+          }
+        });
+      });
+
+      // Graceful latest release auto-sync
+      fetch('https://api.github.com/repos/aluoaction-ai/app-exit-router/releases/latest', {
+        headers: { 'Accept': 'application/vnd.github+json' }
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(rel => {
+          if (!rel || !rel.tag_name || !Array.isArray(rel.assets)) return;
+          const exe = rel.assets.find(a => /\.exe$/i.test(a.name));
+          if (!exe || !exe.browser_download_url) return;
+          const ver = rel.tag_name;
+          const mb = (exe.size / (1024 * 1024)).toFixed(1);
+          const navVer = document.getElementById('nav-ver');
+          const badge = document.getElementById('hero-badge-text');
+          const heroDl = document.getElementById('hero-dl');
+          const heroLabel = document.getElementById('hero-dl-label');
+          const navDl = document.getElementById('nav-dl');
+          if (navVer) navVer.textContent = ver;
+          if (badge) badge.textContent = ver + ' 正式版 · 161 项隔离测试通过 · Windows x64 · MIT 开源免费';
+          if (heroDl) heroDl.href = exe.browser_download_url;
+          if (navDl) navDl.href = exe.browser_download_url;
+          if (heroLabel) heroLabel.textContent = '下载 Windows 安装包（' + ver + ' · ' + mb + ' MB）';
+        })
+        .catch(() => {});
+    })();
+  </script>
+</body>
+</html>
