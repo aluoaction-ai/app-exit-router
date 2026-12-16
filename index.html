@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IP出口稳定器（app-exit-router）— Windows 防风控固定 IP 与分软件网络调度客户端</title>
-  <meta name="description" content="IP出口稳定器是 Windows 零依赖防风控固定 IP 与分软件网络调度客户端：自动识别本机 Clash Verge、阡陌星云、蓝莓加速、FlClash、Mihomo Party 等 VPN 客户端，按软件锁死不同国家出口 IP 绝不跳变，支持双通道热切、最高优先级网站直连白名单、单套组独立断连、可选双模式 TUN 与零断网一键更新。" />
+  <meta name="description" content="IP出口稳定器是 Windows 零依赖防风控固定 IP 与分软件网络调度客户端：自动识别本机 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 等主流代理客户端，按软件锁死不同国家出口 IP 绝不跳变，支持双通道同时使用多个 VPN 订阅、最高优先级网站直连白名单、单套组独立断连、可选双模式 TUN 与零断网一键更新。" />
   <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.8.0" />
   <meta property="og:description" content="Windows 零依赖防风控固定 IP 与分软件网络调度客户端，一键为 ChatGPT / Codex、Gemini / Antigravity 与浏览器锁死不同国家稳定出口。" />
   <meta property="og:image" content="https://aluoaction-ai.github.io/app-exit-router/app.png" />
@@ -802,7 +802,7 @@
         防风控、不跳 IP、零依赖开箱即用
       </h1>
       <p class="hero-sub">
-        专为多账号 AI 创作者与开发者打造的 Windows 分软件网络调度客户端。无需开 TUN、无需装 Python，自动识别本机 Clash Verge / 阡陌星云 / 蓝莓加速 / FlClash / Mihomo Party 节点，一键让 ChatGPT / Codex 锁死美国、Gemini / Antigravity 锁死日本、国内网站极速直连。
+        专为多账号 AI 创作者与开发者打造的 Windows 分软件网络调度客户端。无需开 TUN、无需装 Python，自动识别本机 Clash Verge / 阡陌星云 / Clash for Windows / FlClash / Mihomo Party 节点，支持双通道同时挂载多个 VPN 订阅，一键让 ChatGPT / Codex 锁死美国、Gemini / Antigravity 锁死日本、国内网站极速直连。
       </p>
       <div class="hero-cta">
         <a class="btn btn-primary btn-lg" id="hero-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">
@@ -906,9 +906,9 @@
               <div class="route-card">
                 <div class="route-top">
                   <strong>浏览器组（Chrome / Edge）</strong>
-                  <span class="pill blue">🇯🇵 日本 + 蓝莓原生</span>
+                  <span class="pill blue">🇯🇵 日本 · 双订阅可选</span>
                 </div>
-                <div class="route-node">蓝莓 · 日本(高带宽) [隔离仅限浏览器]</div>
+                <div class="route-node">[通道2] 日本 · 东京高带宽（省流订阅）</div>
                 <div class="route-foot">
                   <span><i class="dot-ok"></i> 国内站自动直连</span>
                   <span>清卡顿 · 断开代理</span>
@@ -936,7 +936,7 @@
       </div>
 
       <div class="callout" id="stage-callout">
-        <strong>01 确定 VPN 通道与双订阅：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、蓝莓加速、Clash for Windows、FlClash、Mihomo Party 配置；在偏好设置开启「VPN 双通道」后，可同时挂主力高速订阅与备用省流订阅，到期时一键「切为主力」无感衔接。
+        <strong>01 确定 VPN 通道与多订阅双通道：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 等代理配置；在偏好设置开启「VPN 双通道」后，可同时挂载多个 VPN 订阅（如主力高速订阅 + 备用省流订阅），到期时一键「切为主力」无感衔接。
       </div>
     </section>
 
@@ -995,10 +995,10 @@
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
           </div>
           <h3>多 VPN 自动发现 & 双通道并联热切</h3>
-          <p>内置 Mihomo 内核免开原客户端，自动扫描 Clash Verge、阡陌星云、蓝莓加速（全协议 VLESS+REALITY / Trojan / VMess / SS / Hysteria2）、FlClash、Mihomo Party。v1.8.0 支持双 VPN 通道并联选节点与一键「切为主力」。</p>
+          <p>内置 Mihomo 内核免开原客户端，自动扫描 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 及多协议节点（VLESS+REALITY / Trojan / VMess / SS / Hysteria2）。v1.8.0 支持双通道同时使用多个 VPN 订阅并联选节点与一键「切为主力」。</p>
           <div class="tag-row">
-            <span class="tag">双通道热切</span>
-            <span class="tag">蓝莓全节点原生</span>
+            <span class="tag">双通道多 VPN 订阅</span>
+            <span class="tag">多协议原生解析</span>
             <span class="tag">一键刷新节点</span>
           </div>
         </article>
@@ -1077,7 +1077,7 @@
             <div class="step-num">2</div>
             <div>
               <h4>自动识别本机 VPN 或一键导入订阅</h4>
-              <p>启动后自动扫描本机 <strong>Clash Verge、阡陌星云、蓝莓加速、Clash for Windows、FlClash、Mihomo Party</strong>；也可点「管理订阅」粘贴 Clash 订阅链接或导入本地 <code>.yaml</code>。</p>
+              <p>启动后自动扫描本机 <strong>Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party</strong> 等客户端配置；也可点「管理订阅」粘贴多个 Clash 订阅链接或导入本地 <code>.yaml</code>。</p>
             </div>
           </div>
           <div class="step-item">
@@ -1102,7 +1102,7 @@
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>直读订阅 / YAML / 蓝莓全节点</strong><br /><span style="font-size:12px;color:var(--muted);">（推荐）</span></td>
+                  <td><strong>直读订阅 / 多通道 YAML 节点</strong><br /><span style="font-size:12px;color:var(--muted);">（推荐）</span></td>
                   <td style="color:var(--green-text);font-weight:700;">无需打开</td>
                   <td>内置 Mihomo 原生直连，完整支持按国家锁死、同国手切与双通道热切</td>
                 </tr>
@@ -1134,14 +1134,14 @@
         <article class="card card-highlight">
           <div class="rel-head">
             <div>
-              <h3 class="rel-title">v1.8.0 · 双通道热切 & 蓝莓同国并入</h3>
+              <h3 class="rel-title">v1.8.0 · VPN 双通道多订阅 & 通道热刷新</h3>
               <span style="font-size:12.5px;color:var(--muted);">发布日期：2026-12-16 · Windows x64 · 161 项隔离测试通过</span>
             </div>
             <span class="pill green">最新正式版 Latest</span>
           </div>
           <ul class="rel-bullets">
-            <li><strong>VPN 双通道与动态布局：</strong>偏好设置可开启「VPN 双通道」，主力高速 + 备用省流并联注入套组下拉，到期一键「切为主力」无缝衔接。</li>
-            <li><strong>浏览器组并入蓝莓同国原生节点：</strong>无需启动蓝莓客户端即可在浏览器组下拉直接选用同国 VLESS+REALITY 节点，严格隔离绝不泄漏至 AI 专线。</li>
+            <li><strong>双通道支持使用多个 VPN 订阅：</strong>偏好设置开启「VPN 双通道与订阅」后，可同时挂载「通道 1（主力）」与「通道 2（备用 / 省流）」两套不同 VPN 订阅，到期一键「切为主力」无感衔接。</li>
+            <li><strong>跨订阅同国节点并联 & 严格隔离：</strong>多个 VPN 订阅的同国家节点自动并联注入对应套组下拉列表，方便 AI 专线用高速订阅、浏览器用大流量订阅，各套组严格隔离绝不串线。</li>
             <li><strong>刷新通道与节点：</strong>本地客户端更新订阅后一键热重载最新节点，保持当前固定 IP 绝不跳变。</li>
             <li><strong>白名单智能提取根域名 + 好友分享卡片：</strong>粘贴 <code>www.</code> 网址自动覆盖主站与全部 API 子域名；检查更新窗口支持一键复制分享文案。</li>
           </ul>
@@ -1223,8 +1223,8 @@
           <p><strong>绝不会。</strong>稳定器严格使用手动固定选择组，不会因延迟波动自动换节点，更不会跨国跳转；原固定节点不可用时会映射为「已阻止（REJECT）」，需要换同国备用节点时由你亲自在下拉列表中切换。</p>
         </details>
         <details class="faq" open>
-          <summary>用它的时候，原来的 Clash Verge 或蓝莓加速还需要开着吗？</summary>
-          <p>使用默认的「直读订阅 / YAML / 蓝莓全节点」模式时，<strong>完全不需要打开原客户端</strong>，稳定器内置的 Mihomo 内核会直接接管代理；仅在使用「本地代理端口上游」模式时才需要保持上游运行。</p>
+          <summary>用它的时候，原来的 Clash Verge 或其他 VPN 客户端还需要开着吗？</summary>
+          <p>使用默认的「直读订阅 / 多通道 YAML 节点」模式时，<strong>完全不需要打开原客户端</strong>，稳定器内置的 Mihomo 内核会直接接管代理并支持同时调度多个 VPN 订阅；仅在使用「本地代理端口上游」模式时才需要保持上游运行。</p>
         </details>
         <details class="faq">
           <summary>需要开启 TUN 虚拟网卡吗？</summary>
@@ -1289,8 +1289,8 @@
       });
 
       const callouts = [
-        '<strong>01 确定 VPN 通道与双订阅：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、蓝莓加速、Clash for Windows、FlClash、Mihomo Party 配置；在偏好设置开启「VPN 双通道」后，可同时挂主力高速订阅与备用省流订阅，到期时一键「切为主力」无感衔接。',
-        '<strong>02 锁死国家与同国切换：</strong>每条出口线路严格锁定目标国家，仅允许手动同国切换；原固定节点不可用时自动映射为 REJECT 绝不跨国跳 IP；单套组支持独立「断开 / 接上代理」，浏览器组自动并入同国蓝莓原生节点且与 AI 专线严格隔离。',
+        '<strong>01 确定 VPN 通道与多订阅双通道：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 等代理配置；在偏好设置开启「VPN 双通道」后，可同时挂载多个 VPN 订阅（如主力高速订阅 + 备用省流订阅），到期时一键「切为主力」无感衔接。',
+        '<strong>02 锁死国家与同国切换：</strong>每条出口线路严格锁定目标国家，仅允许手动同国切换；原固定节点不可用时自动映射为 REJECT 绝不跨国跳 IP；单套组支持独立「断开 / 接上代理」，开启双通道后可按套组自由组合多个 VPN 订阅的同国节点且严格隔离。',
         '<strong>03 网站直连白名单 & 分软件规则：</strong>白名单排在所有 VPN 与进程规则最上方，直接粘贴完整网址即可自动提取根域名强制直连；下方可随时为电脑上任意 .exe 指定专属出口或强制直连，并在实时连接中一键 +直连。'
       ];
       const stageTabs = document.querySelectorAll('[data-stage]');
