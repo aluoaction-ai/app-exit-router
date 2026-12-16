@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IP出口稳定器（app-exit-router）— Windows 防风控固定 IP 与分软件网络调度客户端</title>
-  <meta name="description" content="IP出口稳定器是 Windows 零依赖防风控固定 IP 与分软件网络调度客户端：自动识别本机 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 等主流代理客户端，按软件锁死不同国家出口 IP 绝不跳变，支持双通道同时使用多个 VPN 订阅、最高优先级网站直连白名单、单套组独立断连、可选双模式 TUN 与零断网一键更新。" />
+  <meta name="description" content="IP出口稳定器是基于开源 Mihomo (Clash.Meta) 内核与 .NET 4.8 + WebView2 打造的 Windows 零依赖防风控固定 IP 与分软件网络调度客户端：兼容 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 及标准 Clash 订阅配置，按软件锁死不同国家出口 IP 绝不跳变，支持双通道同时使用多个 VPN 订阅、最高优先级网站直连白名单、单套组独立断连、可选双模式 TUN 与零断网一键更新。" />
   <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.8.0" />
   <meta property="og:description" content="Windows 零依赖防风控固定 IP 与分软件网络调度客户端，一键为 ChatGPT / Codex、Gemini / Antigravity 与浏览器锁死不同国家稳定出口。" />
   <meta property="og:image" content="https://aluoaction-ai.github.io/app-exit-router/app.png" />
@@ -775,6 +775,7 @@
       <nav class="nav-links" aria-label="主导航">
         <a href="#preview">3 步操作流</a>
         <a href="#features">核心特性</a>
+        <a href="#architecture">底层架构</a>
         <a href="#quickstart">快速上手</a>
         <a href="#download">版本下载</a>
         <a href="#faq">常见问题</a>
@@ -802,7 +803,7 @@
         防风控、不跳 IP、零依赖开箱即用
       </h1>
       <p class="hero-sub">
-        专为多账号 AI 创作者与开发者打造的 Windows 分软件网络调度客户端。无需开 TUN、无需装 Python，自动识别本机 Clash Verge / 阡陌星云 / Clash for Windows / FlClash / Mihomo Party 节点，支持双通道同时挂载多个 VPN 订阅，一键让 ChatGPT / Codex 锁死美国、Gemini / Antigravity 锁死日本、国内网站极速直连。
+        专为多账号 AI 创作者与开发者打造的 Windows 分软件网络调度客户端。基于开源 <strong>Mihomo (Clash.Meta)</strong> 代理内核与 <strong>C# (.NET 4.8) + Edge WebView2</strong> 轻量封装，无需开 TUN、无需装 Python，兼容 Clash Verge Rev / FlClash / Mihomo Party 等开源客户端配置与标准 Clash 订阅，支持双通道同时挂载多个自备 VPN 订阅，一键让 ChatGPT / Codex 锁死美国、Gemini / Antigravity 锁死日本、国内网站极速直连。
       </p>
       <div class="hero-cta">
         <a class="btn btn-primary btn-lg" id="hero-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">
@@ -813,10 +814,10 @@
         <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">全部发行版 (12)</a>
       </div>
       <div class="hero-stats">
-        <span>✓ 内置 Mihomo 内核 · 免开原客户端</span>
+        <span>✓ 内置开源 Mihomo (Clash.Meta) 内核</span>
+        <span>✓ .NET 4.8 + WebView2 轻量桌面壳</span>
         <span>✓ 节点失效自动拦截 · 绝不跨国跳 IP</span>
-        <span>✓ 双 VPN 通道热切 + 网站直连白名单</span>
-        <span>✓ 零断网平滑更新 · 纯本地无隐私上传</span>
+        <span>✓ 纯工具无广告 · 不内置任何商业 VPN</span>
       </div>
     </section>
 
@@ -862,11 +863,11 @@
             </div>
             <div class="channel-bar">
               <div class="ch-row">
-                <span><strong>通道 1（主力）：</strong>Clash Verge · 旗舰高速订阅</span>
+                <span><strong>通道 1（主力）：</strong>主力订阅 A（高速专线）</span>
                 <span class="pill green">● 48 个节点</span>
               </div>
               <div class="ch-row">
-                <span><strong>通道 2（备用 / 省流）：</strong>阡陌星云 · 按量订阅</span>
+                <span><strong>通道 2（备用 / 省流）：</strong>备用订阅 B（按量省流）</span>
                 <span class="pill blue">⇄ 切为主力</span>
               </div>
             </div>
@@ -936,7 +937,7 @@
       </div>
 
       <div class="callout" id="stage-callout">
-        <strong>01 确定 VPN 通道与多订阅双通道：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 等代理配置；在偏好设置开启「VPN 双通道」后，可同时挂载多个 VPN 订阅（如主力高速订阅 + 备用省流订阅），到期时一键「切为主力」无感衔接。
+        <strong>01 确定 VPN 通道与多订阅双通道：</strong>自动扫描本机已装的 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 等开源代理客户端配置，也可直接导入多个标准 Clash 订阅链接或本地 YAML；在偏好设置开启「VPN 双通道」后，可同时挂载多个 VPN 订阅（主力 + 备用 / 省流），到期时一键「切为主力」无感衔接。
       </div>
     </section>
 
@@ -995,7 +996,7 @@
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
           </div>
           <h3>多 VPN 自动发现 & 双通道并联热切</h3>
-          <p>内置 Mihomo 内核免开原客户端，自动扫描 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 及多协议节点（VLESS+REALITY / Trojan / VMess / SS / Hysteria2）。v1.8.0 支持双通道同时使用多个 VPN 订阅并联选节点与一键「切为主力」。</p>
+          <p>内置开源 Mihomo (Clash.Meta) 内核免开原客户端，自动扫描 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 本地配置并支持主流协议节点（VLESS+REALITY / Trojan / VMess / SS / Hysteria2）。v1.8.0 支持双通道同时使用多个 VPN 订阅并联选节点与一键「切为主力」。</p>
           <div class="tag-row">
             <span class="tag">双通道多 VPN 订阅</span>
             <span class="tag">多协议原生解析</span>
@@ -1057,6 +1058,63 @@
       </div>
     </section>
 
+    <!-- Transparent Underlying Architecture & Bundled Open-Source Stack -->
+    <section class="block container" id="architecture">
+      <div class="sec-head">
+        <span class="sec-kicker">Open-Source Architecture</span>
+        <h2>底层技术栈与内置开源组件透明说明</h2>
+        <p>我们明确披露安装包内部封装的每一个开源组件与自研职责——纯本地开源调度工具，不内置、不推广任何商业 VPN 或机场服务。</p>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap" style="margin-bottom:16px;">
+          <table>
+            <thead>
+              <tr>
+                <th>层级 / 组件</th>
+                <th>实际使用的开源技术 / 内置文件</th>
+                <th>在软件中的具体职责</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>底层代理转发内核</strong></td>
+                <td><a href="https://github.com/MetaCubeX/mihomo" target="_blank" rel="noopener" style="color:var(--blue-text);text-decoration:underline;"><strong>Mihomo (Clash.Meta)</strong></a>（内置 <code>mihomo.exe</code>，GPL-3.0）</td>
+                <td>随安装包内置，直接承担实际代理转发（本地混合端口 <code>7891</code>、控制端口 <code>19091</code>）、按进程/域名分流、纯手动 <code>select</code> 固定策略组及可选 TUN 虚拟网卡。</td>
+              </tr>
+              <tr>
+                <td><strong>地域分流数据库</strong></td>
+                <td>内置开源 <code>geoip.dat</code> / <code>geosite.dat</code> / <code>Country.mmdb</code></td>
+                <td>随包附带，新电脑安装后无需二次下载即可支持国内网站自动直连（<code>GEOIP,CN,DIRECT</code>）与规则分流。</td>
+              </tr>
+              <tr>
+                <td><strong>桌面外壳与后端守护</strong></td>
+                <td><strong>C# (.NET Framework 4.8 WinForms)</strong>（Windows 10/11 原生内置）</td>
+                <td>零外部运行库依赖；负责系统托盘常驻、本地控制 API（<code>127.0.0.1:19092</code>）、Win32 注册表代理毫秒守卫（<code>RegNotifyChangeKeyValue</code>）、自解压安装向导与基于系统原生 <code>offreg.dll</code> 的 Win11 MSIX 代理修复。</td>
+              </tr>
+              <tr>
+                <td><strong>界面渲染引擎</strong></td>
+                <td><strong>Microsoft Edge WebView2</strong> + 原生单文件 HTML/CSS/JS</td>
+                <td>使用 Windows 自带 WebView2 渲染现代双主题控制台界面（非 Electron 庞大体积），整包仅约 30.9 MB。</td>
+              </tr>
+              <tr>
+                <td><strong>YAML 配置解析库</strong></td>
+                <td><a href="https://github.com/aaubry/YamlDotNet" target="_blank" rel="noopener" style="color:var(--blue-text);text-decoration:underline;"><strong>YamlDotNet 16.3.0</strong></a>（MIT 协议，内置 <code>YamlDotNet.dll</code>）</td>
+                <td>负责安全解析用户导入的 Clash / Mihomo 订阅与本地配置，并在生成固定出口规则时保持严格格式校验。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:13.5px;color:var(--muted);">
+          <div style="max-width:780px;">
+            <strong style="color:var(--text);">关于「内置套壳」与自研边界的坦诚说明：</strong>
+            本软件底层直接复用了社区最成熟可靠的开源 <strong>Mihomo (Clash.Meta)</strong> 内核负责网络数据包转发，并非从零重写代理协议；在此基础上，本项目自研了面向 AI 多账号防风控的 <strong>C# + WebView2 调度与守护层</strong>（强制纯 <code>select</code> 防跨国跳 IP、节点失效 <code>REJECT</code> 熔断、双通道多订阅热切、置顶网站直连白名单、单套组独立断连、Win32 代理守卫与 <code>--attach-running</code> 零断网升级）。<strong>软件本身不提供任何节点，也不推广任何商业 VPN。</strong>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/blob/main/docs/DEVELOPMENT.md" target="_blank" rel="noopener">查看源码构建说明 →</a>
+        </div>
+      </div>
+    </section>
+
     <!-- Quickstart -->
     <section class="block container" id="quickstart">
       <div class="sec-head">
@@ -1077,7 +1135,7 @@
             <div class="step-num">2</div>
             <div>
               <h4>自动识别本机 VPN 或一键导入订阅</h4>
-              <p>启动后自动扫描本机 <strong>Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party</strong> 等客户端配置；也可点「管理订阅」粘贴多个 Clash 订阅链接或导入本地 <code>.yaml</code>。</p>
+              <p>启动后自动扫描本机 <strong>Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party</strong> 等开源客户端配置；也可点「管理订阅」粘贴多个自备标准 Clash 订阅链接或导入本地 <code>.yaml</code>。</p>
             </div>
           </div>
           <div class="step-item">
@@ -1289,7 +1347,7 @@
       });
 
       const callouts = [
-        '<strong>01 确定 VPN 通道与多订阅双通道：</strong>自动扫描本机已装或正在运行的 Clash Verge、阡陌星云、Clash for Windows、FlClash、Mihomo Party 等代理配置；在偏好设置开启「VPN 双通道」后，可同时挂载多个 VPN 订阅（如主力高速订阅 + 备用省流订阅），到期时一键「切为主力」无感衔接。',
+        '<strong>01 确定 VPN 通道与多订阅双通道：</strong>自动扫描本机已装的 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 等开源代理客户端配置，也可直接导入多个标准 Clash 订阅链接或本地 YAML；在偏好设置开启「VPN 双通道」后，可同时挂载多个 VPN 订阅（主力 + 备用 / 省流），到期时一键「切为主力」无感衔接。',
         '<strong>02 锁死国家与同国切换：</strong>每条出口线路严格锁定目标国家，仅允许手动同国切换；原固定节点不可用时自动映射为 REJECT 绝不跨国跳 IP；单套组支持独立「断开 / 接上代理」，开启双通道后可按套组自由组合多个 VPN 订阅的同国节点且严格隔离。',
         '<strong>03 网站直连白名单 & 分软件规则：</strong>白名单排在所有 VPN 与进程规则最上方，直接粘贴完整网址即可自动提取根域名强制直连；下方可随时为电脑上任意 .exe 指定专属出口或强制直连，并在实时连接中一键 +直连。'
       ];
