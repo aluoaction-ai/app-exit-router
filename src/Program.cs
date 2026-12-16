@@ -13,12 +13,14 @@ namespace AppExitRouter
 
             bool startInTray = false;
             bool attachOnly = false;
+            bool startPaused = false;
             bool repairCodex = false;
             if (args != null)
             {
                 foreach (var a in args)
                 {
                     if (string.Equals(a, "--attach-running", StringComparison.OrdinalIgnoreCase)) attachOnly = true;
+                    if (string.Equals(a, "--paused", StringComparison.OrdinalIgnoreCase)) startPaused = true;
                     if (string.Equals(a, "--repair-codex", StringComparison.OrdinalIgnoreCase)) repairCodex = true;
                     if (a != null && a.Equals("--tray", StringComparison.OrdinalIgnoreCase))
                         startInTray = true;
@@ -69,7 +71,8 @@ namespace AppExitRouter
                 );
 
                 // Start core engine, proxy guard, and local API
-                if (attachOnly) guard.InitializeFromSystem();
+                if (startPaused) guard.SetPausedInitial();
+                else if (attachOnly) guard.InitializeFromSystem();
                 api.Start();
                 guard.Start();
                 ThreadPool.QueueUserWorkItem(_ =>

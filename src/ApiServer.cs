@@ -566,8 +566,21 @@ namespace AppExitRouter
 
                 if (path == "/api/probe")
                 {
-                    _engine.RunReadOnlyProbe();
+                    _engine.RunReadOnlyProbe(true);
                     WriteJson(resp, new { ok = true });
+                    return;
+                }
+
+                if (path == "/api/probe-options")
+                {
+                    string group = qs.ContainsKey("group") ? qs["group"] : "";
+                    if (string.IsNullOrEmpty(group) && req.HasEntityBody)
+                    {
+                        var body = Json.Deserialize<Dictionary<string, object>>(ReadBody(req));
+                        if (body != null && body.ContainsKey("group")) group = Convert.ToString(body["group"]);
+                    }
+                    var res = _engine.ProbeSameCountryOptions(group);
+                    WriteJson(resp, res);
                     return;
                 }
 

@@ -225,6 +225,12 @@ namespace AppExitRouter
             _paused = !IsSystemProxyLocked();
         }
 
+        public void SetPausedInitial()
+        {
+            if (_running) throw new InvalidOperationException();
+            _paused = true;
+        }
+
         public void Start()
         {
             if (_running) return;

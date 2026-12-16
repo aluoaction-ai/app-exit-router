@@ -535,20 +535,21 @@ class Regression
                         browserSimRules.RemoveAll(r => r.process.Equals("Regression.exe", StringComparison.OrdinalIgnoreCase));
                         Check(engine.UpdateAppRules(browserSimRules) == "", "cleanup Regression.exe sim rule");
 
-                        // === Verify Browser-Group Same-Country Blueberry Nodes (strictly isolated to Browser-JP-Direct!) ===
-                        var browserLine = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "Browser-JP-Direct");
-                        var gptLine = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "GPT-Direct");
-                        var firstBerryJp = browserLine != null ? browserLine.options.FirstOrDefault(o => o.StartsWith("蓝莓 · ")) : null;
-                        if (firstBerryJp != null)
+                        // === Verify Strict Scoped Blueberry Visibility (OFF when dual_vpn_channels=false, ON only when dual_vpn_channels=true!) ===
+                        var browserLineSingle = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "Browser-JP-Direct");
+                        Check(browserLineSingle != null && !browserLineSingle.options.Any(o => o.StartsWith("蓝莓 · ")),
+                            "single-channel mode NEVER injects Blueberry nodes into Browser-JP-Direct");
+
+                        // === Verify Read-Only Same-Country Node Speed Probe (/api/probe-options) — NEVER auto-switches IP! ===
                         {
-                            Check(gptLine != null && !gptLine.options.Any(o => o.StartsWith("蓝莓 · ")), "Blueberry nodes isolated from GPT-Direct");
-                            Check(engine.SelectNode("GPT-Direct", firstBerryJp) != "", "GPT-Direct refuses Blueberry node");
-                            Check(engine.SelectNode("Browser-JP-Direct", firstBerryJp) == "" && GroupNow("Browser-JP-Direct", firstBerryJp) &&
-                                GroupNow("General-Proxy", "JP Mock"), "Browser-JP-Direct selects Blueberry same-country node cleanly");
-                            Check(engine.SelectNode("Browser-JP-Direct", "JP Mock") == "" && GroupNow("Browser-JP-Direct", "JP Mock"), "Browser-JP-Direct restores primary node");
+                            var probeRes = ApiPost("/api/probe-options", "{\"group\":\"Browser-JP-Direct\"}");
+                            Check(probeRes.Contains("\"ok\":true") && probeRes.Contains("\"probed\":"), "POST /api/probe-options succeeds read-only");
+                            Check(GroupNow("Browser-JP-Direct", "JP Mock"), "probe-options never changes pinned node");
+                            string stAfterProbe = ApiGet("/api/status");
+                            Check(stAfterProbe.Contains("\"probe_ok\":") && stAfterProbe.Contains("\"alive_options_count\":"), "status exposes per-option probe metadata");
                         }
 
-                        // === Verify VPN Dual-Channel (Channel 1 + Channel 2), Channel Refresh, & Seamless Promote ===
+                        // === Verify VPN Dual-Channel (Channel 1 + Channel 2 + Scoped Blueberry), Channel Refresh, & Seamless Promote ===
                         using (var mockCh2Us = new MockUpstreamProxy("CH2_US"))
                         using (var mockCh2Jp = new MockUpstreamProxy("CH2_JP"))
                         {
@@ -562,6 +563,18 @@ class Regression
 
                             Check(ApiPost("/api/settings/set?dual_vpn_channels=1", "{}").Contains("\"ok\":true") &&
                                 StateStore.LoadSettings().dual_vpn_channels, "enable dual_vpn_channels setting");
+                            // In dual-channel mode, Blueberry same-country nodes appear ONLY in Browser-JP-Direct (if installed locally)
+                            var browserLineDual = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "Browser-JP-Direct");
+                            var gptLineDual = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "GPT-Direct");
+                            var firstBerryJp = browserLineDual != null ? browserLineDual.options.FirstOrDefault(o => o.StartsWith("蓝莓 · ")) : null;
+                            if (firstBerryJp != null)
+                            {
+                                Check(gptLineDual != null && !gptLineDual.options.Any(o => o.StartsWith("蓝莓 · ")), "dual-channel Blueberry isolated from GPT-Direct");
+                                Check(engine.SelectNode("GPT-Direct", firstBerryJp) != "", "GPT-Direct refuses Blueberry node");
+                                Check(engine.SelectNode("Browser-JP-Direct", firstBerryJp) == "" && GroupNow("Browser-JP-Direct", firstBerryJp) &&
+                                    GroupNow("General-Proxy", "JP Mock"), "dual-channel Browser-JP-Direct selects Blueberry cleanly");
+                            }
+
                             Check(ApiPost("/api/channels/secondary", "{\"action\":\"set\",\"source_id\":\"" + ch2Sub.id + "\"}").Contains("\"ok\":true"), "set VPN Channel 2");
                             Check(ApiGet("/api/status").Contains("\"secondary_node_count\":2"), "status reports Channel 2 node count");
                             // Channel 1 pinned nodes untouched when Channel 2 enabled!
@@ -587,10 +600,14 @@ class Regression
                             Check(GroupNow("Gemini-Direct", "Cheap JP 1") &&
                                 ProxyHttpGet("http://gemini.google.com/ping") == "VIA_VPN:CH2_JP", "promoted Channel 2 seamlessly keeps Gemini node");
 
-                            // Disable dual_vpn_channels cleanly -> no REJECT, UI returns to single-channel
+                            // Disable dual_vpn_channels cleanly -> removes both [通道2] and 蓝莓 · cleanly, zero REJECT!
                             Check(ApiPost("/api/settings/set?dual_vpn_channels=0", "{}").Contains("\"ok\":true") &&
                                 !StateStore.LoadSettings().dual_vpn_channels &&
-                                GroupNow("Gemini-Direct", "Cheap JP 1"), "disable dual_vpn_channels cleanly");
+                                GroupNow("Gemini-Direct", "Cheap JP 1") &&
+                                !GroupNow("Browser-JP-Direct", "REJECT"), "disable dual_vpn_channels cleanly without REJECT");
+                            var browserAfterOff = engine.GetProbeSnapshot().route_lines.FirstOrDefault(l => l.id == "Browser-JP-Direct");
+                            Check(browserAfterOff != null && !browserAfterOff.options.Any(o => o.StartsWith("蓝莓 · ")),
+                                "Blueberry nodes removed from Browser-JP-Direct after disabling dual_vpn_channels");
                         }
                     }
                     finally { api.Stop(); }

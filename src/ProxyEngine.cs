@@ -87,6 +87,8 @@ namespace AppExitRouter
         public string country_name = "其他地区";
         public string tier = "std";
         public bool ai_risk = false;
+        public bool? probe_ok = null;
+        public int? probe_ms = null;
     }
 
     public class CountryGroupDto
@@ -118,6 +120,9 @@ namespace AppExitRouter
         public int same_country_count = 0;
         public int? ms = null;
         public bool? ok = null;
+        public string suggested_node = "";
+        public int? suggested_ms = null;
+        public int alive_options_count = -1;
         public List<string> bound_apps = new List<string>();
     }
 
@@ -272,6 +277,9 @@ namespace AppExitRouter
         private HashSet<string> _browserOnlyNodes = new HashSet<string>(StringComparer.Ordinal);
         private Dictionary<string, bool> _groupFallbackMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, List<string>> _groupPools = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Tuple<bool, int?, DateTime>> _nodeDelayCache = new Dictionary<string, Tuple<bool, int?, DateTime>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, DateTime> _autoOptionScanAt = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private int _optionsProbeBusy = 0;
         private volatile bool _running = false;
         private Thread _watchdogThread;
         private Thread _probeThread;
@@ -916,7 +924,7 @@ namespace AppExitRouter
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex EdgeRe = new Regex(
-            @"1X|边缘|免费|公益|倍率0\.|x0\.",
+            @"1X|边缘|免费|公益|倍率0\.|x0\.|ipv6",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static string DetectTier(string name)
@@ -1967,17 +1975,31 @@ namespace AppExitRouter
                     _routerCfg.secondary_sub_url = "";
                 }
 
-                // Restore previously remembered fixed nodes for THIS specific subscription (if any)
+                // Restore previously remembered fixed nodes for THIS specific subscription (if any),
+                // filtering out dual-channel / Blueberry / stale junk entries that are inactive in current mode.
+                bool dualOn = StateStore.LoadSettings().dual_vpn_channels;
+                bool hasSecondary = dualOn && !string.IsNullOrEmpty(_routerCfg.secondary_source_id);
                 Dictionary<string, string> remembered;
                 if (_routerCfg.source_selected_nodes.TryGetValue(newId, out remembered) && remembered != null)
                 {
-                    _routerCfg.selected_nodes = new Dictionary<string, string>(remembered);
+                    var cleaned = new Dictionary<string, string>();
+                    foreach (var kv in remembered)
+                    {
+                        string v = kv.Value ?? "";
+                        if (string.IsNullOrWhiteSpace(v)) continue;
+                        if (JunkNodeRe.IsMatch(v) || ExhaustedHintRe.IsMatch(v)) continue;
+                        if (!hasSecondary && v.StartsWith("[通道2] ", StringComparison.Ordinal)) continue;
+                        if (!dualOn && type != "blueberry_dir" && v.StartsWith("蓝莓 · ", StringComparison.Ordinal)) continue;
+                        cleaned[kv.Key] = v;
+                    }
+                    _routerCfg.selected_nodes = cleaned;
                 }
                 else
                 {
                     // New source: choose only inside each locked country.
                     _routerCfg.selected_nodes = new Dictionary<string, string>();
                 }
+                ClearNodeDelayCache();
             }
             return "";
         }
@@ -2315,9 +2337,10 @@ namespace AppExitRouter
                     }
                 }
 
-                // Always merge local Blueberry VPN same-country VLESS+REALITY nodes into Browser-JP-Direct ONLY (never into desktop AI groups or General-Proxy!)
+                // Merge local Blueberry VPN same-country VLESS+REALITY nodes into Browser-JP-Direct ONLY when Dual-Channel mode is enabled
+                // (never in single-channel mode unless Channel 1 itself is blueberry_dir, and never into desktop AI groups or General-Proxy!)
                 var browserBerryNodes = new List<ParsedNode>();
-                if (_routerCfg.source_type != "local_port" && _routerCfg.source_type != "blueberry_dir" && !secIsBlueberry)
+                if (dualEnabled && _routerCfg.source_type != "local_port" && _routerCfg.source_type != "blueberry_dir" && !secIsBlueberry)
                 {
                     try
                     {
@@ -2666,9 +2689,18 @@ namespace AppExitRouter
                             prevOk = oldLine.ok;
                             prevMs = oldLine.ms;
                         }
+                        if (!prevOk.HasValue && !string.IsNullOrEmpty(curNode))
+                        {
+                            Tuple<bool, int?, DateTime> cached;
+                            if (_nodeDelayCache.TryGetValue(curNode, out cached) && cached.Item3 >= DateTime.UtcNow.AddSeconds(-180))
+                            {
+                                prevOk = cached.Item1;
+                                prevMs = cached.Item2;
+                            }
+                        }
                     }
 
-                    initialLines.Add(new RouteLineStatusDto
+                    var lineDto = new RouteLineStatusDto
                     {
                         id = line.id,
                         name = line.name,
@@ -2689,7 +2721,9 @@ namespace AppExitRouter
                         ok = line.bypass_direct ? (bool?)true : prevOk,
                         ms = line.bypass_direct ? (int?)null : prevMs,
                         bound_apps = bound
-                    });
+                    };
+                    lock (_probeLock) ApplyCachedDelaysToLineLocked(lineDto);
+                    initialLines.Add(lineDto);
                 }
 
                 lock (_probeLock)
@@ -3223,6 +3257,7 @@ namespace AppExitRouter
                     .Where(kv => kv.Value != null && kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
                     .Select(kv => kv.Key).ToList();
                 foreach (var k in secKeys) _routerCfg.selected_nodes.Remove(k);
+                ClearNodeDelayCache();
                 Logger.Info("已清空 VPN 通道 2");
                 return "";
             }, false);
@@ -3290,14 +3325,24 @@ namespace AppExitRouter
                     _routerCfg.secondary_sub_url = "";
                 }
 
-                // Seamlessly remap any "[通道2] <node>" selection -> "<node>", and drop old Channel 1 node names so new primary picks matching locked country cleanly
+                // Seamlessly remap any "[通道2] <node>" selection -> "<node>" (and "蓝莓 · <node>" if promoted to blueberry_dir),
+                // and drop old Channel 1 node names so new primary picks matching locked country cleanly
+                bool promotedIsBerry = (_routerCfg.source_type == "blueberry_dir");
+                bool dualStillOn = StateStore.LoadSettings().dual_vpn_channels;
                 var remapped = new Dictionary<string, string>();
                 foreach (var kv in _routerCfg.selected_nodes)
                 {
-                    if (kv.Value != null && kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
+                    if (string.IsNullOrEmpty(kv.Value)) continue;
+                    if (kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
                         remapped[kv.Key] = kv.Value.Substring("[通道2] ".Length);
+                    else if (kv.Value.StartsWith("蓝莓 · ", StringComparison.Ordinal))
+                    {
+                        if (promotedIsBerry) remapped[kv.Key] = kv.Value.Substring("蓝莓 · ".Length);
+                        else if (dualStillOn && kv.Key.Equals(BrowserGroup, StringComparison.OrdinalIgnoreCase)) remapped[kv.Key] = kv.Value;
+                    }
                 }
                 _routerCfg.selected_nodes = remapped;
+                ClearNodeDelayCache();
                 Logger.Info("已将 VPN 通道 2 无缝切为主力通道 1: [" + _routerCfg.source_label + "]");
                 return "";
             }, false);
@@ -3310,11 +3355,15 @@ namespace AppExitRouter
             {
                 if (!enable)
                 {
+                    bool primaryIsBerry = (_routerCfg.source_type == "blueberry_dir");
                     var secKeys = _routerCfg.selected_nodes
-                        .Where(kv => kv.Value != null && kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal))
+                        .Where(kv => kv.Value != null && (
+                            kv.Value.StartsWith("[通道2] ", StringComparison.Ordinal) ||
+                            (!primaryIsBerry && kv.Value.StartsWith("蓝莓 · ", StringComparison.Ordinal))))
                         .Select(kv => kv.Key).ToList();
                     foreach (var k in secKeys) _routerCfg.selected_nodes.Remove(k);
                 }
+                ClearNodeDelayCache();
                 Logger.Info("VPN 双通道模式已" + (enable ? "开启" : "关闭"));
                 return "";
             }, false);
@@ -3626,32 +3675,210 @@ namespace AppExitRouter
             catch { }
         }
 
-        private Tuple<bool, int?> ProbeNodeDelay(string nodeName, string testUrl)
+        private void ClearNodeDelayCache()
+        {
+            lock (_probeLock)
+            {
+                _nodeDelayCache.Clear();
+                _autoOptionScanAt.Clear();
+            }
+        }
+
+        private void ApplyCachedDelaysToLineLocked(RouteLineStatusDto dto)
+        {
+            if (dto == null || dto.options_meta == null) return;
+            DateTime cutoff = DateTime.UtcNow.AddSeconds(-180);
+            int probed = 0;
+            int alive = 0;
+            string bestNode = "";
+            int? bestMs = null;
+
+            foreach (var m in dto.options_meta)
+            {
+                if (m == null || string.IsNullOrEmpty(m.name) || m.name == "REJECT") continue;
+                Tuple<bool, int?, DateTime> entry;
+                if (_nodeDelayCache.TryGetValue(m.name, out entry) && entry.Item3 >= cutoff)
+                {
+                    m.probe_ok = entry.Item1;
+                    m.probe_ms = entry.Item2;
+                    probed++;
+                    if (entry.Item1 && entry.Item2.HasValue)
+                    {
+                        alive++;
+                        if (!m.name.Equals(dto.node, StringComparison.Ordinal))
+                        {
+                            if (!bestMs.HasValue || entry.Item2.Value < bestMs.Value)
+                            {
+                                bestMs = entry.Item2.Value;
+                                bestNode = m.name;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    m.probe_ok = null;
+                    m.probe_ms = null;
+                }
+            }
+
+            dto.alive_options_count = probed > 0 ? alive : -1;
+            dto.suggested_node = bestNode;
+            dto.suggested_ms = bestMs;
+        }
+
+        private Tuple<bool, int?> ProbeNodeDelay(string nodeName, string testUrl, int timeoutMs = 5000)
         {
             if (nodeName == "REJECT" || string.IsNullOrEmpty(nodeName) || nodeName == "未连接" || nodeName == "未配置")
                 return Tuple.Create(false, (int?)null);
+            Tuple<bool, int?> result = Tuple.Create(false, (int?)null);
             try
             {
-                string q = "url=" + Uri.EscapeDataString(testUrl) + "&timeout=5000";
-                string raw = MihomoApi("/proxies/" + Uri.EscapeDataString(nodeName) + "/delay?" + q, "GET", null, 6500);
+                string q = "url=" + Uri.EscapeDataString(testUrl) + "&timeout=" + timeoutMs;
+                string raw = MihomoApi("/proxies/" + Uri.EscapeDataString(nodeName) + "/delay?" + q, "GET", null, timeoutMs + 1500);
                 var obj = Json.DeserializeObject(raw) as Dictionary<string, object>;
                 if (obj != null && obj.ContainsKey("delay"))
                 {
                     int d = Convert.ToInt32(obj["delay"]);
-                    if (d > 0) return Tuple.Create(true, (int?)d);
+                    if (d > 0) result = Tuple.Create(true, (int?)d);
                 }
             }
             catch { }
-            return Tuple.Create(false, (int?)null);
+            lock (_probeLock)
+            {
+                _nodeDelayCache[nodeName] = Tuple.Create(result.Item1, result.Item2, DateTime.UtcNow);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Strictly read-only parallel speed probe for all same-country candidate nodes of a line (or all lines).
+        /// NEVER changes any selected node or IP! Works even when system proxy is paused so users can verify nodes before enabling proxy.
+        /// </summary>
+        public Dictionary<string, object> ProbeSameCountryOptions(string groupId = "")
+        {
+            var empty = new Dictionary<string, object>
+            {
+                { "ok", false },
+                { "error", "代理内核未运行" },
+                { "probed", 0 },
+                { "alive", 0 },
+                { "results", new Dictionary<string, object>() }
+            };
+            if (!ProxyGuard.OwnsCore() || !ProxyGuard.IsPortOpen(AppMeta.MihomoApiPort, 250)) return empty;
+
+            List<RouteLineRule> linesCopy;
+            Dictionary<string, List<string>> poolsCopy;
+            int revision;
+            lock (_cfgLock)
+            {
+                revision = _revision;
+                linesCopy = Copy(_routerCfg.route_lines);
+                poolsCopy = _groupPools.ToDictionary(kv => kv.Key, kv => new List<string>(kv.Value), StringComparer.OrdinalIgnoreCase);
+            }
+
+            var targetLines = string.IsNullOrWhiteSpace(groupId)
+                ? linesCopy.Where(l => !l.bypass_direct).ToList()
+                : linesCopy.Where(l => l.id.Equals(groupId.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var toProbe = new List<Tuple<string, string>>(); // (nodeName, probeUrl)
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var line in targetLines)
+            {
+                List<string> opts;
+                if (!poolsCopy.TryGetValue(line.id, out opts) || opts == null) continue;
+                string url = string.IsNullOrWhiteSpace(line.probe_url) ? "https://www.gstatic.com/generate_204" : line.probe_url;
+                foreach (var opt in opts)
+                {
+                    if (string.IsNullOrWhiteSpace(opt) || opt == "REJECT" || opt == "DIRECT") continue;
+                    if (seen.Add(opt))
+                    {
+                        toProbe.Add(Tuple.Create(opt, url));
+                        if (toProbe.Count >= 48) break;
+                    }
+                }
+                if (toProbe.Count >= 48) break;
+            }
+
+            var results = new Dictionary<string, object>(StringComparer.Ordinal);
+            int aliveTotal = 0;
+            if (toProbe.Count > 0)
+            {
+                var resLock = new object();
+                using (var sem = new Semaphore(6, 6))
+                using (var done = new CountdownEvent(toProbe.Count))
+                {
+                    foreach (var item in toProbe)
+                    {
+                        var captured = item;
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            sem.WaitOne();
+                            try
+                            {
+                                var r = ProbeNodeDelay(captured.Item1, captured.Item2, 3500);
+                                lock (resLock)
+                                {
+                                    if (r.Item1) aliveTotal++;
+                                    results[captured.Item1] = new Dictionary<string, object>
+                                    {
+                                        { "ok", r.Item1 },
+                                        { "ms", r.Item2 }
+                                    };
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                try { sem.Release(); } catch { }
+                                done.Signal();
+                            }
+                        });
+                    }
+                    done.Wait(TimeSpan.FromSeconds(18));
+                }
+            }
+
+            lock (_cfgLock)
+            lock (_probeLock)
+            {
+                if (_revision == revision && _probe.route_lines != null)
+                {
+                    DateTime nowUtc = DateTime.UtcNow;
+                    foreach (var line in targetLines) _autoOptionScanAt[line.id] = nowUtc;
+                    int okLines = 0;
+                    foreach (var dto in _probe.route_lines)
+                    {
+                        ApplyCachedDelaysToLineLocked(dto);
+                        Tuple<bool, int?, DateTime> cur;
+                        if (!dto.bypass_direct && _nodeDelayCache.TryGetValue(dto.node ?? "", out cur))
+                        {
+                            dto.ok = cur.Item1;
+                            dto.ms = cur.Item2;
+                        }
+                        if (!dto.bypass_direct && dto.ok == true && dto.node != "REJECT") okLines++;
+                    }
+                    _probe.all_lines_down = (_probe.route_lines.Any(l => !l.bypass_direct && l.node != "REJECT") && okLines == 0);
+                    _probe.last_probe = DateTime.Now.ToString("HH:mm:ss");
+                }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "probed", toProbe.Count },
+                { "alive", aliveTotal },
+                { "results", results }
+            };
         }
 
         /// <summary>
         /// Strictly read-only connectivity probe. NEVER changes any selected node or IP!
-        /// Surfaces clear airport-down diagnostic if ALL lines time out.
+        /// Surfaces clear airport-down diagnostic if ALL lines time out, and performs read-only same-country discovery when a pinned node times out.
         /// </summary>
-        public void RunReadOnlyProbe()
+        public void RunReadOnlyProbe(bool allowWhenPaused = false)
         {
-            if (!_guard.Ready || _guard.Paused || !ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 200)) return;
+            if (!_guard.Ready || (!allowWhenPaused && _guard.Paused) || !ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 200)) return;
 
             int revision;
             List<RouteLineRule> linesCopy;
@@ -3670,6 +3897,7 @@ namespace AppExitRouter
 
             var lineDtos = new List<RouteLineStatusDto>();
             var probedCache = new Dictionary<string, Tuple<bool, int?>>(StringComparer.Ordinal);
+            var timedOutGroupsToScan = new List<string>();
             int okCount = 0;
 
             foreach (var line in linesCopy)
@@ -3698,6 +3926,7 @@ namespace AppExitRouter
                         probedCache[cacheKey] = res;
                     }
                     if (res.Item1) okCount++;
+                    else if (now != "REJECT" && opts.Count > 1) timedOutGroupsToScan.Add(line.id);
                 }
 
                 ParsedNode nowMeta;
@@ -3743,10 +3972,22 @@ namespace AppExitRouter
                 });
             }
 
+            bool needAsyncOptionScan = false;
             lock (_cfgLock)
             lock (_probeLock)
             {
                 if (_revision != revision) return;
+                DateTime nowUtc = DateTime.UtcNow;
+                foreach (var dto in lineDtos) ApplyCachedDelaysToLineLocked(dto);
+                foreach (var gid in timedOutGroupsToScan)
+                {
+                    DateTime lastAt;
+                    if (!_autoOptionScanAt.TryGetValue(gid, out lastAt) || (nowUtc - lastAt).TotalSeconds >= 60)
+                    {
+                        needAsyncOptionScan = true;
+                        _autoOptionScanAt[gid] = nowUtc;
+                    }
+                }
                 _probe.route_lines = lineDtos;
                 _probe.all_lines_down = (lineDtos.Any(l => !l.bypass_direct && l.node != "REJECT") && okCount == 0);
                 _probe.last_probe = DateTime.Now.ToString("HH:mm:ss");
@@ -3759,6 +4000,16 @@ namespace AppExitRouter
 
                 var b = lineDtos.FirstOrDefault(x => x.id.Equals("Browser-JP-Direct", StringComparison.OrdinalIgnoreCase));
                 if (b != null) { _probe.browser_node = b.node; _probe.browser_options = b.options; _probe.browser_ok = b.ok; _probe.browser_ms = b.ms; }
+            }
+
+            if (needAsyncOptionScan && Interlocked.CompareExchange(ref _optionsProbeBusy, 1, 0) == 0)
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { ProbeSameCountryOptions(""); }
+                    catch { }
+                    finally { Interlocked.Exchange(ref _optionsProbeBusy, 0); }
+                });
             }
         }
 
