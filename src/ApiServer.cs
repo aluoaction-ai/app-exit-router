@@ -310,6 +310,15 @@ namespace AppExitRouter
                         { "last_probe", probe.last_probe },
                         { "app_rules", rcfg.app_rules },
                         { "direct_websites", rcfg.direct_websites ?? new List<DirectWebsiteRule>() },
+                        { "builtin_game_direct", new Dictionary<string, object>
+                            {
+                                { "enabled", settings.cn_game_direct },
+                                { "process_count", BuiltinGameDirectCatalog.Processes.Length },
+                                { "domain_count", BuiltinGameDirectCatalog.Domains.Length },
+                                { "processes", BuiltinGameDirectCatalog.Processes },
+                                { "domains", BuiltinGameDirectCatalog.Domains }
+                            }
+                        },
                         { "settings", settings },
                         { "update_info", _lastUpdateCheck },
                         { "conns", _engine.GetRecentConnections() },
@@ -721,6 +730,13 @@ namespace AppExitRouter
                         dualChanged = (s.dual_vpn_channels != wantDual);
                         s.dual_vpn_channels = wantDual;
                     }
+                    bool cnGameDirectChanged = false;
+                    if (qs.ContainsKey("cn_game_direct"))
+                    {
+                        bool wantGameDirect = qs["cn_game_direct"] == "1" || qs["cn_game_direct"].Equals("true", StringComparison.OrdinalIgnoreCase);
+                        cnGameDirectChanged = (s.cn_game_direct != wantGameDirect);
+                        s.cn_game_direct = wantGameDirect;
+                    }
                     if (qs.ContainsKey("theme"))
                     {
                         string t = (qs["theme"] ?? "").Trim().ToLowerInvariant();
@@ -740,6 +756,19 @@ namespace AppExitRouter
                             WriteJson(resp, new { ok = false, error = dualErr, settings = s });
                             return;
                         }
+                    }
+                    if (cnGameDirectChanged)
+                    {
+                        string gameErr = _engine.SetCnGameDirectEnabled(s.cn_game_direct);
+                        if (!string.IsNullOrEmpty(gameErr))
+                        {
+                            WriteJson(resp, new { ok = false, error = gameErr, settings = s });
+                            return;
+                        }
+                    }
+                    else if (qs.ContainsKey("cn_game_direct"))
+                    {
+                        _guard.SetCnGameDirect(s.cn_game_direct);
                     }
                     WriteJson(resp, new { ok = true, settings = s });
                     return;

@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.8.1";
+        public const string Version = "1.8.2";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -111,6 +111,47 @@ namespace AppExitRouter
         public bool auto_start = true;
         public string theme = "light"; // light | dark
         public bool dual_vpn_channels = false; // Expand Step 01 into VPN Channel 1 (primary) + VPN Channel 2 (secondary)
+        public bool cn_game_direct = true; // Built-in China mainland games & anti-cheat pure network-layer direct protection
+    }
+
+    public static class BuiltinGameDirectCatalog
+    {
+        public static readonly string[] Domains = new[]
+        {
+            "yjwujian.cn", "narakathegame.com", "netease.com", "163.com", "126.net", "127.net", "easebar.com", "netease.im",
+            "qq.com", "wegame.com.cn", "wegame.com", "wegamex.com.hk", "werepository.com.hk",
+            "gtimg.cn", "gtimg.com", "qpic.cn", "qlogo.cn", "cdn-go.cn", "gtgres.com",
+            "tencent.com", "myqcloud.com", "qcloud.com", "tcdnos.com", "tenpay.com",
+            "gcloudsdk.com", "gcloudcs.com", "gcloudsvcs.com", "anticheatexpert.com", "weisurvey.com"
+        };
+
+        public static readonly string[] ExtraMihomoDomains = new[]
+        {
+            "wechat.com", "tencent-cloud.net", "xycdn.com", "yfcloud.com", "yunfancdn.com", "onethingpcs.com"
+        };
+
+        public static readonly string[] Processes = new[]
+        {
+            // Naraka: Bladepoint + NEAC anti-cheat
+            "NarakaBladepoint.exe", "NeacClient.exe", "LootHoarder.exe", "LauncherGame.exe", "StartGame.exe",
+            "yjwj_patcher.exe", "yjwj_updater.exe", "webview_support_browser.exe", "CCMini.exe",
+            // WeGame platform & download/login components
+            "wegame.exe", "wegame_env.exe", "wegameservice.exe", "wegame_streaming_service.exe", "WeGameOverlayHost.exe",
+            "tgp_daemon.exe", "tgp_launcher.exe", "tgp_minibrowser.exe", "rail.exe", "WGAgent.exe",
+            "tcls_core.exe", "TASLogin.exe", "TinyDL.exe", "TinyDL64.exe", "TenioDL.exe",
+            "CrossProxy.exe", "web_pay.exe", "QtsUpdater.exe",
+            // Delta Force (WeGame CN)
+            "DeltaForceClient.exe", "DeltaForceClient-Win64-Shipping.exe", "BHDClient.exe", "BHDClient-Win64-Shipping.exe",
+            "MSDKWebLauncher.exe", "MSDKWebViewRender.exe", "df_helper_main.exe",
+            // CrossFire (WeGame CN)
+            "crossfire.exe", "crossfire_x64.exe", "launchcrossfire.exe", "GameLoader.exe", "QRLauncher.exe",
+            "QQLogin.exe", "ntcls_core.exe", "ntcls_daemon.exe", "ntcls_launcher.exe", "TCLSHost.exe", "Tencentdl.exe",
+            // Tencent ACE / SGuard / TenProtect anti-cheat
+            "ACE-Service64.exe", "ACE-Tray.exe", "ACE-Helper.exe", "ACE-Setup64.exe",
+            "SGuard64.exe", "SGuard32.exe", "SGuardSvc64.exe", "SGuardSvc32.exe",
+            "SGuardUpdate64.exe", "SGuardUpdate32.exe",
+            "TenSafe.exe", "TP3Helper.exe", "TPHelper.exe", "TPSvc.exe", "TGuard.exe", "TGuardSvc.exe"
+        };
     }
 
     public class SavedSubscription

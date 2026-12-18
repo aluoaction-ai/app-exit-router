@@ -22,7 +22,7 @@ namespace IPExitStabilizerSetup
     public class SetupForm : Form
     {
         private const string AppName = "IP出口稳定器";
-        private const string AppVersion = "1.6.0";
+        private const string AppVersion = InstallerCore.AppVersion;
         private TextBox _txtDir;
         private CheckBox _chkDesktop;
         private CheckBox _chkAutoStart;
@@ -188,6 +188,7 @@ namespace IPExitStabilizerSetup
 
     public static class InstallerCore
     {
+        public const string AppVersion = "1.8.2";
         public static string DefaultInstallDir()
         {
             using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\IPExitStabilizer"))
@@ -400,7 +401,7 @@ namespace IPExitStabilizerSetup
                     if (uk != null)
                     {
                         uk.SetValue("DisplayName", "IP出口稳定器");
-                        uk.SetValue("DisplayVersion", "1.6.0");
+                        uk.SetValue("DisplayVersion", AppVersion);
                         uk.SetValue("Publisher", "aluoaction-ai");
                         uk.SetValue("DisplayIcon", exePath + ",0");
                         uk.SetValue("InstallLocation", targetDir);

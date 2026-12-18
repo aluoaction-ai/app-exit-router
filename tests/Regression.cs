@@ -609,6 +609,82 @@ class Regression
                             Check(browserAfterOff != null && !browserAfterOff.options.Any(o => o.StartsWith("蓝莓 · ")),
                                 "Blueberry nodes removed from Browser-JP-Direct after disabling dual_vpn_channels");
                         }
+
+                        // === Verify v1.8.2 Built-in CN Games & Anti-Cheat Direct Protection ===
+                        {
+                            bool ovChanged;
+                            string ov1 = ProxyGuard.MergeProxyOverride("localhost;127.*;<local>;windows10.microdone.cn", true, out ovChanged);
+                            Check(ovChanged && ov1.Contains("windows10.microdone.cn") &&
+                                ov1.Contains("*.yjwujian.cn") && ov1.Contains("*.netease.com") && ov1.Contains("*.qq.com") &&
+                                ov1.Contains("*.wegame.com.cn") && ov1.Contains("*.anticheatexpert.com") &&
+                                ov1.Contains("yjwujian.cn") && ov1.Contains("wegame.com") &&
+                                ov1.EndsWith(";<local>") && ov1.Length < 1800,
+                                "MergeProxyOverride enables game bypasses with <local> last");
+                            bool ovChanged2;
+                            string ov2 = ProxyGuard.MergeProxyOverride(ov1, true, out ovChanged2);
+                            Check(!ovChanged2 && ov2 == ov1, "MergeProxyOverride is idempotent when enabled");
+                            bool ovChangedOff;
+                            string ovOff = ProxyGuard.MergeProxyOverride(ov1, false, out ovChangedOff);
+                            Check(ovChangedOff && ovOff.Contains("windows10.microdone.cn") &&
+                                !ovOff.Contains("*.yjwujian.cn") && !ovOff.Contains("*.qq.com") && !ovOff.Contains("*.anticheatexpert.com") &&
+                                ovOff.EndsWith(";<local>"),
+                                "MergeProxyOverride cleanly removes game bypasses when disabled");
+                            bool ovChangedOff2;
+                            string ovOff2 = ProxyGuard.MergeProxyOverride(ovOff, false, out ovChangedOff2);
+                            Check(!ovChangedOff2 && ovOff2 == ovOff, "MergeProxyOverride is idempotent when disabled");
+
+                            bool npChanged;
+                            string np1 = ProxyGuard.MergeNoProxy("localhost,127.0.0.1,.zhihu.com", true, out npChanged);
+                            Check(npChanged && np1.Contains(".zhihu.com") &&
+                                np1.Contains(".qq.com") && np1.Contains(".netease.com") && np1.Contains(".yjwujian.cn") &&
+                                np1.Contains(".wegame.com.cn") && np1.Contains(".anticheatexpert.com"),
+                                "MergeNoProxy merges game domains while keeping existing entries");
+                            bool npChanged2;
+                            string np2 = ProxyGuard.MergeNoProxy(np1, true, out npChanged2);
+                            Check(!npChanged2 && np2 == np1, "MergeNoProxy is idempotent when enabled");
+                            bool npChangedOff;
+                            string npOff = ProxyGuard.MergeNoProxy(np1, false, out npChangedOff);
+                            Check(npChangedOff && npOff.Contains(".zhihu.com") && npOff.Contains("localhost") &&
+                                !npOff.Contains(".qq.com") && !npOff.Contains(".yjwujian.cn") && !npOff.Contains(".anticheatexpert.com"),
+                                "MergeNoProxy cleanly removes game domains when disabled");
+                            bool npChangedOff2;
+                            string npOff2 = ProxyGuard.MergeNoProxy(npOff, false, out npChangedOff2);
+                            Check(!npChangedOff2 && npOff2 == npOff, "MergeNoProxy is idempotent when disabled");
+
+                            string stGame = ApiGet("/api/status");
+                            Check(stGame.Contains("\"version\":\"1.8.2\"") && stGame.Contains("\"builtin_game_direct\"") && stGame.Contains("\"enabled\":true"),
+                                "status reports v1.8.2 and builtin_game_direct enabled");
+
+                            Check(ApiPost("/api/direct-websites", "{\"action\":\"add\",\"domain\":\"example.org\",\"note\":\"order-check\"}").Contains("\"ok\":true"),
+                                "add whitelist domain for rule ordering check");
+                            string cfgGame = File.ReadAllText(AppMeta.ConfigPath);
+                            int idxWlGame = cfgGame.IndexOf("DOMAIN-SUFFIX,example.org,DIRECT");
+                            int idxProcGame = cfgGame.IndexOf("PROCESS-NAME,");
+                            Check(idxWlGame > 0 && idxProcGame > idxWlGame, "whitelist precedes game & app PROCESS-NAME rules");
+                            foreach (var proc in new[] { "NarakaBladepoint.exe", "NeacClient.exe", "LootHoarder.exe", "wegame.exe", "rail.exe", "DeltaForceClient-Win64-Shipping.exe", "crossfire.exe", "SGuard64.exe", "ACE-Tray.exe" })
+                            {
+                                Check(cfgGame.Contains("PROCESS-NAME," + proc + ",DIRECT"), "config contains DIRECT rule for " + proc);
+                            }
+                            foreach (var dom in new[] { "yjwujian.cn", "netease.com", "easebar.com", "wegame.com.cn", "anticheatexpert.com", "gcloudsdk.com" })
+                            {
+                                Check(cfgGame.Contains("DOMAIN-SUFFIX," + dom + ",DIRECT"), "config contains DIRECT rule for " + dom);
+                            }
+                            ValidateTun(cfgGame, "antigravity");
+                            ValidateTun(cfgGame, "global");
+                            Check(ApiPost("/api/direct-websites", "{\"action\":\"delete\",\"domain\":\"example.org\"}").Contains("\"ok\":true"),
+                                "cleanup whitelist domain after rule ordering check");
+
+                            Check(ApiPost("/api/settings/set?cn_game_direct=0", "{}").Contains("\"ok\":true") && !StateStore.LoadSettings().cn_game_direct,
+                                "disable cn_game_direct via API");
+                            string cfgGameOff = File.ReadAllText(AppMeta.ConfigPath);
+                            Check(!cfgGameOff.Contains("PROCESS-NAME,NarakaBladepoint.exe,DIRECT") && !cfgGameOff.Contains("DOMAIN-SUFFIX,yjwujian.cn,DIRECT"),
+                                "config omits builtin game direct rules when disabled");
+                            Check(ApiPost("/api/settings/set?cn_game_direct=1", "{}").Contains("\"ok\":true") && StateStore.LoadSettings().cn_game_direct,
+                                "re-enable cn_game_direct via API");
+                            string cfgGameOn = File.ReadAllText(AppMeta.ConfigPath);
+                            Check(cfgGameOn.Contains("PROCESS-NAME,NarakaBladepoint.exe,DIRECT") && cfgGameOn.Contains("DOMAIN-SUFFIX,yjwujian.cn,DIRECT"),
+                                "config restores builtin game direct rules when re-enabled");
+                        }
                     }
                     finally { api.Stop(); }
                 }

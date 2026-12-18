@@ -2612,6 +2612,43 @@ namespace AppExitRouter
                 sb.AppendLine("  - \"DOMAIN-SUFFIX,bilibili.com,DIRECT\"");
                 sb.AppendLine("  - \"DOMAIN-SUFFIX,douyin.com,DIRECT\"");
 
+                bool cnGameDirect = StateStore.LoadSettings().cn_game_direct;
+                if (cnGameDirect)
+                {
+                    var emittedSection2Domains = new HashSet<string>(
+                        new[] { "cn", "baidu.com", "qq.com", "weixin.qq.com", "taobao.com", "jd.com", "zhihu.com", "bilibili.com", "douyin.com" },
+                        StringComparer.OrdinalIgnoreCase);
+                    sb.AppendLine("  # 2.2 Built-in CN Games & Anti-Cheat domains -> DIRECT");
+                    foreach (var d in BuiltinGameDirectCatalog.Domains)
+                    {
+                        if (emittedSection2Domains.Add(d))
+                            sb.AppendLine("  - " + YamlQuote("DOMAIN-SUFFIX," + d + ",DIRECT"));
+                    }
+                    foreach (var d in BuiltinGameDirectCatalog.ExtraMihomoDomains)
+                    {
+                        if (emittedSection2Domains.Add(d))
+                            sb.AppendLine("  - " + YamlQuote("DOMAIN-SUFFIX," + d + ",DIRECT"));
+                    }
+
+                    var userAppProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (_routerCfg.app_rules != null)
+                    {
+                        foreach (var rule in _routerCfg.app_rules)
+                        {
+                            if (rule == null || string.IsNullOrWhiteSpace(rule.process)) continue;
+                            string up = rule.process.Trim();
+                            if (!up.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) up += ".exe";
+                            userAppProcs.Add(up);
+                        }
+                    }
+                    sb.AppendLine("  # 2.5 Built-in CN Games & Anti-Cheat processes -> DIRECT (pure routing, zero injection)");
+                    foreach (var gp in BuiltinGameDirectCatalog.Processes)
+                    {
+                        if (!userAppProcs.Contains(gp))
+                            sb.AppendLine("  - " + YamlQuote("PROCESS-NAME," + gp + ",DIRECT"));
+                    }
+                }
+
                 sb.AppendLine("  # 3. Per-App Custom Routing Rules (PROCESS-NAME)");
                 var validTargets = new HashSet<string>(new[] { "General-Proxy", "DIRECT", "REJECT" });
                 foreach (var line in _routerCfg.route_lines) validTargets.Add(line.id);
@@ -3365,6 +3402,17 @@ namespace AppExitRouter
                 }
                 ClearNodeDelayCache();
                 Logger.Info("VPN 双通道模式已" + (enable ? "开启" : "关闭"));
+                return "";
+            }, false);
+        }
+
+        public string SetCnGameDirectEnabled(bool enable)
+        {
+            _guard.SetCnGameDirect(enable);
+            if (string.IsNullOrEmpty(_routerCfg.source_type)) return "";
+            return ChangeConfig(() =>
+            {
+                Logger.Info("国服游戏与反作弊直连保护已" + (enable ? "开启" : "关闭"));
                 return "";
             }, false);
         }

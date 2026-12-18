@@ -766,7 +766,7 @@
       <div>
         <div class="brand-title">
           <span>IP出口稳定器</span>
-          <span class="ver-pill" id="verTag">v1.8.1</span>
+          <span class="ver-pill" id="verTag">v1.8.2</span>
         </div>
         <div class="brand-status">
           <span class="status-dot" id="statusDot"></span>
@@ -973,6 +973,20 @@
           <button class="btn btn-danger-soft btn-sm" id="btnRepairBar" onclick="repairBlockedRules()" style="display:none">一键修复失效规则</button>
           <button class="btn btn-ghost btn-sm" onclick="resetDefaultRules()">恢复默认软件规则</button>
         </div>
+      </div>
+      <div id="cnGameDirectBanner" style="margin-top:10px;padding:9px 12px;border-radius:10px;border:1px solid var(--green-border);background:var(--green-tint);font-size:12px;line-height:1.5;color:var(--text)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+            <span class="layer-pill green" id="cnGameDirectBadge">已开启</span>
+            <strong>国服游戏与反作弊直连保护</strong>
+            <span class="sec-hint" id="cnGameDirectMeta">纯网络层直连并自动绕过系统代理，不注入/不修改游戏进程</span>
+          </div>
+          <button class="btn btn-sm" onclick="openSettingsModal()">前往设置开关</button>
+        </div>
+        <details style="margin-top:6px">
+          <summary style="cursor:pointer;color:var(--blue-text);font-weight:560;user-select:none">查看内置直连进程与域名清单</summary>
+          <div id="cnGameDirectDetails" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--surface);border:1px solid var(--divider);font-family:ui-monospace,Consolas,monospace;font-size:11.2px;color:var(--text-2);word-break:break-all;line-height:1.6">加载中...</div>
+        </details>
       </div>
     </div>
 
@@ -1224,6 +1238,13 @@
         <div class="setting-desc">开启后第 01 步展开「VPN 通道 1（主力）」与「VPN 通道 2（备用/省流）」，同时浏览器组同国节点合并蓝莓加速同国通道；关闭时恢复纯净单通道（浏览器组不混入蓝莓）。</div>
       </div>
       <label class="mac-switch"><input type="checkbox" id="chkDualVpn" onchange="saveSetting('dual_vpn_channels', this.checked)"><span class="mac-slider"></span></label>
+    </div>
+    <div class="setting-row">
+      <div>
+        <div class="setting-name">国服游戏与反作弊直连保护</div>
+        <div class="setting-desc">覆盖永劫无间(NEAC)、WeGame、三角洲行动、穿越火线与 ACE 反作弊，纯网络层直连并自动绕过系统代理，不注入/不修改游戏进程，避免异地 IP 或代理拦截风险。</div>
+      </div>
+      <label class="mac-switch"><input type="checkbox" id="chkCnGameDirect" onchange="saveSetting('cn_game_direct', this.checked)"><span class="mac-slider"></span></label>
     </div>
     <div class="setting-row">
       <div>
@@ -2096,7 +2117,10 @@ async function refresh() {
       document.getElementById('chkAutoStart').checked = !!d.settings.auto_start;
       const chkDual = document.getElementById('chkDualVpn');
       if (chkDual) chkDual.checked = !!d.settings.dual_vpn_channels;
+      const chkGameDirect = document.getElementById('chkCnGameDirect');
+      if (chkGameDirect) chkGameDirect.checked = (d.settings.cn_game_direct !== false);
     }
+    renderBuiltinGameDirectBanner(d.builtin_game_direct);
   } catch (e) {
     document.getElementById('statusDot').className = 'status-dot err';
     document.getElementById('statusText').textContent = '本地守护服务连接中断';
@@ -3119,6 +3143,37 @@ async function installUpdate() {
   if (!d.ok) document.getElementById('updateBody').innerHTML = `<div style="color:var(--red-text)">更新失败：${esc(d.error)}</div>`;
 }
 
+function renderBuiltinGameDirectBanner(bgd) {
+  const banner = document.getElementById('cnGameDirectBanner');
+  if (!banner || !bgd) return;
+  const sig = (bgd.enabled ? '1' : '0') + '|' + (bgd.process_count || 0) + '|' + (bgd.domain_count || 0);
+  if (lastSig['cnGameDirect'] === sig) return;
+  lastSig['cnGameDirect'] = sig;
+
+  const badge = document.getElementById('cnGameDirectBadge');
+  const meta = document.getElementById('cnGameDirectMeta');
+  const details = document.getElementById('cnGameDirectDetails');
+  if (bgd.enabled) {
+    banner.style.background = 'var(--green-tint)';
+    banner.style.borderColor = 'var(--green-border)';
+    if (badge) { badge.className = 'layer-pill green'; badge.textContent = '已开启'; }
+  } else {
+    banner.style.background = 'var(--surface-subtle)';
+    banner.style.borderColor = 'var(--divider)';
+    if (badge) { badge.className = 'layer-pill'; badge.textContent = '已关闭'; }
+  }
+  if (meta) {
+    meta.textContent = `内置 ${bgd.process_count || 0} 个游戏/反作弊进程 + ${bgd.domain_count || 0} 个核心域名（纯网络层直连，不注入进程）`;
+  }
+  if (details) {
+    const procs = (bgd.processes || []).map(esc).join(', ');
+    const doms = (bgd.domains || []).map(esc).join(', ');
+    details.innerHTML =
+      `<div><strong>直连进程 (${bgd.process_count || 0})：</strong>${procs || '—'}</div>` +
+      `<div style="margin-top:5px"><strong>直连域名 (${bgd.domain_count || 0})：</strong>${doms || '—'}</div>`;
+  }
+}
+
 function openSettingsModal() { document.getElementById('settingsModal').classList.add('open'); }
 
 async function saveSetting(key, val) {
@@ -3128,7 +3183,9 @@ async function saveSetting(key, val) {
     lastSig = {};
     showToast(key === 'dual_vpn_channels'
       ? (val ? '已开启 VPN 双通道与订阅，第 01 步卡片已展开通道 1 + 通道 2' : '已关闭 VPN 双通道模式，恢复单通道布局')
-      : '偏好设置已保存并立即生效');
+      : key === 'cn_game_direct'
+        ? (val ? '已开启国服游戏与反作弊直连保护，已同步代理绕过与路由规则' : '已关闭国服游戏与反作弊直连保护')
+        : '偏好设置已保存并立即生效');
     await refresh();
   } else {
     showToast(d.error || '保存设置失败');

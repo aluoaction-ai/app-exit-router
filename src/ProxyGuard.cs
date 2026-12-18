@@ -68,6 +68,9 @@ namespace AppExitRouter
         [DllImport("wininet.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool InternetSetOptionW(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
 
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+
         internal static bool ValidateWinInetStructLayout()
         {
             if (IntPtr.Size == 8)
@@ -152,12 +155,166 @@ namespace AppExitRouter
 
         private volatile bool _running = false;
         private volatile bool _paused = false;
+        private volatile bool _cnGameDirect = true;
         private int _hijacksBlocked = 0;
         private string _lastHijack = "";
         private Thread _watchThread;
 
         public volatile bool Ready;
         private readonly object _registryLock = new object();
+
+        public ProxyGuard()
+        {
+            _cnGameDirect = StateStore.LoadSettings().cn_game_direct;
+        }
+
+        private static List<string> BuildManagedProxyOverrideItems()
+        {
+            var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in BuiltinGameDirectCatalog.Domains)
+            {
+                string entry = "*." + d;
+                if (seen.Add(entry)) list.Add(entry);
+            }
+            if (seen.Add("yjwujian.cn")) list.Add("yjwujian.cn");
+            if (seen.Add("wegame.com")) list.Add("wegame.com");
+            return list;
+        }
+
+        internal static string MergeProxyOverride(string currentOverride, bool enableGameDirect, out bool changed)
+        {
+            string rawNormalized = (currentOverride ?? "").Trim();
+            string source = string.IsNullOrWhiteSpace(currentOverride) ? ProxyBypass : currentOverride;
+            var managedList = BuildManagedProxyOverrideItems();
+            var managedSet = new HashSet<string>(managedList, StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<string>();
+            int curLen = 0;
+
+            foreach (var part in source.Split(';'))
+            {
+                string item = (part ?? "").Trim();
+                if (string.IsNullOrEmpty(item)) continue;
+                if (item.Equals("<local>", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!enableGameDirect && managedSet.Contains(item)) continue;
+                if (seen.Add(item))
+                {
+                    result.Add(item);
+                    curLen += (result.Count == 1 ? item.Length : item.Length + 1);
+                }
+            }
+
+            if (enableGameDirect)
+            {
+                const int maxOverrideLen = 1800;
+                const int localReserve = 8; // ";<local>"
+                foreach (var m in managedList)
+                {
+                    if (seen.Contains(m)) continue;
+                    int addLen = (result.Count == 0 ? m.Length : m.Length + 1);
+                    if (curLen + addLen + localReserve > maxOverrideLen) break;
+                    seen.Add(m);
+                    result.Add(m);
+                    curLen += addLen;
+                }
+            }
+
+            result.Add("<local>");
+            string merged = string.Join(";", result.ToArray());
+            changed = !string.Equals(merged, rawNormalized, StringComparison.Ordinal);
+            return merged;
+        }
+
+        internal static string MergeNoProxy(string currentNoProxy, bool enableGameDirect, out bool changed)
+        {
+            string rawNormalized = (currentNoProxy ?? "").Trim();
+            var managedList = new List<string>();
+            var managedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in BuiltinGameDirectCatalog.Domains)
+            {
+                string entry = "." + d;
+                if (managedSet.Add(entry)) managedList.Add(entry);
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<string>();
+            if (!string.IsNullOrWhiteSpace(currentNoProxy))
+            {
+                foreach (var part in currentNoProxy.Split(','))
+                {
+                    string item = (part ?? "").Trim();
+                    if (string.IsNullOrEmpty(item)) continue;
+                    if (!enableGameDirect && managedSet.Contains(item)) continue;
+                    if (seen.Add(item)) result.Add(item);
+                }
+            }
+
+            if (enableGameDirect)
+            {
+                foreach (var m in managedList)
+                {
+                    if (seen.Add(m)) result.Add(m);
+                }
+            }
+
+            string merged = string.Join(",", result.ToArray());
+            changed = !string.Equals(merged, rawNormalized, StringComparison.Ordinal);
+            return merged;
+        }
+
+        public void SyncUserNoProxyIfNeeded()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey("Environment", true))
+                {
+                    if (k == null) return;
+                    string httpProxy = k.GetValue("HTTP_PROXY") as string ?? "";
+                    string httpsProxy = k.GetValue("HTTPS_PROXY") as string ?? "";
+                    string needle = "127.0.0.1:" + AppMeta.ProxyPort;
+                    bool usesUs = (!string.IsNullOrEmpty(httpProxy) && httpProxy.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                                  (!string.IsNullOrEmpty(httpsProxy) && httpsProxy.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (!usesUs) return;
+
+                    string curNoProxy = k.GetValue("NO_PROXY") as string ?? "";
+                    bool changed;
+                    string merged = MergeNoProxy(curNoProxy, _cnGameDirect, out changed);
+                    if (!changed) return;
+
+                    RegistryValueKind kind = RegistryValueKind.String;
+                    try
+                    {
+                        if (k.GetValue("NO_PROXY") != null)
+                        {
+                            var existingKind = k.GetValueKind("NO_PROXY");
+                            if (existingKind == RegistryValueKind.String || existingKind == RegistryValueKind.ExpandString)
+                                kind = existingKind;
+                        }
+                    }
+                    catch { kind = RegistryValueKind.String; }
+
+                    k.SetValue("NO_PROXY", merged, kind);
+                    UIntPtr msgResult;
+                    SendMessageTimeoutW(new IntPtr(0xffff), 0x001A, UIntPtr.Zero, "Environment", 0x0002, 1000, out msgResult);
+                    Logger.Info("已同步用户环境变量 NO_PROXY（国服游戏直连保护=" + (_cnGameDirect ? "开启" : "关闭") + "）");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Info("SyncUserNoProxyIfNeeded 异常: " + ex.Message);
+            }
+        }
+
+        public void SetCnGameDirect(bool enabled)
+        {
+            _cnGameDirect = enabled;
+            SyncUserNoProxyIfNeeded();
+            if (_running && !_paused)
+            {
+                EnforceSystemProxy(true, "");
+            }
+        }
 
         [DllImport("iphlpapi.dll")]
         static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sorted, int family, int kind, int reserved);
@@ -235,6 +392,7 @@ namespace AppExitRouter
         {
             if (_running) return;
             if (!ValidateWinInetStructLayout()) throw new InvalidOperationException("WinINet 结构布局错误");
+            SyncUserNoProxyIfNeeded();
             _running = true;
             _watchThread = new Thread(WatchLoop) { IsBackground = true, Name = "ProxyGuardWatch" };
             _watchThread.Start();
@@ -328,12 +486,35 @@ namespace AppExitRouter
             catch { return false; }
         }
 
+        private bool NeedsOverrideSync()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(RegSubKey, false))
+                {
+                    if (k == null) return false;
+                    string curOverride = k.GetValue("ProxyOverride") as string ?? "";
+                    bool overrideChanged;
+                    MergeProxyOverride(curOverride, _cnGameDirect, out overrideChanged);
+                    return overrideChanged;
+                }
+            }
+            catch { return false; }
+        }
+
         public bool EnforceSystemProxy(bool enable, string reasonPrefix)
         {
             lock (_registryLock)
             {
                 if (enable && (!_running || _paused || !Ready || !OwnsCore() || !IsPortOpen(AppMeta.ProxyPort))) return false;
-                if (enable && (DateTime.UtcNow < _retryAfter || IsSystemProxyLocked())) return false;
+                if (enable && DateTime.UtcNow < _retryAfter) return false;
+                bool locked = enable && IsSystemProxyLocked();
+                bool needOverrideSync = enable && NeedsOverrideSync();
+                if (enable && locked && needOverrideSync)
+                {
+                    return WriteProxy(true, "");
+                }
+                if (enable && locked) return false;
                 if (!enable) _retryAfter = DateTime.MinValue;
                 return WriteProxy(enable, reasonPrefix);
             }
@@ -353,7 +534,8 @@ namespace AppExitRouter
                     string curPac = k.GetValue("AutoConfigURL") as string ?? "";
                     string curOverride = k.GetValue("ProxyOverride") as string ?? "";
 
-                    string effectiveOverride = string.IsNullOrWhiteSpace(curOverride) ? ProxyBypass : curOverride;
+                    bool overrideChanged;
+                    string effectiveOverride = MergeProxyOverride(curOverride, _cnGameDirect, out overrideChanged);
                     if (enable)
                     {
                         if (curEnable != 1)
@@ -375,6 +557,11 @@ namespace AppExitRouter
                         {
                             changed = true;
                             reasons.Add("恢复ProxyOverride");
+                        }
+                        if (overrideChanged)
+                        {
+                            changed = true;
+                            reasons.Add("同步国服游戏代理绕过列表");
                         }
                         if (!changed && !LanMatches())
                         {
