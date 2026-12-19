@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>IP出口稳定器（app-exit-router）— Windows 防风控固定 IP 与分软件网络调度客户端</title>
-  <meta name="description" content="IP出口稳定器是基于开源 Mihomo (Clash.Meta) 内核与 .NET 4.8 + WebView2 打造的 Windows 零依赖防风控固定 IP 与分软件网络调度客户端：兼容 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 及标准 Clash 订阅配置，按软件锁死不同国家出口 IP 绝不跳变，支持双通道同时使用多个 VPN 订阅、最高优先级网站直连白名单、单套组独立断连、可选双模式 TUN 与零断网一键更新。" />
-  <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.8.0" />
-  <meta property="og:description" content="Windows 零依赖防风控固定 IP 与分软件网络调度客户端，一键为 ChatGPT / Codex、Gemini / Antigravity 与浏览器锁死不同国家稳定出口。" />
+  <title>IP出口稳定器（app-exit-router）— Windows 与 macOS 分应用代理</title>
+  <meta name="description" content="按应用手动固定代理节点。Windows x64 支持订阅管理与可选 TUN，Mac 预览版提供本机分流入口，需要外部 Mihomo。" />
+  <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.9.0" />
+  <meta property="og:description" content="按应用手动固定代理节点。Windows x64 支持订阅管理与可选 TUN，Mac 预览版提供本机分流入口，需要外部 Mihomo。" />
   <meta property="og:image" content="https://aluoaction-ai.github.io/app-exit-router/app.png" />
   <meta property="og:type" content="website" />
   <link rel="icon" href="favicon.ico" />
@@ -770,7 +770,7 @@
       <a href="#top" class="brand">
         <img src="app.png" alt="IP出口稳定器图标" />
         <span>IP 出口稳定器</span>
-        <small id="nav-ver">v1.8.0</small>
+        <small id="nav-ver">v1.9.0</small>
       </a>
       <nav class="nav-links" aria-label="主导航">
         <a href="#preview">3 步操作流</a>
@@ -786,7 +786,7 @@
           <button type="button" class="theme-opt" data-theme-set="dark" aria-pressed="true">深色</button>
         </div>
         <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" id="nav-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">立即下载</a>
+        <a class="btn btn-primary btn-sm" id="nav-dl" href="#download">选择平台</a>
       </div>
     </div>
   </header>
@@ -796,28 +796,22 @@
     <section class="hero container">
       <div class="hero-badge">
         <span class="dot-ok"></span>
-        <span id="hero-badge-text">v1.8.0 正式版 · 161 项隔离测试通过 · Windows x64 · MIT 开源免费</span>
+        <span id="hero-badge-text">v1.9.0 · Windows x64 正式版 · Mac Apple Silicon 预览版</span>
       </div>
-      <h1>
-        让不同软件<span class="grad-text">锁死不同国家出口 IP</span>，<br />
-        防风控、不跳 IP、零依赖开箱即用
-      </h1>
-      <p class="hero-sub">
-        专为多账号 AI 创作者与开发者打造的 Windows 分软件网络调度客户端。基于开源 <strong>Mihomo (Clash.Meta)</strong> 代理内核与 <strong>C# (.NET 4.8) + Edge WebView2</strong> 轻量封装，无需开 TUN、无需装 Python，兼容 Clash Verge Rev / FlClash / Mihomo Party 等开源客户端配置与标准 Clash 订阅，支持双通道同时挂载多个自备 VPN 订阅，一键让 ChatGPT / Codex 锁死美国、Gemini / Antigravity 锁死日本、国内网站极速直连。
-      </p>
+      <h1>为不同应用<span class="grad-text">固定代理节点</span></h1>
+      <p class="hero-sub">给浏览器、ChatGPT 和 Gemini 分别选定出口。Windows 版内置 Mihomo，支持双通道订阅与可选 TUN。Mac 预览版使用独立本机入口，需自备 Mihomo 并手动设置客户端代理。</p>
       <div class="hero-cta">
-        <a class="btn btn-primary btn-lg" id="hero-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">
+        <a class="btn btn-primary btn-lg" id="hero-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IP.-Setup-v1.9.0.exe">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          <span id="hero-dl-label">下载 Windows 安装包（v1.8.0 · 30.9 MB）</span>
+          <span id="hero-dl-label">下载 Windows 安装包（v1.9.0 · 30.9 MB）</span>
         </a>
-        <a class="btn btn-lg" href="#quickstart">3 步快速上手</a>
-        <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">全部发行版 (12)</a>
+        <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IPExitStabilizer-macOS-arm64-v1.9.0.zip">下载 Mac 预览版（Apple Silicon）</a>
+        <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">全部发行版</a>
       </div>
       <div class="hero-stats">
-        <span>✓ 内置开源 Mihomo (Clash.Meta) 内核</span>
-        <span>✓ .NET 4.8 + WebView2 轻量桌面壳</span>
-        <span>✓ 节点失效自动拦截 · 绝不跨国跳 IP</span>
-        <span>✓ 纯工具无广告 · 不内置任何商业 VPN</span>
+        <span>Windows · 夸克已加入浏览器组</span>
+        <span>Mac · macOS 13+，临时签名，未公证</span>
+        <a href="https://github.com/aluoaction-ai/app-exit-router/blob/v1.9.0/macos/README.md">Mac 使用指南 ↗</a>
       </div>
     </section>
 
@@ -825,7 +819,7 @@
     <section class="block container" id="preview">
       <div class="sec-head">
         <span class="sec-kicker">Interactive Console</span>
-        <h2>清晰递进的 01 → 02 → 03 操作流，点选体验核心逻辑</h2>
+        <h2>Windows 版交互演示</h2>
         <p>界面采用 Codex 风格亮暗双主题与高辨识度红/绿/蓝/琥珀状态灯，一眼看清每款软件正走哪个国家、哪个节点。</p>
       </div>
 
@@ -840,7 +834,7 @@
           <div class="app-brand">
             <img src="app.png" alt="" />
             <div>
-              <div>IP出口稳定器 <span class="pill blue" style="margin-left:4px;">v1.8.0</span></div>
+              <div>IP出口稳定器 <span class="pill blue" style="margin-left:4px;">v1.9.0</span></div>
               <div style="font-size:11.5px;color:var(--green-text);font-weight:600;margin-top:2px;">● 固定网络守护中 · 127.0.0.1:7891 · ↓ 4.8 MB/s ↑ 620 KB/s</div>
             </div>
           </div>
@@ -974,8 +968,8 @@
     <section class="block container" id="features">
       <div class="sec-head">
         <span class="sec-kicker">Core Features</span>
-        <h2>六大核心能力，覆盖从入门到重度多账号场景</h2>
-        <p>历经 12 个版本迭代与 161 项自动化隔离测试，每一条规则都以「稳、准、不串 IP」为第一准则。</p>
+        <h2>Windows 版核心功能</h2>
+        <p>Windows v1.9.0 隔离测试通过 216 项检查。固定节点无法保证上游公网地址不变。</p>
       </div>
       <div class="feature-grid">
         <article class="feat-card">
@@ -996,7 +990,7 @@
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
           </div>
           <h3>多 VPN 自动发现 & 双通道并联热切</h3>
-          <p>内置开源 Mihomo (Clash.Meta) 内核免开原客户端，自动扫描 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 本地配置并支持主流协议节点（VLESS+REALITY / Trojan / VMess / SS / Hysteria2）。v1.8.0 支持双通道同时使用多个 VPN 订阅并联选节点与一键「切为主力」。</p>
+          <p>内置开源 Mihomo (Clash.Meta) 内核免开原客户端，自动扫描 Clash Verge Rev、Clash for Windows、FlClash、Mihomo Party 本地配置并支持主流协议节点（VLESS+REALITY / Trojan / VMess / SS / Hysteria2）。v1.9.0 支持双通道同时使用多个 VPN 订阅并联选节点与一键「切为主力」。</p>
           <div class="tag-row">
             <span class="tag">双通道多 VPN 订阅</span>
             <span class="tag">多协议原生解析</span>
@@ -1052,7 +1046,7 @@
           <div class="tag-row">
             <span class="tag">30.9 MB 零依赖</span>
             <span class="tag">旧订阅防误删清理</span>
-            <span class="tag">161 项自动化验证</span>
+            <span class="tag">216 项自动化验证</span>
           </div>
         </article>
       </div>
@@ -1119,7 +1113,7 @@
     <section class="block container" id="quickstart">
       <div class="sec-head">
         <span class="sec-kicker">3-Step Onboarding</span>
-        <h2>小白 3 步快速上手，2 分钟锁定稳定出口</h2>
+        <h2>Windows 版快速上手</h2>
         <p>无需手写任何配置文件，安装启动即可自动扫描本机已有 VPN 与节点。</p>
       </div>
       <div class="qs-grid">
@@ -1128,7 +1122,7 @@
             <div class="step-num">1</div>
             <div>
               <h4>下载运行安装向导（30.9 MB）</h4>
-              <p>下载下方 <code>IP.-Setup-v1.8.0.exe</code>，双击安装（升级自动沿用原目录，保留全部规则；建议勾选「创建桌面快捷方式」与「开机自启并最小化到托盘」）。</p>
+              <p>下载下方 <code>IP.-Setup-v1.9.0.exe</code>，双击安装（升级自动沿用原目录，保留全部规则；建议勾选「创建桌面快捷方式」与「开机自启并最小化到托盘」）。</p>
             </div>
           </div>
           <div class="step-item">
@@ -1183,41 +1177,29 @@
     <section class="block container" id="download">
       <div class="sec-head">
         <span class="sec-kicker">Official Releases</span>
-        <h2>正式版本下载与 SHA-256 校验</h2>
-        <p>内置「检查更新」功能，后续版本可在软件右上角一键零断网升级。</p>
+        <h2>选择平台与校验安装包</h2>
+        <p>Windows 支持应用内检查更新。Mac 预览版需手动下载，暂未验证真实订阅和长期运行。</p>
       </div>
 
       <div class="release-grid">
-        <!-- v1.8.0 -->
         <article class="card card-highlight">
-          <div class="rel-head">
-            <div>
-              <h3 class="rel-title">v1.8.0 · VPN 双通道多订阅 & 通道热刷新</h3>
-              <span style="font-size:12.5px;color:var(--muted);">发布日期：2026-12-16 · Windows x64 · 161 项隔离测试通过</span>
-            </div>
-            <span class="pill green">最新正式版 Latest</span>
-          </div>
+          <h3 class="rel-title">Windows x64 · v1.9.0</h3>
           <ul class="rel-bullets">
-            <li><strong>双通道支持使用多个 VPN 订阅：</strong>偏好设置开启「VPN 双通道与订阅」后，可同时挂载「通道 1（主力）」与「通道 2（备用 / 省流）」两套不同 VPN 订阅，到期一键「切为主力」无感衔接。</li>
-            <li><strong>跨订阅同国节点并联 & 严格隔离：</strong>多个 VPN 订阅的同国家节点自动并联注入对应套组下拉列表，方便 AI 专线用高速订阅、浏览器用大流量订阅，各套组严格隔离绝不串线。</li>
-            <li><strong>刷新通道与节点：</strong>本地客户端更新订阅后一键热重载最新节点，保持当前固定 IP 绝不跳变。</li>
-            <li><strong>白名单智能提取根域名 + 好友分享卡片：</strong>粘贴 <code>www.</code> 网址自动覆盖主站与全部 API 子域名；检查更新窗口支持一键复制分享文案。</li>
+            <li>浏览器组新增夸克，升级保留已有自定义线路。夸克网盘不作为浏览器处理。</li>
+            <li>内置 Mihomo，支持双通道、可选 TUN 和国内游戏直连保护。</li>
           </ul>
-          <div class="dl-actions">
-            <a class="btn btn-primary" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.8.0/IP.-Setup-v1.8.0.exe">⬇️ 下载安装包 IP.-Setup-v1.8.0.exe (30.9 MB)</a>
-            <a class="btn" href="https://github.com/aluoaction-ai/app-exit-router/releases/tag/v1.8.0" target="_blank" rel="noopener">查看 Release 详情</a>
-          </div>
-          <details class="hash-details">
-            <summary>查看 v1.8.0 SHA-256 校验值与校验命令</summary>
-            <div class="hash-row mono">
-              <div><strong>IP.-Setup-v1.8.0.exe:</strong><br/>6f26a49de6376693f720383c165f7300d841baf1aab3a11f486f369315c85ce4</div>
-              <div>
-                <button type="button" class="btn btn-sm" data-copy="certutil -hashfile IP.-Setup-v1.8.0.exe SHA256">复制 SHA-256 校验命令</button>
-              </div>
-            </div>
-          </details>
+          <div class="dl-actions"><a class="btn btn-primary" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IP.-Setup-v1.9.0.exe">下载 Windows 安装包</a><a class="btn" href="#quickstart">Windows 使用指南</a></div>
+          <details><summary>Windows SHA-256</summary><code style="overflow-wrap:anywhere">d4905990066312f53e086340df67a2ed947bd1b032b8096532afc03c8c6ce193</code></details>
         </article>
-
+        <article class="card card-highlight">
+          <h3 class="rel-title">Mac Apple Silicon · v1.9.0 预览版</h3>
+          <ul class="rel-bullets">
+            <li>四组手动选线，支持 HTTP 和 SOCKS5 本机入口。需另备 Mihomo，导入 YAML 依赖系统 Ruby。</li>
+            <li>不自动接管系统网络，不含 TUN、双通道和自动更新。应用未获 Apple 公证，系统可能阻止运行。</li>
+          </ul>
+          <div class="dl-actions"><a class="btn btn-primary" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IPExitStabilizer-macOS-arm64-v1.9.0.zip">下载 Mac ZIP</a><a class="btn" href="https://github.com/aluoaction-ai/app-exit-router/blob/v1.9.0/macos/README.md">Mac 使用指南</a></div>
+          <details><summary>Mac SHA-256</summary><code style="overflow-wrap:anywhere">8c94ea3e6602e8208bc3d98c135aed431bd94b07d7510863e2594f49f2fc0364</code></details>
+        </article>
         <!-- Recent History -->
         <article class="card">
           <div class="rel-head">
@@ -1236,7 +1218,7 @@
           <div class="dl-actions">
             <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.7.0/IP.-Setup-v1.7.0.exe">v1.7.0 安装包</a>
             <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.6.2/IP.-Setup-v1.6.2.exe">v1.6.2 安装包</a>
-            <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">查看全部 12 个版本 →</a>
+            <a class="btn btn-sm" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">查看全部版本 →</a>
           </div>
           <details class="hash-details">
             <summary>查看 v1.7.0 / v1.6.2 SHA-256</summary>
@@ -1310,7 +1292,7 @@
         <img src="app.png" width="32" height="32" style="border-radius:8px;" alt="IP出口稳定器" />
         <div>
           <strong style="color:var(--text);">IP 出口稳定器（app-exit-router）</strong><br />
-          <span>开源 MIT 协议 · Windows x64 防风控固定 IP 与分软件调度客户端</span>
+          <span>开源 MIT 协议 · Windows x64 与 macOS Apple Silicon</span>
         </div>
       </div>
       <div class="foot-links">
@@ -1400,9 +1382,9 @@
           const heroLabel = document.getElementById('hero-dl-label');
           const navDl = document.getElementById('nav-dl');
           if (navVer) navVer.textContent = ver;
-          if (badge) badge.textContent = ver + ' 正式版 · 161 项隔离测试通过 · Windows x64 · MIT 开源免费';
+          if (badge) badge.textContent = ver + ' · Windows x64 正式版 · Mac Apple Silicon 预览版';
           if (heroDl) heroDl.href = exe.browser_download_url;
-          if (navDl) navDl.href = exe.browser_download_url;
+
           if (heroLabel) heroLabel.textContent = '下载 Windows 安装包（' + ver + ' · ' + mb + ' MB）';
         })
         .catch(() => {});
