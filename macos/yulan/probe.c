@@ -19,15 +19,15 @@ int main(int argc, char **argv) {
     if (argc != 3) return 2;
     int port = atoi(argv[1]);
     if (port < 1024 || port > 65535) return 2;
-    const char *url = !strcmp(argv[2],"4") ? "https://ipinfo.io/json" :
-                      !strcmp(argv[2],"6") ? "https://v6.ipinfo.io/json" : NULL;
-    if (!url) return 2;
+    if (strcmp(argv[2],"4")) return 2;
+    const char *url = "https://ipinfo.io/json";
     alarm(15);
     char proxy[48];
     snprintf(proxy,sizeof(proxy),"http://127.0.0.1:%d",port);
     CURL *c = curl_easy_init();
     if (!c) return 3;
     if (curl_easy_setopt(c,CURLOPT_URL,url) ||
+        curl_easy_setopt(c,CURLOPT_IPRESOLVE,CURL_IPRESOLVE_V4) ||
         curl_easy_setopt(c,CURLOPT_PROXY,proxy) ||
         curl_easy_setopt(c,CURLOPT_NOPROXY,"") ||
         curl_easy_setopt(c,CURLOPT_TIMEOUT,8L) ||

@@ -23,6 +23,11 @@ extension Relay {
                 guard let line=header.range(of:Data([13,10])),
                       let request=String(data:header[..<line.lowerBound],encoding:.ascii),
                       request.hasSuffix(" HTTP/1.1") || request.hasSuffix(" HTTP/1.0") else {fail();return}
+                let pieces=request.split(separator:" ")
+                guard pieces.count==3 else {fail();return}
+                let target=String(pieces[1])
+                let uri=URLComponents(string:pieces[0]=="CONNECT" ? "https://"+target : target)
+                guard let host=uri?.host, !host.contains(":"), !host.contains("[") else {fail();return}
                 let token=Data((user+":"+password).utf8).base64EncodedString()
                 var data=Data((request+"\r\nProxy-Authorization: Basic "+token+"\r\n").utf8)
                 for field in header[line.upperBound...].split(separator:10) {
@@ -57,9 +62,20 @@ extension Relay {
                                 read(b,2){ result in
                                     guard result==Data([1,0]) else {fail();return}
                                     send(a,Data([5,0])) {
-                                        read(a,3) { command in
-                                            guard command == Data([5,1,0]) else {fail();return}
-                                            send(b,command,start)
+                                        read(a,4) { command in
+                                            guard command.prefix(3) == Data([5,1,0]) else {fail();return}
+                                            switch command[3] {
+                                            case 1: send(b,command,start)
+                                            case 3:
+                                                read(a,1) { length in
+                                                    guard length[0] > 0 else { fail();return }
+                                                    read(a,Int(length[0])) { domain in
+                                                        guard !domain.contains(58),!domain.contains(91) else {fail();return}
+                                                        send(b,command + length + domain,start)
+                                                    }
+                                                }
+                                            default: fail()
+                                            }
                                         }
                                     }
                                 }

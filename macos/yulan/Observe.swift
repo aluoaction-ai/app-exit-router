@@ -18,7 +18,7 @@ struct Observation {
   var guarded: Bool { tun && pathOK && mode == "规则" && manual.allSatisfy { $0 } }
   var capable: Bool { guarded && ready.count == 4 && !seal.isEmpty }
   var warning: String? {
-    if !guarded { return "警告 · 双栈路由、TUN、系统代理或固定规则异常" }
+    if !guarded { return "警告 ·  IPv4 路由、TUN、系统代理或固定规则异常" }
     if direct + stale + automatic > 0 { return "警告 · 发现直连、旧路径或自动策略" }
     if !rejected.isEmpty { return "警告 · 部分应用组正在拒绝连接" }
     return nil

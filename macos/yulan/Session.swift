@@ -45,6 +45,9 @@ func verifyCore(_ core: String) throws {
 
 final class Session {
   let engine = Engine(), monitor = NWPathMonitor()
+  var replacements = [Int:(Engine, Plan)]()
+  var countryDraft = [Int:String]()
+  var hotBusy = false
   var profile = Profile(), catalogs = [[String: Node](), [String: Node]()]
   var sourceURLs = [URL?](repeating: nil, count: 2)
   var sources = [Subscription]()
@@ -74,7 +77,7 @@ final class Session {
       !takeoverInUse, plan == nil, !starting, !switching, denied.isEmpty
     else { failStart("日本接管前置条件不满足，未更改网络"); return }
     japanDeadline = ContinuousClock.now.advanced(by: .seconds(90))
-    log("正在复核日本双栈线路 · 本次启动有效")
+    log("正在复核日本 IPv4 线路 · 本次启动有效")
   }
   func checkJapanOnce() {
     guard let until = japanDeadline else { return }
@@ -90,7 +93,7 @@ final class Session {
     japanDeadline = nil
     guard armed, alert == nil, external.count == 4, external == profile.externalBaseline,
       path?.status == .satisfied else {
-      failStart("原线路双栈核验未通过，未切换网络")
+      failStart("原线路 IPv4 核验未通过，未切换网络")
       return
     }
     do { _ = try handle("/api/toggle", ["mode": "japan", "enable": "1"]) }
@@ -220,6 +223,10 @@ final class Session {
     checking = false
     plan = nil
     engine.stop()
+    hotBusy = false
+    countryDraft.removeAll()
+    for (child,_) in replacements.values { child.stop() }
+    replacements.removeAll()
     if rollback {
       installing = true
       defer { installing = false }
@@ -266,7 +273,7 @@ final class Session {
       stop("警告 · 系统代理被更改，已停止入口")
       return
     }
-    if engine.child?.isRunning != true || !engine.relay.ready
+    if replacements.values.contains(where:{ $0.0.child?.isRunning != true }) || engine.child?.isRunning != true || !engine.relay.ready
       || (live && !pendingFirst && !engine.relay.flowing)
     {
       stop("内核或验证失效 · 已停止入口")
@@ -288,17 +295,18 @@ final class Session {
     epoch = UUID()
     verify()
   }
-  // Clone only the current verified dual-stack Japanese binding. No automatic fallback.
+  // Clone only the current verified IPv4 Japanese binding. No automatic fallback.
   func useCurrentJapan() throws {
     guard armed, let jp = liveNode(0), let raw = nodes[jp], Market.code(jp) == "JP",
-      let exit = profile.externalBaseline?[groups[0]], exit.v4.country == "JP",
-      exit.v6.country == "JP"
-    else { throw Problem("当前日本双栈线路不可用") }
+      let exit = profile.externalBaseline?[groups[0]], exit.v4.country == "JP"
+    else { throw Problem("当前日本 IPv4 线路不可用") }
     var locks = profile.countries ?? [:]
     let pin = try Binding(jp, raw)
     for i in 0..<3 {
+      if let old = lock(i), old != "JP" { try requireClosed(i) }
       profile.pins[i] = pin
       profile.expected[groups[i]] = exit
+      profile.manualRebind?[groups[i]] = nil
       locks[groups[i]] = "JP"
     }
     profile.countries = locks
@@ -356,13 +364,14 @@ final class Session {
     checking = true
     let stamp = epoch
     let ids = enabled
+    let overrides = replacements.mapValues { $0.1 }
     let own = takeover.pending
     let staging = handoff != nil && !own
     if !live { log("正在启动 · 自动检查已选线路") }
     DispatchQueue.global().async { [weak self] in
       let result = Result {
         if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
-        let sample = try probe(plan, ids)
+        let sample = try probe(plan, ids, overrides: overrides)
         if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
         return sample
       }
@@ -384,7 +393,7 @@ final class Session {
     guard
       actual.allSatisfy({ id, pair in
         guard let country = profile.countries?[id] else { return true }
-        return pair.v4.country == country && pair.v6.country == country
+        return pair.v4.country == country
       })
     else {
       stop("实测出口不符合锁定地区 · 已停止入口")
@@ -393,8 +402,25 @@ final class Session {
     self.measured = actual
     let known = ids.contains(groups[3]) ? profile.expected : profile.independent.expected
     if !known.isEmpty && !matches(known, actual, ids) {
-      self.stop("出口不匹配 · 已停止，需手动核实并重设锁")
-      return
+      let changes = groups.indices.prefix(3).filter { ids.contains(groups[$0]) && actual[groups[$0]] != known[groups[$0]] }
+      guard !live, !changes.isEmpty, changes.allSatisfy({ i in
+        guard let pin = profile.pins[i] else { return false }
+        return profile.manualRebind?[groups[i]] == pin.identity
+      }) else { stop("出口不匹配 · 已停止，需手动核实并重设锁"); return }
+      let detail = changes.map { labels[$0] + " · " + (actual[groups[$0]]?.display ?? "") }
+      guard ask("确认手选节点的新 IPv4？", detail.joined(separator:"\n") + "\n仅更新以上手选组。"),
+        stamp == epoch, plan != nil else {
+        if stamp == epoch { stop("已取消更新出口") }
+        return
+      }
+      var next = profile
+      next.expected = actual
+      next.manualRebind = nil
+      do { try persist(next) } catch { stop("保存手选出口失败"); return }
+    } else if !live && profile.manualRebind?.isEmpty == false {
+      var next = profile
+      next.manualRebind = nil
+      do { try persist(next) } catch { stop("无法完成手动绑定"); return }
     }
     if !self.live {
       if known.isEmpty, let view = observation, view.tun, let baseline = profile.externalBaseline {
@@ -419,6 +445,8 @@ final class Session {
           invalidateExternal()
           observation = nil
         } catch {
+          // install already attempted its own rollback. Never prompt twice.
+          handoff = nil
           stop((error as? Problem)?.errorDescription ?? "接管失败，入口已停止")
           return
         }
@@ -552,7 +580,7 @@ final class Session {
         if !measured.confirmed.isEmpty && self.armed {
           self.latch(measured.confirmed)
         } else {
-          self.log(self.alert ?? (baseline == nil ? "探针已完成 · 等待确认基准" : "四组双栈出口符合基准"))
+          self.log(self.alert ?? (baseline == nil ? "探针已完成 · 等待确认基准" : "四组 IPv4 出口符合基准"))
         }
       }
     }
@@ -643,7 +671,7 @@ final class Session {
         if self.alert != prior || last?.guarded != result?.guarded
           || (last == nil && result == nil && self.events.isEmpty && self.autoProbe)
         {
-          self.log(self.alert ?? (self.armed ? "固定策略已核实 · 等待双栈核验" : "请核查当前代理状态"))
+          self.log(self.alert ?? (self.armed ? "固定策略已核实 · 等待 IPv4 核验" : "请核查当前代理状态"))
           self.writeHealth()
         }
       }

@@ -1,7 +1,7 @@
 import Foundation
 
 func systemRoutesMatch(_ device: String) -> Bool {
-  for ip in ["1.1.1.1", "200.1.1.1", "2606:4700:4700::1111"] {
+  for ip in ["1.1.1.1", "200.1.1.1"] {
     let task = Process()
     let pipe = Pipe()
     task.executableURL = URL(fileURLWithPath: "/sbin/route")
@@ -40,9 +40,8 @@ struct Round {
         return sample
       }
       let v4 = test(AF_INET, baseline?[id]?.v4)
-      let v6 = test(AF_INET6, baseline?[id]?.v6)
-      if let v4, let v6 {
-        result.samples[id] = ExitPair(v4: v4, v6: v6)
+      if let v4 {
+        result.samples[id] = ExitPair(v4: v4)
       } else {
         result.incomplete.insert(i)
       }

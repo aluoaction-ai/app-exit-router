@@ -154,21 +154,30 @@ function installMacAdapter() {
   // Preserve the native WebKit pop-up and its options across background polls.
   const createCards=renderRouteCards;
   renderRouteCards=()=>{if(!el('routesGrid').querySelector('.route-card .card-country-sel'))createCards();};
-  const saving=new Set();
+  let saving=null;
+  const locked=d=>!!(saving||intent||d.hot_busy||d.busy||d.starting);
   async function saveLine(id,path,body,message){
-    if(saving.has(id))return;
-    saving.add(id);
-    const cardIndex=latestStatus.route_lines.findIndex(l=>l.id===id);
-    document.querySelectorAll('.route-card')[cardIndex]?.querySelectorAll('select').forEach(m=>m.disabled=true);
+    const d=latestStatus,line=d?.route_lines.find(l=>l.id===id);
+    const allowed=path==='clear-stall'?d?.active&&line?.can_clear:
+      !d?.active||(path==='select'?line?.can_switch:line?.can_country);
+    if(!line||locked(d)||!allowed)return;
+    saving=id;
+    document.querySelectorAll('.route-card select, .route-card button').forEach(m=>m.disabled=true);
+    if(d.active&&path==='select')showToast('正在核验 IPv4，请在本机确认新出口。');
     try{
       const data=await (await request('/api/'+path,{body:JSON.stringify(body)})).json();
-      showToast(data.ok?message:data.error);
-    }catch{showToast('保存失败，请核对当前选择');}
-    finally{saving.delete(id);await refresh();}
+      showToast(data.ok?message:(data.error||'操作失败，请核对当前线路'));
+    }catch{showToast('未收到本机响应，请核对当前线路');}
+    finally{
+      if(d.active&&path==='select')chosenSlot.delete(JSON.stringify([id,line.country,d.source_ids]));
+      saving=null;
+      await refresh();
+    }
   }
   changeLineCountry=(id,name,country)=>saveLine(id,'route-lines',{action:'update',id,country},
-    '已锁定地区，请选择同国固定节点。现网未切换。');
-  selectNode=(group,node)=>saveLine(group,'select',{group,node},'已保存固定节点。打开代理后使用，现网未切换。');
+    latestStatus.active?'已更新国家选择，当前出口保持不变。':'已锁定地区，请选择同国固定节点。现网未切换。');
+  selectNode=(group,node)=>saveLine(group,'select',{group,node},latestStatus.active?
+    '已提交切换。 IPv4 核验并在本机确认后生效，失败保留原节点。':'已保存固定节点。打开代理后使用，现网未切换。');
   function updateMenu(menu,items,value,disabled){
     const sig=JSON.stringify(items);
     if(menu.dataset.options!==sig){
@@ -269,7 +278,7 @@ function installMacAdapter() {
   el('repoFooter').parentElement.before(localButton);
   toggle.disabled=true;
   el('btnProbe').textContent='核验出口';
-  el('btnProbe').title='经已选通道验证双栈地址和 ASN';
+  el('btnProbe').title='经已选通道验证 IPv4 地址和 ASN';
   el('kpiSource').parentElement.removeAttribute('onclick');
   el('kpiSource').parentElement.removeAttribute('title');
   el('kpiSource').parentElement.classList.remove('clickable');
@@ -358,14 +367,14 @@ function installMacAdapter() {
     resident.textContent=(d.supervised?'后台守护中':d.settings.auto_start?'已设自启':'自启未开启')+' · '+(d.watching?'内核在线':'内核待确认');
     resident.title='守护只负责重启稳定器，Clash 退出时存在直连风险。点击查看登录设置。';
     reveal.textContent=showIP?'隐藏地址':'查看地址';
-    detail.textContent=d.periodic?(d.sampling?'正在核验双栈出口':('已完成 '+d.rounds+' 轮 · '+(d.next_check>0?d.next_check+' 秒后复查':'等待网络就绪'))):'定期核验已暂停';
+    detail.textContent=d.periodic?(d.sampling?'正在核验 IPv4 出口':('已完成 '+d.rounds+' 轮 · '+(d.next_check>0?d.next_check+' 秒后复查':'等待网络就绪'))):'定期核验已暂停';
     if(!d.clash_tun)detail.textContent=d.active?'独立入口 · 每轮完成 30 秒后复查':'等待网络就绪';
     baseline.textContent=d.bound?'重新确认出口基准':'确认出口基准';
     baseline.disabled=!d.observed_at||d.sampling;
     periodic.textContent=d.periodic?'停止周期核验':'启用 5 分钟核验';
     periodic.disabled=!d.bound && !d.periodic;
     el('btnProbe').disabled=d.sampling||(d.paused&&!d.guarded);
-    el('btnProbe').title=d.clash_tun?'每组使用独立测试进程通过 Clash 向 IPinfo 查询 IPv4 与 IPv6。核对对应组的实际策略链。':'经已选通道验证双栈地址和 ASN';
+    el('btnProbe').title=d.clash_tun?'每组使用独立测试进程通过 Clash 向 IPinfo 查询 IPv4。核对对应组的实际策略链。':'经已选通道验证 IPv4 地址和 ASN';
     set('btnProbe',d.sampling?'核验中…':'核验出口');
     if(d.clash_tun){
       set('kpiLastHijack',d.armed?'变更复核后阻断异常组':d.bound?'已记录基准 · 仅告警':'未绑定公网地址');
@@ -386,7 +395,18 @@ function installMacAdapter() {
       const fields=card.querySelectorAll('.inline-field');
       if(fields.length!==2)return;
       const country=card.querySelector('.card-country-sel'),sel=card.querySelector('.card-node-sel');
-      if(saving.has(line.id))return;
+      if(saving===line.id)return;
+      const busy=locked(d);
+      const canSwitch=!busy&&(!d.active||line.can_switch);
+      const pending=d.active&&line.pending_country;
+      const clear=card.querySelector('.rc-controls button');
+      if(clear){
+        clear.style.setProperty('display',d.active?'inline-flex':'none','important');
+        clear.disabled=busy||!d.active||!line.can_clear;
+        clear.title='仅断开本组旧连接，不切换节点';
+        clear.setAttribute('aria-label',line.name+'清卡顿');
+        clear.onclick=()=>saveLine(line.id,'clear-stall',{id:line.id},'已清理本组旧连接，节点不变。');
+      }
       const key=JSON.stringify([line.id,line.country,d.source_ids]);
       const row=country.parentElement;
       let flag=row.querySelector('.flag');
@@ -400,9 +420,9 @@ function installMacAdapter() {
         flag.innerHTML=line.country?flagSvg(line.country):'';
         flag.dataset.code=line.country;
       }
-      fieldLabel(fields[0],'① 锁定出口国家',line.country?'已锁定 · '+line.country_name:'选中即锁定');
+      fieldLabel(fields[0],'① 锁定出口国家',pending?'待选节点':line.country?'已锁定 · '+line.country_name:'选中即锁定');
       updateMenu(country,[['选择国家或地区','',true],...d.countries.map(c=>[c.name+' ('+c.code+') · '+c.count+' 节点',c.code,!c.count])],
-        line.country,d.active||!d.countries.some(c=>c.count));
+        line.country,busy||((d.active||line.country)&&!line.can_country)||!d.countries.some(c=>c.count));
       let slotBox=card.querySelector('.channel-lock'),slot='';
       if(d.dual){
         if(!slotBox){
@@ -414,21 +434,21 @@ function installMacAdapter() {
         }
         const menu=slotBox.querySelector('select');
         menu.onchange=()=>{chosenSlot.set(key,menu.value);refresh();};
-        const preferred=chosenSlot.get(key)||line.node.split(' · ')[0];
+        const preferred=chosenSlot.get(key)||(line.node||'').split(' · ')[0];
         slot=['1','2'].find(x=>x===preferred&&line.options.some(n=>n.startsWith(x+' · ')))||'';
         const items=['1','2'].map(num=>{
           const count=line.options.filter(n=>n.startsWith(num+' · ')).length;
           const src=d.subscriptions.find(x=>x.id===d.source_ids[Number(num)-1]);
           return ['通道 '+num+' · '+(src?.title||'订阅')+' · '+count+' 节点',num,!count];
         });
-        updateMenu(menu,[[line.country?'请选择通道':'请先选择国家','',true],...items],slot,!line.country||d.active);
+        updateMenu(menu,[[line.country?'请选择通道':'请先选择国家','',true],...items],slot,!line.country||!canSwitch);
         fieldLabel(slotBox,'② 选择通道',slot?'通道 '+slot:'');
       }else{slotBox?.remove();chosenSlot.clear();}
       const options=line.options.filter(n=>!d.dual||n.startsWith(slot+' · '));
       const hint=!line.country?'请先在上方选择国家':d.dual&&!slot?'请先选择通道':line.missing?'原节点已变化，请重新确认':options.length?'请选择固定节点':'该地区暂无节点';
       const selected=options.includes(line.node)?line.node:'';
       updateMenu(sel,[[hint,'',true],...options.map(n=>[(n===selected?'✓ ':'')+n.slice(4),n])],
-        selected,d.active||!options.length);
+        selected,!canSwitch||!options.length);
       fieldLabel(fields[1],(d.dual?'③':'②')+' 同国固定节点',selected?'已保存':options.length+' 个可选');
       let report=card.querySelector('.mac-report');
       if(!report){
@@ -442,7 +462,7 @@ function installMacAdapter() {
       const badge=card.querySelector('.latency-pill');
       const live=d.clash_tun;
       const match=live?checked&&d.guarded&&!blocked:line.ok;
-      badge.textContent=live?(blocked?'已阻断':!d.guard_groups[i]?'待核查':match?'双栈一致':line.clash_sample==='未核验'?'待核验':d.bound?'请核查':'待确认'):line.missing?'待重选':!line.preset?'待配置':line.ok?'已核验':'待启动';
+      badge.textContent=live?(blocked?'已阻断':!d.guard_groups[i]?'待核查':match?' IPv4 一致':line.clash_sample==='未核验'?'待核验':d.bound?'请核查':'待确认'):line.missing?'待重选':!line.preset?'待配置':line.ok?'已核验':'待启动';
       badge.className='latency-pill'+(blocked?' bad':match?'':' slow');
       card.className='route-card'+(blocked?' state-bad':match?'':' state-idle');
       const state=live?'当前出口 · '+(line.actual_country||'待核验')+'　'+(d.guard_counts[i]||0)+' 条连接\n'+
@@ -452,10 +472,17 @@ function installMacAdapter() {
       const region=code=>d.countries.find(c=>c.code===code)?.name||({JP:'日本',HK:'香港'}[code])||code;
       const mismatch=live&&line.country&&line.actual_country&&line.country!==line.actual_country;
       report.textContent=(mismatch?'预设 '+line.country_name+' · 现网仍为 '+region(line.actual_country)+'\n':'')+(line.preset && !selected && !line.missing?'已保存 · '+line.node+'\n':'')+state+(line.missing?'\n原预设缺失或身份变化，需手动确认':'');
-      if(blocked||line.preset||line.country){
+      if(pending)report.textContent=state;
+      if(d.active){
+        report.textContent+='\n'+(d.hot_busy?'正在处理线路变更，请留意本机确认提示。':
+          pending?'当前出口保持不变。请选择新国家的节点，或选回原国家取消。':
+          !line.can_country?'完全退出本组软件后可更换国家。':'更换国家后，请再选固定节点。');
+        if(line.can_switch&&!d.hot_busy)report.textContent+='\n手选节点后将核验 IPv4。本机确认后切换，失败保留原节点。';
+      }else if(blocked||line.preset||line.country){
+        if(line.country&&!line.can_country)report.textContent+='\n完全退出本组软件后可更换国家。同国节点可直接手选。';
         const b=button(blocked?'恢复原固定节点…':'清除预设',()=>action(blocked?'external/recover?index='+i:'clear-pin?group='+encodeURIComponent(line.id)));
         b.style.setProperty('display','flex','important');
-        b.disabled=d.active||(blocked&&(!d.armed||d.sampling));
+        b.disabled=busy||(blocked&&(!d.armed||d.sampling));
         report.append(b);
       }
     });

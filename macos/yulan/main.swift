@@ -370,6 +370,34 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     const loaded=await (await request('/api/fixture/reopen')).json();
     await refresh();
     assert(loaded.ok&&!latestStatus.local_apps[0].enabled&&latestStatus.route_lines.every((l,i)=>l.preset&&l.country==='JP'&&cards[i].querySelector('.card-node-sel').value===l.node),'reload');
+    const sent=[];
+    let blockedCountry=true;
+    request=async(url,opts={})=>{
+      if(['/api/select','/api/clear-stall','/api/route-lines'].includes(url)){
+        sent.push([url,JSON.parse(opts.body)]);
+        return {ok:true,json:async()=>({ok:true})};
+      }
+      const response=await original(url,opts);
+      if(url!=='/api/status')return response;
+      const data=await response.json();
+      data.active=true;data.owned=true;data.paused=false;
+      data.route_lines.forEach(l=>{l.can_switch=true;l.can_clear=true;l.can_country=!blockedCountry;});
+      return {ok:true,json:async()=>data};
+    };
+    await refresh();
+    const first=cards[0],menu=first.querySelector('.card-node-sel'),large=first.querySelector('.card-country-sel');
+    const clear=first.querySelector('.rc-controls button');
+    assert(clear&&clear.offsetWidth&&!clear.disabled&&large.disabled&&!menu.disabled,'live controls');
+    clear.click();await until(()=>sent.length===1&&!menu.disabled);
+    assert(sent[0][0]==='/api/clear-stall'&&sent[0][1].id===latestStatus.route_lines[0].id,'scoped clear');
+    const alt=[...menu.options].find(o=>o.value&&o.value!==menu.value);
+    assert(alt,'second same-country node');
+    choose(menu,alt.value);await until(()=>sent.length===2&&!menu.disabled);
+    assert(sent[1][0]==='/api/select'&&sent[1][1].node===alt.value,'live selection');
+    blockedCountry=false;await refresh();
+    choose(large,'HK');await until(()=>sent.length===3);
+    assert(sent[2][0]==='/api/route-lines'&&sent[2][1].country==='HK','country after close');
+    request=original;await refresh();
     return true;
     """
   func capture() {
@@ -411,7 +439,7 @@ if CommandLine.arguments.contains("--check-pins") {
       do {
         let result = try probe(candidate, [id])
         guard let pair = result[id], let cc = test.profile.countries?[id] else { continue }
-        let region = pair.v4.country == cc && pair.v6.country == cc
+        let region = pair.v4.country == cc
         print(
           "probe", id, "country matches", region, "same as fixed JP",
           test.profile.externalBaseline?[groups[0]] == pair)
@@ -465,7 +493,7 @@ if CommandLine.arguments.contains("--check-sources") {
     if CommandLine.arguments.contains("--verify-exits") {
       let real = try RouteProbe.check()
       let baseline = test.profile.externalBaseline
-      print("dual-stack matches", groups.filter { real[$0] == baseline?[$0] }.count)
+      print("IPv4 matches", groups.filter { real[$0] == baseline?[$0] }.count)
       guard baseline == real else { exit(3) }
       test.external = real
       let inventory = try VPNInventory.read()

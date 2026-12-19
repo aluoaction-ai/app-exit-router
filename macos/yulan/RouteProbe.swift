@@ -16,6 +16,7 @@ enum RouteProbe {
     return chain == [targets[index], Observation.names[index]]
   }
   static func measure(_ i: Int, _ baseline: Observation, _ family: Int32) throws -> Address {
+    guard family == AF_INET else { throw Problem("仅支持 IPv4") }
     let task = Process()
     let input = Pipe()
     let output = Pipe()
@@ -54,7 +55,7 @@ enum RouteProbe {
     var result = [String: ExitPair]()
     for i in fixtures.indices {
       result[groups[i]] = try ExitPair(
-        v4: measure(i, first, AF_INET), v6: measure(i, first, AF_INET6))
+        v4: measure(i, first, AF_INET))
     }
     let final = try Observation.sample()
     guard final.guarded, first.targets == final.targets, first.port == final.port else {

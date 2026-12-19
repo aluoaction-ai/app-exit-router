@@ -31,13 +31,14 @@ extension Session {
       .map { cc in
         ["code": cc, "name": Market.label(cc), "count": byCountry[cc]?.count ?? 0]
       }
+    let occupied = occupiedGroups()
     let lines: [Node] = groups.indices.prefix(3).map { i in
       let id = groups[i]
       let pin = profile.pins[i]
-      let country = lock(i) ?? ""
+      let country = countryDraft[i] ?? lock(i) ?? ""
       let choices = (byCountry[country] ?? []).map { $0.1 }.sorted()
       let current = liveNode(i)
-      let chosen = pin?.name ?? ""
+      let chosen = countryDraft[i] == nil ? (pin?.name ?? "") : ""
       let missing =
         pin.map { item in
           guard let raw = pool[item.name], let actual = try? Binding(item.name, raw) else {
@@ -50,6 +51,8 @@ extension Session {
       let locked = profile.expected[id]?.display ?? "未锁定"
       return [
         "id": id, "name": labels[i], "builtin": true,
+        "can_country": (!occupied.contains(i) || countryDraft[i] != nil) && (plan == nil || maySwitch),
+        "pending_country": countryDraft[i] != nil, "can_switch": maySwitch, "can_clear": maySwitch,
         "icon": ["gpt", "gemini", "browser", "custom"][i],
         "bound_apps": bound, "node": choices.contains(chosen) && !missing ? chosen : "",
         "options": choices, "country": country,
@@ -91,8 +94,8 @@ extension Session {
       "watching": watcher?.watching == true, "proxy_addr": "127.0.0.1:\(previewPort)",
       "japan_available": armed && liveNode(0) != nil
         && profile.externalBaseline?[groups[0]]?.v4.country == "JP"
-        && profile.externalBaseline?[groups[0]]?.v6.country == "JP" && denied.isEmpty,
-      "reason": reason, "busy": installing, "starting": starting, "start_error": startError ?? "",
+        && denied.isEmpty,
+      "hot_busy": hotBusy, "reason": reason, "busy": installing, "starting": starting, "start_error": startError ?? "",
       "recovery": takeover.pending && plan == nil,
       "owned": takeover.pending && plan != nil,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
@@ -226,7 +229,7 @@ extension Session {
         guard
           ask(
             "保存并启用定期核验？",
-            "启动时复核两次，此后每五分钟通过 Clash 检查八个地址。超时告警。启用分组阻断时，确认 IP 改变将拒绝该组连接。退出后停止，下次启动自动恢复。")
+            "启动时复核两次，此后每五分钟通过 Clash 检查四个 IPv4 地址。超时告警。启用分组阻断时，确认 IP 改变将拒绝该组连接。退出后停止，下次启动自动恢复。")
         else {
           return ok
         }
@@ -280,7 +283,14 @@ extension Session {
       return ok
     default: break
     }
-    guard plan == nil, !starting else { throw Problem("请先停止本地入口再编辑，避免热切换") }
+    if plan != nil && ["/api/route-lines","/api/select","/api/clear-stall"].contains(parts.path) {
+      var params = body
+      if params["group"] == nil && parts.path == "/api/select" { params["group"] = q("group") }
+      if params["node"] == nil { params["node"] = q("node") }
+      try liveChange(parts.path, params)
+      return ok
+    }
+    guard plan == nil, !starting else { throw Problem("请先停止本地入口再编辑") }
     startError = nil
     var next = profile
     switch parts.path {
@@ -310,10 +320,11 @@ extension Session {
       var locks = next.countries ?? [:]
       for j in groups.indices.prefix(3) {
         guard let name = liveNode(j), let raw = nodes[name], let cc = Market.code(name),
-          let sample = external[groups[j]], sample.v4.country == cc, sample.v6.country == cc
+          let sample = external[groups[j]], sample.v4.country == cc
         else {
           throw Problem("请先载入当前 Clash 订阅，并确认节点标签与实测地区一致")
         }
+        if let old = lock(j), old != cc { try requireClosed(j) }
         next.pins[j] = try Binding(name, raw)
         locks[groups[j]] = cc
       }
@@ -327,6 +338,7 @@ extension Session {
         external == profile.externalBaseline
       else { return ok }
       next.countries = locks
+      next.manualRebind = nil
       next.expected = external.filter { $0.key != groups[3] }
       try persist(next)
       log("已绑定三组预设与基准 · 现网仍由 Clash 接管")
@@ -361,11 +373,13 @@ extension Session {
         let country = body["country"], Market.valid(country),
         nodes.keys.contains(where: { Market.code($0) == country })
       else { throw Problem("订阅缺少该地区节点") }
+      if let previous = lock(i), previous != country { try requireClosed(i) }
       var locks = next.countries ?? [:]
       locks[id] = country
       next.countries = locks
       if let name = next.pins[i]?.name, Market.code(name) != country {
         guard ask("修改锁定地区？", "将清除该组独立入口的原节点预设。现网节点和原有 IP 基准保持不变。") else { throw Problem("已取消修改") }
+        try requireClosed(i)
         next.pins[i] = nil
       }
       try persist(next)
@@ -373,6 +387,7 @@ extension Session {
       return ok
     case "/api/clear-pin":
       guard let i = groups.prefix(3).firstIndex(of: q("group")) else { throw Problem("未知组") }
+      if lock(i) != nil { try requireClosed(i) }
       next.pins[i] = nil
       next.countries?.removeValue(forKey: groups[i])
       try persist(next)
@@ -419,9 +434,14 @@ extension Session {
           !ask(
             "同名节点的地址或身份已改变，确认重新绑定？",
             labels[i] + "\n" + name + "\n身份摘要 " + String(pin.identity.prefix(16))
-              + "\n不会修改 Clash 正在使用的节点。独立入口将核验双栈地区及原出口基准。")
+              + "\n不会修改 Clash 正在使用的节点。独立入口将核验 IPv4 地区及原出口基准。")
         {
           throw Problem("已取消，保留原绑定")
+        }
+        if next.pins[i] != pin && !next.expected.isEmpty {
+          var pending = next.manualRebind ?? [:]
+          pending[groups[i]] = pin.identity
+          next.manualRebind = pending
         }
         next.pins[i] = pin
         if let slot = Int(name.prefix(1)), (1...2).contains(slot), !sourceIDs[slot - 1].isEmpty {
@@ -436,7 +456,7 @@ extension Session {
       guard watching || !enabled.isEmpty else { throw Problem("请先选择固定节点") }
       let panel = NSAlert()
       panel.messageText = "多设备共用预期出口"
-      panel.informativeText = "仅在可信设备之间人工比对。下方是当前基准，可粘贴另一台设备已确认的双栈 JSON。不会自动联网同步。"
+      panel.informativeText = "仅在可信设备之间人工比对。下方是当前基准，可粘贴另一台设备已确认的 IPv4  JSON。不会自动联网同步。"
       let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 430, height: 168))
       let view = NSTextView(frame: scroll.bounds)
       view.isRichText = false
@@ -465,10 +485,12 @@ extension Session {
         imported[groups[i]].map { labels[i] + "\n" + $0.display }
       }.joined(separator: "\n")
       guard ask("替换本机预期出口？", details) else { return ok }
+      next.manualRebind = nil
       next.expected = imported
       measured = [:]
     case "/api/unlock":
       guard ask("清除全部预期出口？", "仅清除锁定基准。下次需重新确认全部通道，不会自动放行。") else { return ok }
+      next.manualRebind = nil
       next.expected = [:]
       measured = [:]
     case "/api/app-rules":

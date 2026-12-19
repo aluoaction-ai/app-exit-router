@@ -47,7 +47,7 @@ enum Online {
     p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     p.environment = ["PATH": "/usr/bin:/bin"]
     p.arguments = [
-      "-q", "-fsS", "--proto", "=https", "--globoff", "--max-time", asset ? "90" : "25",
+      "-q", "-4", "-fsS", "--proto", "=https", "--globoff", "--max-time", asset ? "90" : "25",
       "--max-filesize",
       String(limit), "--noproxy", "", "--proxy", "http://127.0.0.1:\(port)", "--config", "-",
       "--write-out", asset ? "\n%{redirect_url}\n%{http_code}" : "%{http_code}",

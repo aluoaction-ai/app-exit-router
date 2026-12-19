@@ -54,6 +54,7 @@ struct VPNInventory: Equatable {
   }
   func target(seal: String?, routes: Set<String>) throws -> PreviousVPN {
     if !uncertain, active.isEmpty, seal == nil, Self.physical(routes) { return .none }
+    let routes = routes.subtracting(["no-v6"])
     guard !uncertain, active.count + (seal == nil ? 0 : 1) <= 1,
       !routes.isEmpty, routes.allSatisfy({ $0.hasPrefix("en") || $0.hasPrefix("utun") })
     else { throw Problem("VPN 状态不明确或有多个接管者，请先核查。原网络未变") }
@@ -71,6 +72,15 @@ enum PreviousVPN: Codable, Equatable {
   case none
   case verge(String)
   case system(UUID)
+  func verifiedPort() throws -> Int? {
+    guard case .verge(let seal) = self else { return nil }
+    let view = try Observation.sample()
+    guard view.tun, view.seal == seal, view.mode == "规则", view.manual.allSatisfy({$0}),
+      view.rejected.isEmpty, (1024...65535).contains(view.port) else {
+      throw Problem("Clash 端口或固定规则已变，停止接管")
+    }
+    return view.port
+  }
   func connected() throws -> Bool {
     switch self {
     case .none: return true
@@ -108,7 +118,7 @@ enum PreviousVPN: Codable, Equatable {
           continue
         }
         if on
-          ? (routes.count == 1 && routes.first?.hasPrefix("utun") == true)
+          ? (routes.subtracting(["no-v6"]).count == 1 && routes.contains(where: { $0.hasPrefix("utun") }))
           : VPNInventory.physical(routes)
         {
           return
@@ -117,6 +127,59 @@ enum PreviousVPN: Codable, Equatable {
       usleep(200_000)
     }
     throw Problem("VPN 未完成切换")
+  }
+}
+
+// The login process owns this reference. Only proxy writes can use it, and macOS
+// decides whether the rights are still valid on each new preferences session.
+private final class ProxyAuthorization: @unchecked Sendable {
+  static let shared = ProxyAuthorization()
+  private let lock = NSLock()
+  private var reference: AuthorizationRef?
+  private var deadline = ContinuousClock.now
+  private var expiry: Task<Void, Never>?
+
+  private func clearLocked() {
+    expiry?.cancel()
+    expiry = nil
+    if let reference { AuthorizationFree(reference, []) }
+    reference = nil
+  }
+
+  private func expire() {
+    lock.lock()
+    defer { lock.unlock() }
+    if ContinuousClock.now >= deadline { clearLocked() }
+  }
+
+  func withPreferences(_ write: (SCPreferences) throws -> Void) throws {
+    guard lock.try() else { throw Problem("正在应用网络设置") }
+    defer { lock.unlock() }
+    if ContinuousClock.now >= deadline { clearLocked() }
+    if reference == nil {
+      var auth: AuthorizationRef?
+      let code = AuthorizationCreate(nil, nil, [], &auth)
+      guard code == errAuthorizationSuccess, let auth else {
+        throw Problem("无法创建系统网络授权（" + String(code) + "）")
+      }
+      reference = auth
+      deadline = ContinuousClock.now.advanced(by: .seconds(48 * 60 * 60))
+      expiry = Task.detached { [weak self, deadline] in
+        do { try await Task.sleep(until: deadline, clock: .continuous) }
+        catch { return }
+        self?.expire()
+      }
+    }
+    guard let reference,
+      let prefs = SCPreferencesCreateWithAuthorization(nil, "IP 出口稳定器" as CFString, nil, reference),
+      SCPreferencesLock(prefs, false)
+    else {
+      let code = SCError()
+      clearLocked()
+      throw Problem("macOS 未授权网络设置或配置正被占用（" + String(code) + "）")
+    }
+    defer { SCPreferencesUnlock(prefs) }
+    try write(prefs)
   }
 }
 
@@ -138,8 +201,17 @@ struct ProxyReceipt: Codable {
         dict[$0 + "Enable"] as? Int != 1 && dict[$0 + "User"] == nil && dict[$0 + "Password"] == nil
       }
   }
-  static func pointingHere(_ old: Node) throws -> Node {
-    guard available(old) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
+  static func claimable(_ old: Node, vergePort: Int?) -> Bool {
+    if available(old) { return true }
+    guard let port = vergePort, port != previewPort, Observation.compatible(old,port:port)
+    else { return false }
+    return schemes.allSatisfy { key in
+      old[key+"User"] == nil && old[key+"Password"] == nil &&
+      (old[key+"Enable"] as? Int != 1 || old[key+"Proxy"] as? String == "127.0.0.1")
+    }
+  }
+  static func pointingHere(_ old: Node, vergePort: Int? = nil) throws -> Node {
+    guard claimable(old,vergePort:vergePort) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
     var next = old
     for key in schemes {
       next[key + "Enable"] = 1
@@ -148,10 +220,10 @@ struct ProxyReceipt: Codable {
     }
     return next
   }
-  static func restoring(_ now: Node, _ old: Node) throws -> Node {
+  static func restoring(_ now: Node, _ old: Node, vergePort: Int? = nil) throws -> Node {
     let selected = now.filter { keys.contains($0.key) }
     if NSDictionary(dictionary: selected).isEqual(to: old) { return now }
-    guard owns(now), available(old) else { throw Problem("系统代理已被其他程序修改，未覆盖") }
+    guard owns(now), claimable(old,vergePort:vergePort) else { throw Problem("系统代理已被其他程序修改，未覆盖") }
     var next = now
     for key in keys { next[key] = old[key] }
     return next
@@ -177,20 +249,18 @@ struct ProxyReceipt: Codable {
     return count == originals.count && count > 0
   }
   static func apply(file: URL, previous: PreviousVPN?, restore: ProxyReceipt? = nil) throws {
-    var auth: AuthorizationRef?
-    let code = AuthorizationCreate(nil, nil, [], &auth)
-    guard code == errAuthorizationSuccess, let ref = auth else {
-      throw Problem("无法创建系统网络授权（" + String(code) + "）")
+    try ProxyAuthorization.shared.withPreferences { prefs in
+      try applyLocked(prefs, file: file, previous: previous, restore: restore)
     }
-    defer { AuthorizationFree(ref, []) }
-    guard let prefs = SCPreferencesCreateWithAuthorization(nil, "IP 出口稳定器" as CFString, nil, ref),
-      SCPreferencesLock(prefs, false)
-    else { throw Problem("macOS 未授权网络设置或配置正被占用（" + String(SCError()) + "）") }
-    defer { SCPreferencesUnlock(prefs) }
+  }
+  private static func applyLocked(
+    _ prefs: SCPreferences, file: URL, previous: PreviousVPN?, restore: ProxyReceipt?
+  ) throws {
     guard let set = SCNetworkSetCopyCurrent(prefs),
       let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
     else { throw Problem("无法确认当前网络服务") }
     let invalid = Problem("网络服务或代理配置不匹配，未强制覆盖")
+    let previousPort = try (previous ?? restore?.prior)?.verifiedPort()
     var saved = [String: Data]()
     for service in services {
       guard let id = SCNetworkServiceGetServiceID(service) as String? else { continue }
@@ -210,9 +280,9 @@ struct ProxyReceipt: Codable {
         guard
           let original = try PropertyListSerialization.propertyList(from: old, format: nil) as? Node
         else { throw invalid }
-        next = try restoring(current, original)
+        next = try restoring(current, original, vergePort: previousPort)
       } else {
-        next = try pointingHere(current)
+        next = try pointingHere(current,vergePort:previousPort)
       }
       saved[id] = try PropertyListSerialization.data(
         fromPropertyList: current.filter { keys.contains($0.key) }, format: .binary, options: 0)
@@ -282,8 +352,9 @@ struct Takeover {
     if !data.alreadyRestored() {
       try ProxyReceipt.apply(file: receipt, previous: nil, restore: data)
     }
+    let restoredPort = try data.prior.verifiedPort()
     for _ in 0..<20 {
-      if let s = SCDynamicStoreCopyProxies(nil) as? Node, ProxyReceipt.available(s),
+      if let s = SCDynamicStoreCopyProxies(nil) as? Node, ProxyReceipt.claimable(s,vergePort:restoredPort),
         data.alreadyRestored()
       {
         try fm.removeItem(at: receipt)
@@ -352,7 +423,7 @@ extension Session {
     log(text)
   }
   func validatedVPN(_ vpn: VPNInventory, _ routes: Set<String>) throws -> PreviousVPN {
-    guard let settings = SCDynamicStoreCopyProxies(nil) as? Node, ProxyReceipt.available(settings),
+    guard let settings = SCDynamicStoreCopyProxies(nil) as? Node,
       try VPNInventory.read() == vpn, VPNInventory.routes() == routes
     else { throw Problem("已有系统代理或网络已变化，取消接管") }
     let now = try? Observation.sample()
@@ -364,6 +435,8 @@ extension Session {
       else { throw Problem("当前 Clash 路由、节点或出口与原策略不符，保留现网") }
     }
     let target = try vpn.target(seal: seal, routes: routes)
+    guard ProxyReceipt.claimable(settings,vergePort:try target.verifiedPort())
+    else { throw Problem("已有其他系统代理，未接管") }
     if case .system(let id) = target {
       guard let store = SCDynamicStoreCreate(nil, "IP 出口稳定器" as CFString, nil, nil),
         let route = routes.first,

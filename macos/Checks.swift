@@ -240,9 +240,9 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let a=ExitPair(v4:four,v6:six)
         let b=try ExitPair(v4:sampleIP("192.0.2.2",AF_INET),v6:six)
         let c=try ExitPair(v4:four,v6:sampleIP("2001:db8::2",AF_INET6))
-        precondition(Round.changed(a.v4,b.v4,b.v4) && Round.changed(a.v6,c.v6,c.v6))
+        precondition(Round.changed(a.v4,b.v4,b.v4) && a == c)
         precondition(!Round.changed(a.v4,b.v4,nil) && !Round.changed(a.v4,b.v4,a.v4))
-        precondition(!Round.changed(a.v6,b.v6,b.v6))
+        precondition(ExitPair(v4:four) == a)
         print("PASS two readings, timeout, rule seal, wrong path, reject-only and scoped connection selection")
         let watcher=Session(observe:false)
         let sampleFile=dir.appendingPathComponent("sample.json")
@@ -286,7 +286,7 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let invalid=try JSONEncoder().encode(["group":ExitPair(v4:six,v6:four)])
         precondition((try? parsePeer(invalid,["group"]))==nil)
         for _ in 0..<10000 { precondition(matches(expected,expected,["group"])) }
-        for bad in [[:],["group":b],["group":c],["new":a]] {precondition(!matches(expected,bad,["group"]))}
+        for bad in [[:],["group":b],["new":a]] {precondition(!matches(expected,bad,["group"]))}
         precondition(!matches([:],[:],[]))
         print("PASS identity, corrupt settings, 10000 comparisons, drift and incomplete measurements")
         let engine=Engine()
@@ -324,6 +324,48 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             engine.stop()
         }
         print("PASS browser default port, signed-app policy filters, explicit local bypass, closed gate")
+        let originalProxy:Node=["HTTPEnable":1,"HTTPProxy":"127.0.0.1","HTTPPort":7897]
+        let claimed=try ProxyReceipt.pointingHere(originalProxy,vergePort:7897)
+        let restoredVerge=try ProxyReceipt.restoring(claimed,originalProxy,vergePort:7897)
+        precondition(NSDictionary(dictionary:restoredVerge).isEqual(to:originalProxy))
+        precondition(!ProxyReceipt.claimable(originalProxy,vergePort:nil))
+        precondition(!ProxyReceipt.claimable(originalProxy,vergePort:8888))
+        var pac=originalProxy;pac["ProxyAutoConfigEnable"]=1
+        precondition(!ProxyReceipt.claimable(pac,vergePort:7897))
+        precondition(CountryGate.occupied(["/tmp/Codex","/tmp/Antigravity Helper","/tmp/Safari"],[:]) == [0,1,2])
+        precondition(CountryGate.occupied(["/tmp/Custom"],["Custom":groups[1]]) == [1])
+        precondition(CountryGate.occupied(["/tmp/Unrelated"],[:]).isEmpty)
+        let manifest=try JSONSerialization.jsonObject(with:independent.data) as! Node
+        precondition(manifest["ipv6"] as? Bool == false)
+        precondition((manifest["rules"] as! [String]).first=="IP-CIDR6,::/0,REJECT,no-resolve")
+        precondition((manifest["proxies"] as! [Node]).allSatisfy{$0["ip-version"] as? String=="ipv4"})
+        let v6Node:Node=["type":"http","server":"2001:db8::1","port":36782]
+        precondition((try? config(["v6",blocked,blocked],["v6":v6Node],p,36782,""))==nil)
+        print("PASS IPv4 only, country gate, strict Clash port claim, PAC refusal and proxy restore")
+        let left=try config(["JP","JP","JP"],nodes,p,36782,"")
+        let right=try config([blocked,blocked,"US"],nodes,p,36782,"")
+        let replacement=Engine()
+        try engine.start(core,left,p,guarded:true)
+        try replacement.start(core,right,p,guarded:true,internalOnly:true)
+        precondition(engine.relay.renew(for:20,initial:true))
+        let initialResponse=try request(p)
+        precondition(initialResponse.contains("MOCK-JP"))
+        do {
+            try engine.relay.replace(line:2,with:right) { throw Problem("mock write failure") }
+            throw Problem("failed write unexpectedly committed")
+        } catch let err as Problem where err.errorDescription=="mock write failure" {}
+        let stillPinned=try request(p)
+        precondition(stillPinned.contains("MOCK-JP"))
+        try engine.relay.replace(line:2,with:right) {}
+        let changedResponse=try request(p)
+        precondition(changedResponse.contains("MOCK-US"))
+        _ = engine.relay.clear(line:2)
+        let sameResponse=try request(p)
+        precondition(sameResponse.contains("MOCK-US"))
+        replacement.stop()
+        precondition(!((try? request(p)) ?? "").contains("MOCK-JP"))
+        engine.stop()
+        print("PASS hot switch with separate credentials, failed commit, clear without change, no fallback")
         let gated=try config(confirmed,nodes,p,36782,"")
         let escapedNode:Node=["type":"http","server":"127.0.0.1","port":36782,"password":"example/with/slashes"]
         let escaped=try config(["test","test","test"],["test":escapedNode],p,36782,"")

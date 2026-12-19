@@ -68,7 +68,7 @@ typealias LocalBypass = (String,Int32)->Bool
 struct Plan {let bypass:LocalBypass?;let data:Data;let names:[String:Int];let ports:[Int];let password:String}
 func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, _ extra:String, bypass:LocalBypass?=nil) throws -> Plan {
     guard pins.count == 3 || (pins.count == 4 && bypass == nil), (1024...65535).contains(port), (1...65535).contains(upstream), port != upstream else { throw Problem("请检查端口，入口与上游不能相同。") }
-    var proxies = [Node](), lines = [Node](), rules = [String]()
+    var proxies = [Node](), lines = [Node](), rules = ["IP-CIDR6,::/0,REJECT,no-resolve"]
     for (i,pin) in pins.enumerated() {
         var target = "REJECT"
         if pin == direct { target = "DIRECT" }
@@ -81,6 +81,10 @@ func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, 
                 n = picked
             }
             if let host = n["server"] as? String, ["127.0.0.1","localhost","::1"].contains(host.lowercased()), "\(n["port"] ?? "")" == String(port) {throw Problem("节点指向当前入口，已阻止循环。")}
+            guard let host = n["server"] as? String, !host.contains(":") else {
+                throw Problem("仅接受 IPv4 节点或域名")
+            }
+            n["ip-version"] = "ipv4"
             target = "Pin-\(i)"
             n["name"] = target
             proxies.append(n)
@@ -109,7 +113,7 @@ func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, 
     }
     rules.append("MATCH,REJECT")
     let password=UUID().uuidString
-    let settings:Node = ["ipv6":true,"authentication":["router:"+password],"listeners":listeners,"allow-lan":false,"bind-address":"127.0.0.1","mode":"rule","log-level":"warning","find-process-mode":"off","profile":["store-selected":false],"proxies":proxies,"proxy-groups":lines,"rules":rules]
+    let settings:Node = ["ipv6":false,"authentication":["router:"+password],"listeners":listeners,"allow-lan":false,"bind-address":"127.0.0.1","mode":"rule","log-level":"warning","find-process-mode":"off","profile":["store-selected":false],"proxies":proxies,"proxy-groups":lines,"rules":rules]
     return Plan(bypass:bypass,data:try JSONSerialization.data(withJSONObject:settings,options:[.sortedKeys,.withoutEscapingSlashes]),names:names,ports:ports,password:password)
 }
 
@@ -159,8 +163,8 @@ final class Engine {
         if let dir = folder {try? fm.removeItem(at:dir)}
         folder = nil
     }
-    func start(_ core:String, _ plan:Plan, _ port:Int, guarded:Bool=false) throws {
-        guard child == nil, !listening(port) else {throw Problem("端口已占用，请先停止或更换入口端口。")}
+    func start(_ core:String, _ plan:Plan, _ port:Int, guarded:Bool=false, internalOnly:Bool=false) throws {
+        guard child == nil, internalOnly || !listening(port) else {throw Problem("端口已占用，请先停止或更换入口端口。")}
         guard fm.isExecutableFile(atPath:core) else {throw Problem("请先选择可信的 Mihomo 可执行文件。")}
         let dir = fm.temporaryDirectory.appendingPathComponent("router-"+UUID().uuidString)
         try fm.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -189,6 +193,7 @@ final class Engine {
                 if !p.isRunning {break}
                 if plan.ports.allSatisfy({listening($0) && owns($0,p.processIdentifier)}) {
                     try fm.removeItem(at:file)
+                    if internalOnly { return }
                     try relay.start(port,plan.names,plan.ports,plan.password,guarded:guarded,bypass:plan.bypass)
                     return
                 }

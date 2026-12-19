@@ -8,6 +8,24 @@ final class Relay {
     private var server:NWListener?
     private var clients=[UUID:[NWConnection]]()
     private var active=false
+    private var routes=[Int:(port:Int, secret:String)]()
+    private var lines=[UUID:Int]()
+    private func dropLine(_ line:Int) -> Int {
+        let old = lines.compactMap { $0.value == line ? $0.key : nil }
+        for id in old { finish(id) }
+        return old.count
+    }
+    func clear(line:Int) -> Int { queue.sync { dropLine(line) } }
+    // Resolve queued clients only after the transaction. An error leaves old clients intact.
+    func replace(line:Int, with plan:Plan, commit:() throws -> Void) throws {
+        try queue.sync {
+            guard permitted, (0..<3).contains(line), plan.ports.indices.contains(line),
+                  routes[line] != nil else { throw Problem("入口已关闭，未切换") }
+            try commit()
+            routes[line]=(plan.ports[line], plan.password)
+            _ = dropLine(line)
+        }
+    }
     // Only a fresh, confirmed verification can open a protected relay.
     private var deadline: ContinuousClock.Instant?
     private var generation = UUID()
@@ -41,6 +59,7 @@ final class Relay {
         let done=DispatchSemaphore(value:0)
         queue.sync {
             server=listener
+            routes=Dictionary(uniqueKeysWithValues:targets.enumerated().map { ($0.offset,($0.element,password)) })
             generation=UUID()
             deadline=guarded ? .now : nil
         }
@@ -67,8 +86,9 @@ final class Relay {
                 let line=resolvedLine(String(cString:path),pid,names,bypass)
                 self?.queue.async { [weak self] in
                     guard let self=self,self.clients[id] != nil else {return}
-                    guard self.permitted,ok,targets.indices.contains(line) else {self.finish(id);return}
-                    let target=targets[line]
+                    guard self.permitted,ok,let route=self.routes[line] else {self.finish(id);return}
+                    self.lines[id]=line
+                    let target=route.port
                     let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
                     self.clients[id]=[client,dest]
                     for c in [client,dest] {
@@ -80,7 +100,7 @@ final class Relay {
                         }
                         c.start(queue:self.queue)
                     }
-                    self.handshake(id,client,dest,password)
+                    self.handshake(id,client,dest,route.secret)
                 }
             }
         }
@@ -95,7 +115,7 @@ final class Relay {
         else {pump(id,a,b,http)}
         pump(id,b,a)
     }
-    func finish(_ id:UUID){ started.remove(id);ended.remove(id); clients.removeValue(forKey:id)?.forEach{$0.cancel()} }
+    func finish(_ id:UUID){ lines.removeValue(forKey:id);started.remove(id);ended.remove(id); clients.removeValue(forKey:id)?.forEach{$0.cancel()} }
     private func pump(_ id:UUID,_ a:NWConnection,_ b:NWConnection,_ http:Bool=false){
         a.receive(minimumIncompleteLength:1,maximumLength:65536){ [weak self] data,_,end,error in
             guard let self=self,self.clients[id] != nil else {return}
@@ -118,7 +138,7 @@ final class Relay {
         }
     }
     func stop(){queue.sync {
-        generation=UUID();server?.cancel();server=nil;active=false
+        generation=UUID();server?.cancel();server=nil;active=false;routes.removeAll()
         for id in Array(clients.keys){finish(id)}
     }}
 }

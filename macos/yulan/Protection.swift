@@ -24,8 +24,11 @@ struct Address: Codable, Equatable {
   var display: String { "\(ip) · \(country) \(region) · \(asn)" }
 }
 struct ExitPair: Codable, Equatable {
-  let v4, v6: Address
-  var display: String { v4.display + "\n" + v6.display }
+  let v4: Address
+  let v6: Address?  // read legacy profiles without using IPv6 for routing or comparisons
+  init(v4: Address, v6: Address? = nil) { self.v4 = v4; self.v6 = v6 }
+  static func == (a: ExitPair, b: ExitPair) -> Bool { a.v4 == b.v4 }
+  var display: String { v4.display }
 }
 
 struct Binding: Codable, Equatable {
@@ -46,6 +49,7 @@ struct Binding: Codable, Equatable {
   }
 }
 struct Profile: Codable {
+  var manualRebind: [String:String]?
   var pins = [Binding?](repeating: nil, count: 4)
   var expected = [String: ExitPair]()
   var rules = [String: String]()
@@ -107,12 +111,12 @@ func matches(
 private final class LineResult: @unchecked Sendable {
   var result: Result<ExitPair, Error>?
 }
-func probe(_ plan: Plan, _ enabled: Set<String>) throws -> [String: ExitPair] {
+func probe(_ plan: Plan, _ enabled: Set<String>, overrides: [Int:Plan] = [:]) throws -> [String: ExitPair] {
   let indices = groups.indices.filter { enabled.contains(groups[$0]) }
   guard indices.allSatisfy(plan.ports.indices.contains) else { throw Problem("缺少线路端口") }
   let slots = indices.map { _ in LineResult() }
   DispatchQueue.concurrentPerform(iterations: indices.count) { idx in
-    slots[idx].result = Result { try probeLine(plan, indices[idx]) }
+    slots[idx].result = Result { try probeLine(overrides[indices[idx]] ?? plan, indices[idx]) }
   }
   var results = [String: ExitPair]()
   for (j, i) in indices.enumerated() {
@@ -130,7 +134,7 @@ private func probeLine(_ plan: Plan, _ i: Int) throws -> ExitPair {
     p.environment = ["PATH": "/usr/bin:/bin"]
     // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
     p.arguments = [
-      "-q", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
+      "-q", "-4", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
       "http://127.0.0.1:\(plan.ports[i])", "--config", "-", "https://" + host + "/json",
     ]
     p.standardInput = input
@@ -144,14 +148,14 @@ private func probeLine(_ plan: Plan, _ i: Int) throws -> ExitPair {
     p.waitUntilExit()
     guard p.terminationStatus == 0 else {
       throw Problem(
-        labels[i] + (family == AF_INET ? " IPv4" : " IPv6")
+        labels[i] + " IPv4"
           + " 无法连接，已保留固定节点（网络代码 \(p.terminationStatus)）")
     }
     let addr = try Address(data, family: family)
     return addr
   }
   return try ExitPair(
-    v4: fetch("ipinfo.io", AF_INET), v6: fetch("v6.ipinfo.io", AF_INET6))
+    v4: fetch("ipinfo.io", AF_INET))
 }
 
 func parsePeer(_ data: Data, _ ids: Set<String>) throws -> [String: ExitPair] {
@@ -159,7 +163,7 @@ func parsePeer(_ data: Data, _ ids: Set<String>) throws -> [String: ExitPair] {
   let source = try JSONDecoder().decode([String: ExitPair].self, from: data)
   guard Set(source.keys) == ids else { throw Problem("两端的已启用组必须相同") }
   for pair in source.values {
-    for (value, family) in [(pair.v4, AF_INET), (pair.v6, AF_INET6)] {
+    for (value, family) in [(pair.v4, AF_INET)] {
       let raw = try JSONSerialization.data(withJSONObject: [
         "ip": value.ip, "country": value.country, "region": value.region, "org": value.asn,
       ])
