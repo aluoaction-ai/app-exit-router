@@ -51,20 +51,28 @@ struct Profile: Codable {
   var rules = [String: String]()
   var notes = [String: String]()
   var theme = "light"
+  var dual: Bool?
+  var countries: [String: String]?
+  var sources: [String: String]?
   var periodicEnabled: Bool?
   var ruleSeal: String?
   var quarantine: [Int]?
   var externalBaseline: [String: ExitPair]?
   func validate(_ nodes: [String: Node]) throws -> [String] {
-    guard pins.count == 4, rules.values.allSatisfy(groups.contains),
+    guard countries?.allSatisfy({ groups.contains($0.key) && Market.valid($0.value) }) != false,
+      pins.count == 4, rules.values.allSatisfy(groups.contains),
       rules.keys.allSatisfy(validProcess),
       Set(rules.keys.map { $0.lowercased() }).count == rules.count,
       expected.keys.allSatisfy(groups.contains)
     else { throw Problem("配置异常，禁止启动") }
-    return try pins.map { pin in
+    return try pins.enumerated().map { i, pin in
       guard let pin else { return blocked }
       guard let node = nodes[pin.name], try Binding(pin.name, node) == pin else {
         throw Problem("节点缺失或身份已变化，请重新选择并确认")
+      }
+      guard dual == true || !pin.name.hasPrefix("2 · ") else { throw Problem("有线路绑定通道 2，请先启用双通道") }
+      if let region = countries?[groups[i]], Market.code(pin.name) != region {
+        throw Problem("节点不在锁定地区")
       }
       return pin.name
     }

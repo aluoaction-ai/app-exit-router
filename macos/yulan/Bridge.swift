@@ -22,25 +22,54 @@ extension Session {
     let rows: [Node] = rules.keys.sorted().map {
       ["process": $0, "target": rules[$0]!, "note": profile.notes[$0] ?? "内置"]
     }
+    let pool = nodes
+    let byCountry = Dictionary(
+      grouping: pool.keys.compactMap { key in Market.code(key).map { ($0, key) } }, by: { $0.0 })
+    let regions: [Node] = Set(byCountry.keys).union(groups.indices.compactMap { lock($0) }).sorted()
+      .map { cc in
+        ["code": cc, "name": Market.label(cc), "count": byCountry[cc]?.count ?? 0]
+      }
     let lines: [Node] = groups.indices.map { i in
       let id = groups[i]
       let pin = profile.pins[i]
+      let country = lock(i) ?? ""
+      let choices = (byCountry[country] ?? []).map { $0.1 }.sorted()
+      let current = liveNode(i)
+      let chosen = pin?.name ?? current ?? ""
+      let missing =
+        pin.map { item in
+          guard let raw = pool[item.name], let actual = try? Binding(item.name, raw) else {
+            return true
+          }
+          return actual != item
+        } ?? false
       let bound = rules.filter { $0.value == id }.keys.sorted()
       let info = measured[id]?.display ?? "尚未验证"
       let locked = profile.expected[id]?.display ?? "未锁定"
       return [
         "id": id, "name": labels[i], "builtin": true,
         "icon": ["gpt", "gemini", "browser", "custom"][i],
-        "bound_apps": bound, "node": pin?.name ?? "REJECT",
-        "options": [blocked] + nodes.keys.sorted(),
-        "country_name": profile.expected[id]?.v4.country ?? "待核验",
-        "country": profile.expected[id]?.v4.country ?? "",
+        "bound_apps": bound, "node": choices.contains(chosen) && !missing ? chosen : "",
+        "options": choices, "country": country,
+        "country_name": country.isEmpty ? "待锁定" : Market.label(country),
+        "current_node": current ?? "", "missing": missing, "preset": pin != nil,
+        "actual_country": external[id]?.v4.country ?? profile.externalBaseline?[id]?.v4.country
+          ?? "",
         "clash_sample": external[id]?.display ?? "未核验",
         "clash_expected": profile.externalBaseline?[id]?.display ?? "未绑定",
         "actual": info, "expected": locked, "ok": flowing && pin != nil,
       ]
     }
+    let subscriptions: [Node] = sources.map {
+      [
+        "id": $0.id, "vendor": $0.vendor, "title": $0.title, "active": $0.active,
+        "count": $0.nodes.count,
+      ]
+    }
     return [
+      "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
+      "scanning": scanning,
+      "countries": regions, "dual": profile.dual == true,
       "clash": observation?.status ?? "Clash · 无可用快照",
       "clash_tun": observation?.tun ?? false, "conns": observation?.rows ?? [],
       "guarded": observation?.guarded ?? false, "guard_groups": observation?.manual ?? [],
@@ -57,7 +86,10 @@ extension Session {
       "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
       "route_lines": lines, "app_rules": rows, "running_processes": running,
       "all_nodes": nodes.keys.sorted(),
-      "settings": ["theme": profile.theme, "auto_start": Resident.registered]
+      "settings": [
+        "dual_vpn_channels": profile.dual == true, "theme": profile.theme,
+        "auto_start": Resident.registered,
+      ]
         as Node,
       "logs": events.joined(separator: "\n"), "connections": engine.relay.count,
       "last_probe": updated == .distantPast
@@ -67,12 +99,32 @@ extension Session {
   func applyCatalog(_ imported: [String: Node], _ i: Int, _ url: URL) throws {
     guard plan == nil else { throw Problem("入口正在运行，更新已取消") }
     var fresh = [String: Node]()
-    for (key, node) in imported {
+    for (key, node) in Subscription.usable(imported) {
       let name = "\(i+1) · " + key
       guard (try? Binding(name, node)) != nil else { continue }
       fresh[name] = node
     }
     guard !fresh.isEmpty else { throw Problem("没有合规节点，保留原通道") }
+    guard i == 0 || profile.dual == true else { throw Problem("请先在设置中开启双通道") }
+    if !sourceIDs[i].isEmpty && sourceURLs[i] == url,
+      let idx = sources.firstIndex(where: { $0.id == sourceIDs[i] })
+    {
+      let old = sources[idx]
+      let refreshed = Subscription(
+        file: url, vendor: old.vendor, title: old.title, active: old.active,
+        nodes: Subscription.usable(imported))
+      sources[idx] = refreshed
+      load(refreshed, i)
+      log("已重新读取订阅 · 未更改现网")
+      return
+    }
+    var next = profile
+    var refs = next.sources ?? [:]
+    refs[String(i)] = "manual"
+    next.sources = refs
+    try persist(next)
+    sourceIDs[i] = ""
+    sourceIssue[i] = ""
     sourceURLs[i] = url
     catalogs[i] = fresh
     measured = [:]
@@ -92,6 +144,8 @@ extension Session {
     default: break
     }
     guard !snapshot else { throw Problem("只读预览") }
+    if q("slot") == "2" && profile.dual != true { throw Problem("请先在设置中开启双通道") }
+    if switching { throw Problem("正在处理异常组，请稍候") }
     switch parts.path {
     case "/api/toggle":
       if plan == nil { try start() } else { stop("手动停止 · 不改变系统路由") }
@@ -154,7 +208,22 @@ extension Session {
       verify()
       return ok
     case "/api/settings/set":
-      if ["dark", "light"].contains(q("theme")) {
+      if ["0", "1"].contains(q("dual_vpn_channels")) {
+        guard plan == nil else { throw Problem("请先停止独立入口") }
+        var next = profile
+        next.dual = q("dual_vpn_channels") == "1"
+        if next.dual == true && !sourceIDs[0].isEmpty && sourceIDs[0] == sourceIDs[1] {
+          next.sources?.removeValue(forKey: "1")
+          sourceIDs[1] = ""
+          catalogs[1] = [:]
+          sourceURLs[1] = nil
+        }
+        guard
+          next.dual == true || !next.pins.contains(where: { $0?.name.hasPrefix("2 · ") == true })
+        else { throw Problem("请先将通道 2 的绑定改为主通道，或清除对应预设") }
+        try persist(next)
+        log(next.dual == true ? "双通道已开启 · 不自动切换" : "单通道已开启")
+      } else if ["dark", "light"].contains(q("theme")) {
         var next = profile
         next.theme = q("theme")
         try persist(next)
@@ -174,6 +243,76 @@ extension Session {
     guard plan == nil else { throw Problem("请先停止本地入口再编辑，避免热切换") }
     var next = profile
     switch parts.path {
+    case "/api/use-current":
+      guard !scanning, !externalChecking, armed, alert == nil, external.count == 4,
+        external == profile.externalBaseline
+      else { throw Problem("请先核验当前四组出口") }
+      var locks = [String: String]()
+      for j in groups.indices {
+        guard let name = liveNode(j), let raw = nodes[name], let cc = Market.code(name),
+          let sample = external[groups[j]], sample.v4.country == cc, sample.v6.country == cc
+        else {
+          throw Problem("请先载入当前 Clash 订阅，并确认节点标签与实测地区一致")
+        }
+        next.pins[j] = try Binding(name, raw)
+        locks[groups[j]] = cc
+      }
+      let stamp = sampleID
+      guard ask("将已核验的四组保存为独立入口预设？", "会替换四组独立入口预设和预期出口。当前 Clash 分流及系统网络保持不变。"),
+        stamp == sampleID, armed, alert == nil, !externalChecking,
+        external == profile.externalBaseline
+      else { return ok }
+      next.countries = locks
+      next.expected = external
+      try persist(next)
+      log("已绑定四组预设与基准 · 现网仍由 Clash 接管")
+      return ok
+    case "/api/channels/refresh":
+      scanSources()
+      return ok
+    case "/api/channels/switch":
+      let slot = q("slot") == "2" ? 1 : 0
+      guard !scanning, let item = sources.first(where: { $0.id == q("id") }) else {
+        throw Problem("请刷新订阅后重选")
+      }
+      guard item.id != sourceIDs[1 - slot] || profile.dual != true else {
+        throw Problem("两个通道不能重复选择同一订阅")
+      }
+      let imported = try readNodes(item.file, strict: true)
+      let usable = Subscription.usable(imported)
+      guard !usable.isEmpty,
+        try JSONSerialization.data(withJSONObject: usable, options: .sortedKeys)
+          == JSONSerialization.data(withJSONObject: item.nodes, options: .sortedKeys)
+      else { throw Problem("订阅已变化，请先刷新通道") }
+      var refs = next.sources ?? [:]
+      refs[String(slot)] = item.id
+      next.sources = refs
+      try persist(next)
+      load(item, slot)
+      log("已载入订阅 · 现网节点未切换")
+      return ok
+    case "/api/route-lines":
+      guard body["action"] == "update", let id = body["id"], let i = groups.firstIndex(of: id),
+        let country = body["country"], Market.valid(country),
+        nodes.keys.contains(where: { Market.code($0) == country })
+      else { throw Problem("订阅缺少该地区节点") }
+      var locks = next.countries ?? [:]
+      locks[id] = country
+      next.countries = locks
+      if let name = next.pins[i]?.name, Market.code(name) != country {
+        guard ask("修改锁定地区？", "将清除该组独立入口的原节点预设。现网节点和原有 IP 基准保持不变。") else { throw Problem("已取消修改") }
+        next.pins[i] = nil
+      }
+      try persist(next)
+      log("已锁定" + Market.label(country) + " · 请手动选择同地区节点，现网未变")
+      return ok
+    case "/api/clear-pin":
+      guard let i = groups.firstIndex(of: q("group")) else { throw Problem("未知组") }
+      next.pins[i] = nil
+      next.countries?.removeValue(forKey: groups[i])
+      try persist(next)
+      log("已清除独立预设 · 当前分流未变")
+      return ok
     case "/api/import", "/api/discover", "/api/sources/refresh":
       let i = q("slot") == "2" ? 1 : 0
       let url: URL
@@ -189,6 +328,10 @@ extension Session {
         guard panel.runModal() == .OK, let selected = panel.url else { return ok }
         url = selected
       }
+      if parts.path == "/api/sources/refresh" && !sourceIDs[i].isEmpty {
+        scanSources()
+        return ok
+      }
       let imported = try readNodes(url, strict: true)
       try applyCatalog(imported, i, url)
       return ok
@@ -198,13 +341,18 @@ extension Session {
       if name == blocked {
         next.pins[i] = nil
       } else {
-        guard let node = nodes[name] else { throw Problem("找不到节点") }
+        guard let node = nodes[name], let country = lock(i), Market.code(name) == country else {
+          throw Problem("请先锁定国家，再选择同地区节点")
+        }
+        var locks = next.countries ?? [:]
+        locks[groups[i]] = country
+        next.countries = locks
         let pin = try Binding(name, node)
         guard
           ask(
-            "确认手动绑定？",
+            "保存独立入口固定节点？",
             labels[i] + "\n" + name + "\n身份摘要 " + String(pin.identity.prefix(16))
-              + "\n若更改身份，原出口锁仍会生效。")
+              + "\n不会修改 Clash 正在使用的节点。独立入口将核验双栈地区及原出口基准。")
         else { throw Problem("已取消") }
         next.pins[i] = pin
       }
@@ -275,7 +423,72 @@ extension Session {
     default: throw Problem("当前 Mac 预览版不支持此操作")
     }
     try persist(next)
-    log("配置已保存 · 未启动入口")
+    log("独立入口预设已保存 · 当前网络未变")
     return ok
+  }
+}
+
+extension Session {
+  func scanSources() {
+    guard !snapshot, !scanning, plan == nil else { return }
+    scanning = true
+    DispatchQueue.global(qos: .utility).async {
+      let list = Subscription.scan()
+      DispatchQueue.main.async {
+        self.scanning = false
+        guard self.plan == nil else { return }
+        self.restoreSources(list)
+        self.log(list.isEmpty ? "未发现可用订阅 · 可手动导入 YAML 或 HTTPS" : "已识别 \(list.count) 份订阅 · 当前分流未变")
+      }
+    }
+  }
+  func restoreSources(_ list: [Subscription]) {
+    sources = list
+    for i in 0..<2 {
+      if sourceURLs[i] != nil && sourceIDs[i].isEmpty { continue }
+      let wanted = profile.sources?[String(i)] ?? (sourceIDs[i].isEmpty ? nil : sourceIDs[i])
+      let selected =
+        wanted.map { id in list.first { $0.id == id } } ?? (i == 0 ? list.first { $0.active } : nil)
+      guard let item = selected else {
+        if wanted != nil {
+          sourceIssue[i] = wanted == "manual" ? "请重新导入手动来源" : "原订阅不可用，请重选"
+          catalogs[i] = [:]
+          sourceURLs[i] = nil
+          sourceIDs[i] = ""
+        }
+        continue
+      }
+      load(item, i)
+    }
+  }
+  func load(_ item: Subscription, _ i: Int) {
+    sourceURLs[i] = item.file
+    sourceIDs[i] = item.id
+    sourceIssue[i] = ""
+    catalogs[i] = Dictionary(
+      uniqueKeysWithValues: item.nodes.map { ("\(i+1) · " + $0.key, $0.value) })
+    measured = [:]
+  }
+  func lock(_ i: Int) -> String? {
+    let id = groups[i]
+    if let cc = profile.countries?[id] { return cc }
+    if let pin = profile.pins[i] { return Market.code(pin.name) }
+    if let baseline = profile.externalBaseline?[id], baseline.v4.country == baseline.v6.country {
+      return baseline.v4.country
+    }
+    return nil
+  }
+  func liveNode(_ i: Int) -> String? {
+    guard let o = observation, o.guardableIndex(i), !denied.contains(i),
+      let current = sources.first(where: { $0.active && $0.vendor == "Clash Verge Rev" }),
+      let slot = sourceIDs.firstIndex(of: current.id), slot == 0 || profile.dual == true
+    else { return nil }
+    let name = "\(slot+1) · " + o.targets[i]
+    return nodes[name] != nil ? name : nil
+  }
+}
+extension Observation {
+  func guardableIndex(_ i: Int) -> Bool {
+    tun && targets.indices.contains(i) && manual.indices.contains(i) && manual[i]
   }
 }

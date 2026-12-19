@@ -75,6 +75,31 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         for bad in ["http://example.invalid","https://127.0.0.1","https://example.invalid:9999","https://example.invalid/\n","https://example.invalid/\""] {
             precondition((try? Online.validate(bad))==nil)
         }
+        let proxy:Node=["HTTPEnable":1,"HTTPProxy":"127.0.0.1","HTTPPort":7897,"SOCKSEnable":1,"SOCKSProxy":"127.0.0.1","SOCKSPort":7897]
+        precondition(Observation.compatible(proxy,port:7897))
+        precondition(!Observation.compatible(proxy,port:7898))
+        precondition(!Observation.compatible(["ProxyAutoConfigEnable":1],port:7897))
+        precondition(!Observation.compatible(["HTTPEnable":1,"HTTPProxy":"example.invalid","HTTPPort":7897],port:7897))
+        precondition(Market.code("🇯🇵 01")=="JP" && Market.code("通道 · 香港 1")=="HK")
+        precondition(Market.code("🇯🇵 🇭🇰")==nil && Market.code("unknown")==nil)
+        let sampleNode:Node=["type":"ss","server":"example.invalid","port":443]
+        let testSources=Session(observe:false)
+        let one=Subscription(file:dir.appendingPathComponent("a.yaml"),vendor:"Clash Verge Rev",title:"demo",active:true,nodes:["日本 01":sampleNode,"香港 01":sampleNode])
+        let two=Subscription(file:dir.appendingPathComponent("b.yaml"),vendor:"B",title:"demo2",active:false,nodes:["日本 02":sampleNode])
+        testSources.restoreSources([one,two])
+        testSources.load(two,1)
+        precondition(testSources.nodes.count==2 && testSources.profile.dual != true)
+        testSources.profile.dual=true
+        testSources.profile.countries=[groups[0]:"JP"]
+        testSources.profile.pins[0]=try Binding("2 · 日本 02",sampleNode)
+        precondition(testSources.nodes.count==3 && (try? testSources.profile.validate(testSources.nodes)) != nil)
+        testSources.profile.countries=[groups[0]:"HK"]
+        precondition((try? testSources.profile.validate(testSources.nodes))==nil)
+        testSources.profile.dual=false
+        precondition((try? testSources.profile.validate(testSources.nodes))==nil)
+        testSources.restoreSources([two])
+        precondition(testSources.nodes.isEmpty)
+        print("PASS same endpoint vs competing proxy, regions, single/dual channels, unavailable source and server-side lock")
         var guarded=Observation()
         guarded.tun=true;guarded.pathOK=true;guarded.mode="规则"
         var map=[String:Node]()

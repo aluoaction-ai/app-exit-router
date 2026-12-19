@@ -55,7 +55,13 @@ final class Session {
   let engine = Engine(), monitor = NWPathMonitor()
   var profile = Profile(), catalogs = [[String: Node](), [String: Node]()]
   var sourceURLs = [URL?](repeating: nil, count: 2)
-  var nodes: [String: Node] { catalogs[0].merging(catalogs[1]) { first, _ in first } }
+  var sources = [Subscription]()
+  var sourceIDs = ["", ""]
+  var sourceIssue = ["", ""]
+  var scanning = false
+  var nodes: [String: Node] {
+    profile.dual == true ? catalogs[0].merging(catalogs[1]) { first, _ in first } : catalogs[0]
+  }
   var plan: Plan?
   var epoch = UUID(), checking = false, live = false
   var measured = [String: ExitPair]()
@@ -219,6 +225,15 @@ final class Session {
     guard self.epoch == stamp, checking, plan != nil else { return }
     guard case .success(let actual) = result, Set(actual.keys) == ids else {
       self.stop("网络环境或出口验证失败 · 已停止入口")
+      return
+    }
+    guard
+      actual.allSatisfy({ id, pair in
+        guard let country = profile.countries?[id] else { return true }
+        return pair.v4.country == country && pair.v6.country == country
+      })
+    else {
+      stop("实测出口不符合锁定地区 · 已停止入口")
       return
     }
     self.measured = actual

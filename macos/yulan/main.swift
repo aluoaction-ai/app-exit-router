@@ -72,6 +72,31 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       session.observation = try? Observation.sample()
       session.reason = "Clash 只读快照 · 独立入口关闭"
     }
+    if snapshot && CommandLine.arguments.contains("--fixture") {
+      let file = URL(fileURLWithPath: "/example.invalid/fixture.yaml")
+      let demo: [String: Node] = [
+        "日本 01": ["type": "ss", "server": "example.invalid", "port": 443],
+        "香港 01": ["type": "ss", "server": "example.invalid", "port": 443],
+        "日本 02": ["type": "ss", "server": "example.invalid", "port": 443],
+      ]
+      session.restoreSources([
+        Subscription(
+          file: file, vendor: "Clash Verge Rev", title: "模拟订阅", active: true, nodes: demo)
+      ])
+      session.profile.countries = Dictionary(
+        uniqueKeysWithValues: groups.enumerated().map { ($0.element, $0.offset == 0 ? "JP" : "HK") }
+      )
+      session.profile.dual = CommandLine.arguments.contains("--dual")
+      if session.profile.dual == true {
+        let spare = Subscription(
+          file: file.deletingLastPathComponent().appendingPathComponent("second.yaml"),
+          vendor: "阡陌星云", title: "模拟订阅 B", active: false, nodes: demo)
+        session.sources.append(spare)
+        session.load(spare, 1)
+      }
+      session.reason = "模拟订阅 · 仅供界面验收"
+    }
+    if !snapshot { session.scanSources() }
     if !snapshot && !CommandLine.arguments.contains("--background") { show() }
     web.loadHTMLString(
       try! String(
@@ -94,6 +119,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       try session.persist(saved, restore: true)
       session.invalidateExternal()
       session.measured = [:]
+      session.sourceIDs = ["", ""]
+      session.sourceURLs = [nil, nil]
+      session.catalogs = [[:], [:]]
+      session.scanSources()
       session.log("已恢复 · 入口关闭")
     } catch { session.log("备份不可用 · 入口关闭") }
   }
@@ -129,6 +158,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     do {
       let endpoint = URLComponents(string: url)
       let i = endpoint?.queryItems?.first(where: { $0.name == "slot" })?.value == "2" ? 1 : 0
+      if i == 1 && session.profile.dual != true { throw Problem("请先在设置中开启双通道") }
       let refreshing =
         endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
       let release = endpoint?.path == "/api/update/check"
@@ -218,7 +248,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     guard snapshot else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
       self.web.evaluateJavaScript(
-        "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent]"
+        "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length]"
       ) { result, error in
         print(result ?? "UI error")
         self.web.takeSnapshot(with: nil) { image, _ in
@@ -230,6 +260,32 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
       }
     }
+  }
+}
+if CommandLine.arguments.contains("--check-sources") {
+  do {
+    let test = Session(observe: false)
+    test.profile = try test.decode(test.file)
+    test.observation = try Observation.sample()
+    test.restoreSources(Subscription.scan())
+    let state = test.status()
+    let lines = state["route_lines"] as! [Node]
+    print(
+      "vendors", Set(test.sources.map { $0.vendor }).count, "sources", test.sources.count, "counts",
+      test.sources.map { $0.nodes.count }, "loaded", test.nodes.count, "armed", test.armed,
+      "selected", lines.map { ($0["node"] as? String ?? "").count > 0 }, "choices",
+      lines.map { ($0["options"] as? [String])?.count ?? 0 })
+    guard test.armed, lines.allSatisfy({ ($0["node"] as? String ?? "") != "" }) else { exit(2) }
+    if CommandLine.arguments.contains("--verify-exits") {
+      let real = try RouteProbe.check()
+      let baseline = test.profile.externalBaseline
+      print("dual-stack matches", groups.filter { real[$0] == baseline?[$0] }.count)
+      guard baseline == real else { exit(3) }
+    }
+    exit(0)
+  } catch {
+    print("检查未完成")
+    exit(1)
   }
 }
 if CommandLine.arguments.contains("--register-login") {

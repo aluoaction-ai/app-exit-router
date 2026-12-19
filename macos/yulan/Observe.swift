@@ -98,6 +98,20 @@ struct Observation {
     else { throw Problem("读取失败") }
     return d
   }
+  // A system proxy pointing at this same loopback listener is not a second provider.
+  static func compatible(_ settings: Node, port: Int) -> Bool {
+    guard (1024...65535).contains(port),
+      settings["ProxyAutoConfigEnable"] as? Int != 1,
+      settings["ProxyAutoDiscoveryEnable"] as? Int != 1
+    else { return false }
+    for key in ["HTTP", "HTTPS", "SOCKS"] where settings[key + "Enable"] as? Int == 1 {
+      guard let host = settings[key + "Proxy"] as? String,
+        ["127.0.0.1", "localhost", "::1"].contains(host.lowercased()),
+        settings[key + "Port"] as? Int == port
+      else { return false }
+    }
+    return true
+  }
   static func sample() throws -> Observation {
     let cfg = try read("configs")
     guard let proxies = try read("proxies")["proxies"] as? [String: Node],
@@ -116,11 +130,7 @@ struct Observation {
       cfg["find-process-mode"] as? String == "always",
       let settings = SCDynamicStoreCopyProxies(nil) as? Node
     {
-      view.pathOK =
-        ![
-          "HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable",
-          "ProxyAutoDiscoveryEnable",
-        ].contains { settings[$0] as? Int == 1 } && systemRoutesMatch(device)
+      view.pathOK = compatible(settings, port: view.port) && systemRoutesMatch(device)
     }
     view.mode =
       ["rule": "规则", "global": "全局", "direct": "直连"][cfg["mode"] as? String ?? ""] ?? "未知"
