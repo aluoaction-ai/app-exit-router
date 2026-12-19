@@ -12,6 +12,10 @@ struct LocalSource {
     let vendors = [
       ("Clash Verge Rev", "io.github.clash-verge-rev.clash-verge-rev"),
       ("阡陌星云", "com.qianmoltd.qianmo"),
+      ("FlClash", "com.follow.clash"),
+      ("Mihomo Party", "mihomo-party"), ("Clash Party", "clash-party"),
+      ("Clash Mi", "com.github.clashmi"), ("ClashX", "com.west2online.ClashX"),
+      ("ClashX Pro", "com.west2online.ClashXPro"),
     ]
     var found = [LocalSource]()
     for (name, folder) in vendors {
@@ -30,7 +34,7 @@ struct LocalSource {
           files.skipDescendants()
           continue
         }
-        guard ["yaml", "yml"].contains(url.pathExtension.lowercased()),
+        guard ["yaml", "yml", "json"].contains(url.pathExtension.lowercased()),
           !["verge.yaml", "profiles.yaml", "clash-verge-check.yaml", "dns_config.yaml"].contains(
             url.lastPathComponent),
           let info = try? url.resourceValues(forKeys: [
@@ -44,7 +48,7 @@ struct LocalSource {
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: 65536),
           String(decoding: bytes, as: UTF8.self).range(
-            of: "(?m)^proxies:[ \\t]*", options: .regularExpression) != nil
+            of: "(?m)(?:^proxies|\"proxies\"):[ \\t]*", options: .regularExpression) != nil
         else { continue }
         index += 1
         let title = url.lastPathComponent == "clash-verge.yaml" ? "当前生成配置" : "本地候选 \(index)"
@@ -178,7 +182,7 @@ struct Subscription {
     for local in LocalSource.discover(in: root).sorted(by: { $0.file.path < $1.file.path }) {
       let isClash = local.file.path.hasPrefix(clash.path + "/")
       if isClash && !profiles.isEmpty { continue }
-      let vendor = isClash ? "Clash Verge Rev" : "阡陌星云"
+      let vendor = local.label.components(separatedBy: " · ")[0]
       add(
         local.file, vendor, "本地订阅 " + String(found.filter { $0.vendor == vendor }.count + 1), false)
     }

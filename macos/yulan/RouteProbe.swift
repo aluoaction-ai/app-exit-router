@@ -3,6 +3,12 @@ import Foundation
 
 enum RouteProbe {
   static let fixtures = ["Codex", "Gemini", "Quark", "ExitProbeOther"]
+  static func sameExecutable(_ observed: String?, _ file: URL) -> Bool {
+    guard let observed, observed.hasPrefix("/"), !observed.contains("\0") else { return false }
+    let actual = URL(fileURLWithPath: observed).resolvingSymlinksInPath()
+    return actual.path == file.resolvingSymlinksInPath().path
+      && fm.isExecutableFile(atPath: actual.path)
+  }
   static func matchesRoute(_ index: Int, chain: [String], targets: [String]) -> Bool {
     guard targets.count == 4, targets.indices.contains(index), chain.first == targets[index] else {
       return false
@@ -31,7 +37,7 @@ enum RouteProbe {
       let row = active.first(where: { row in
         guard let m = row["metadata"] as? Node else { return false }
         return m["sourcePort"] as? String == String(port) && m["sourceIP"] as? String == "127.0.0.1"
-          && m["processPath"] as? String == file.path
+          && sameExecutable(m["processPath"] as? String, file)
       }), let chain = row["chains"] as? [String],
       matchesRoute(i, chain: chain, targets: baseline.targets)
     else { throw Problem("未确认请求实际走线") }

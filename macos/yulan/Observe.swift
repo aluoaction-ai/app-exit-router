@@ -64,21 +64,58 @@ struct Observation {
   static func closeConnection(_ id: UUID) throws {
     _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil)
   }
+  // Resolve only the provider's transport hostname using the already selected Clash DNS.
+  static func upstreamIPv4(_ host: String) throws -> String {
+    guard host.range(of: "^[a-zA-Z0-9.-]{1,253}$", options: .regularExpression) != nil else {
+      throw Problem("节点地址不合法")
+    }
+    let answer = try exchange("dns/query?type=A&name=" + host, "GET", nil)
+    guard let rows = answer["Answer"] as? [Node] else { throw Problem("当前 Clash 无法解析固定节点地址") }
+    for row in rows where row["type"] as? Int == 1 {
+      if let ip = row["data"] as? String, publicEndpoint(ip) { return ip }
+    }
+    throw Problem("节点 DNS 只返回了虚拟或非公网地址")
+  }
+  static func publicEndpoint(_ ip: String) -> Bool {
+    var a = in_addr()
+    guard inet_pton(AF_INET, ip, &a) == 1 else { return false }
+    let u = UInt32(bigEndian: a.s_addr)
+    let x = u >> 24
+    let y = (u >> 16) & 255
+    if x == 0 || x == 10 || x == 127 || x >= 224 || (x == 100 && (64...127).contains(y))
+      || (x == 169 && y == 254) || (x == 172 && (16...31).contains(y))
+      || (x == 192 && (y == 168 || y == 0)) || (x == 198 && (y == 18 || y == 19))
+    {
+      return false
+    }
+    return true
+  }
+  static func enableTunnel(_ enabled: Bool, addresses: [String]? = nil) throws {
+    var tun: Node = ["enable": enabled]
+    if enabled, let addresses, !addresses.isEmpty { tun["inet6-address"] = addresses }
+    _ = try exchange("configs", "PATCH", ["tun": tun])
+  }
   private static func exchange(_ path: String, _ method: String, _ body: Node?) throws -> Node {
     let socket = "/tmp/verge/verge-mihomo.sock"
     let attributes = try fm.attributesOfItem(atPath: socket)
     guard attributes[.type] as? FileAttributeType == .typeSocket,
       attributes[.ownerAccountID] as? Int == 0
     else { throw Problem("本地接口不可用") }
+    let dns = path.hasPrefix("dns/query?")
     let task = Process()
     let stream = Pipe()
     task.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     task.environment = ["PATH": "/usr/bin:/bin"]
     task.arguments = [
       "-q", "-fsS", "--max-filesize", "8388608", "--max-time", "2", "--unix-socket", socket,
-      "-X", method, "-H", "Content-Type: application/json", "http://localhost/" + path,
+      "-X", method, "-H", "Content-Type: application/json",
+      dns ? "--config" : "http://localhost/" + path,
     ]
     let input = Pipe()
+    if dns {
+      task.arguments! += ["-"]
+      task.standardInput = input
+    }
     if body != nil {
       task.arguments! += ["--data-binary", "@-"]
       task.standardInput = input
@@ -86,6 +123,11 @@ struct Observation {
     task.standardOutput = stream
     task.standardError = FileHandle.nullDevice
     try task.run()
+    if dns {
+      try input.fileHandleForWriting.write(
+        contentsOf: Data(("url = \"http://localhost/" + path + "\"\n").utf8))
+      try input.fileHandleForWriting.close()
+    }
     if let body {
       try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: body))
       try input.fileHandleForWriting.close()

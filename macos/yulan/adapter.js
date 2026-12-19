@@ -15,21 +15,56 @@ function installMacAdapter() {
     document.activeElement?.blur();
     await refresh();
   }
-  toggleProxy = () => action('toggle');
+  let intent=null,requestFailure='';
+  const toggle=el('btnToggle');
+  function renderToggle(d){
+    const error=requestFailure||d.start_error;
+    const progress=intent==='off'?'正在恢复网络…':d.busy?'正在接管…':intent||d.starting?'正在启动…':'';
+    toggle.disabled=!!progress;
+    toggle.setAttribute('aria-busy',String(!!progress));
+    toggle.className=d.active?'btn btn-warn':'btn btn-success';
+    toggle.title=d.active?'关闭代理并恢复原网络':'使用已保存的固定节点。接管时将自动断开已识别的 VPN。';
+    toggle.textContent=progress||(d.recovery?'恢复原网络':d.active?'关闭代理':'接管代理');
+    set('statusText',progress||error||d.external_alert||d.reason);
+    el('statusDot').className='status-dot'+(progress?' paused':error||d.external_alert?' err':d.active&&!d.paused||d.guarded?'':' paused');
+    if(error||d.external_alert){
+      el('healthAlert').className='health-alert warn show';
+      set('healthAlertText',[error,d.external_alert].filter(Boolean).join(' · '));
+    }
+  }
+  toggleProxy=async(mode='system')=>{
+    const d=latestStatus;
+    if(!d||intent||d.busy||d.starting)return;
+    const enable=!d.active&&!d.recovery;
+    intent=enable?'on':'off';requestFailure='';renderToggle(d);
+    try{
+      const result=await (await request('/api/toggle',{body:JSON.stringify({enable:enable?'1':'0',mode})})).json();
+      if(!result.ok)requestFailure=result.error||'操作失败';
+    }catch{requestFailure='无法连接本地守护服务';}
+    finally{try{await refresh();}finally{intent=null;renderToggle(latestStatus||d);}}
+  };
   probeNow = () => action('probe');
-  selectNode = (group,node) => action('select?'+new URLSearchParams({group,node}));
+
   buildTargetOptionsHtml = value => (latestStatus?.route_lines || []).map(
     line => `<option value="${esc(line.id)}" ${line.id===value?'selected':''}>${esc(line.name)}</option>`
   ).join('');
   const style=document.createElement('style');
   style.textContent=`
-    @media (min-width:1200px) { .routes-grid {grid-template-columns:repeat(4,minmax(0,1fr))} }
-    @media (min-width:621px) and (max-width:1199px) { .routes-grid {grid-template-columns:repeat(2,minmax(0,1fr))} }
+    @media (min-width:950px) { .routes-grid {grid-template-columns:repeat(3,minmax(0,1fr))} }
+    @media (min-width:621px) and (max-width:949px) { .routes-grid {grid-template-columns:repeat(2,minmax(0,1fr))} }
     .route-card button, #healthAlert button {display:none!important}
     .rc-name {white-space:normal; overflow:visible; line-height:1.3}
     .rc-apps { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
     .rc-controls .card-node-sel {width:100%}
-    .route-card .inline-field:first-of-type {font-variant-numeric:tabular-nums}
+    .route-card .inline-field-label {color:var(--text-2);font-size:12px}
+    .route-card .mac-select {width:100%;min-width:0}
+    .route-card .mac-select:enabled {cursor:pointer}
+    .route-card .mac-select:focus {outline:2px solid var(--blue)}
+    .mac-mark {color:var(--blue);font-weight:600}
+    .mac-report {border-top:1px solid var(--border);padding-top:8px}
+    .mac-report button {margin-top:5px}
+    .route-card .country-row .flag svg {display:block}
+    .route-card .country-row .flag:empty {display:none}
   `;
   document.head.append(style);
   renderHealthAlert=d=>{
@@ -69,8 +104,11 @@ function installMacAdapter() {
     return b;
   }
   const scan=button('刷新通道与订阅',()=>action('channels/refresh'));
-  const useCurrent=button('沿用当前四组',()=>action('use-current'));
-  bar.lastElementChild.append(scan,useCurrent,button('多设备出口',()=>action('peer')),button('重设独立出口锁',()=>action('unlock')));
+  const japan=button('三组改用当前日本节点并接管',()=>{chosenSlot.clear();toggleProxy('japan');});
+  japan.title='替换三组固定节点与基准，使用当前 ChatGPT 线路。接管将断开 Clash TUN。';
+  japan.style.display='none';
+  const useCurrent=button('沿用当前三组',()=>action('use-current'));
+  bar.lastElementChild.append(scan,japan,useCurrent,button('多设备出口',()=>action('peer')),button('重设独立出口锁',()=>action('unlock')));
   const slots=[1,2].map(slot=>{
     const row=el('channelRow'+slot),box=row.querySelector('.parent-pickers');
     const vendor=el('quickChannelSel'+(slot===1?'':'2')),sub=el('quickSubSel'+(slot===1?'':'2'));
@@ -113,20 +151,94 @@ function installMacAdapter() {
       apply.disabled=d.active||d.scanning||!sub.value||sub.value===id;
     };
   });
-  changeLineCountry=async(id,name,country,control)=>{
-    if(!country)return;
-    control.blur();
-    const result=await (await request('/api/route-lines',{body:JSON.stringify({action:'update',id,country})})).json();
-    showToast(result.ok?'已锁定地区，请选择同地区固定节点。当前连接保持不变。':result.error);
-    lastSig={};await refresh();
-  };
-  buildActiveCountryOptionsHtml=cc=>'<option disabled value="" '+(!cc?'selected':'')+'>先锁定国家或地区</option>'+
-    (latestStatus?.countries||[]).map(c=>'<option value="'+esc(c.code)+'" '+(c.code===cc?'selected ':'')+(c.count?'':'disabled')+'>'+esc(c.name)+' · '+c.count+' 节点</option>').join('');
+  // Preserve the native WebKit pop-up and its options across background polls.
+  const createCards=renderRouteCards;
+  renderRouteCards=()=>{if(!el('routesGrid').querySelector('.route-card .card-country-sel'))createCards();};
+  const saving=new Set();
+  async function saveLine(id,path,body,message){
+    if(saving.has(id))return;
+    saving.add(id);
+    const cardIndex=latestStatus.route_lines.findIndex(l=>l.id===id);
+    document.querySelectorAll('.route-card')[cardIndex]?.querySelectorAll('select').forEach(m=>m.disabled=true);
+    try{
+      const data=await (await request('/api/'+path,{body:JSON.stringify(body)})).json();
+      showToast(data.ok?message:data.error);
+    }catch{showToast('保存失败，请核对当前选择');}
+    finally{saving.delete(id);await refresh();}
+  }
+  changeLineCountry=(id,name,country)=>saveLine(id,'route-lines',{action:'update',id,country},
+    '已锁定地区，请选择同国固定节点。现网未切换。');
+  selectNode=(group,node)=>saveLine(group,'select',{group,node},'已保存固定节点。打开代理后使用，现网未切换。');
+  function updateMenu(menu,items,value,disabled){
+    const sig=JSON.stringify(items);
+    if(menu.dataset.options!==sig){
+      menu.replaceChildren(...items.map(([title,key,off])=>{
+        const option=new Option(title,key);option.disabled=!!off;return option;
+      }));
+      menu.dataset.options=sig;
+    }
+    if(menu.value!==value)menu.value=value;
+    if(menu.disabled!==disabled)menu.disabled=disabled;
+    menu.title=menu.selectedOptions[0]?.textContent||'';
+  }
+  function fieldLabel(field,text,mark){
+    const label=field.querySelector('.inline-field-label');
+    const tag=document.createElement('span');tag.className='mac-mark';tag.textContent=mark;
+    label.replaceChildren(text,tag);
+  }
   const title = el('routeSummary').parentElement;
-  title.querySelector('h2').textContent='出口线路 · 固定节点与双栈验证';
+  title.querySelector('h2').textContent='出口线路 · 锁定国家与同国切换';
   title.nextElementSibling.textContent='仅本地 TCP · 无系统级阻断 · 不接管 TUN';
   title.nextElementSibling.className='sec-hint';
-  for (const id of ['seg-whitelist','cnGameDirectBanner']) el(id).style.setProperty('display','none','important');
+  const directTab=el('seg-whitelist');
+  directTab.addEventListener('click',()=>{
+    if(latestStatus&&!latestStatus.app_scan&&!latestStatus.active)action('domestic/scan');
+  });
+  directTab.querySelector('span').textContent='大陆应用直连';
+  const scanApps=button('重新扫描应用',()=>action('domestic/scan'));
+  const localPanel=el('pane-whitelist'),localGrid=document.createElement('div');
+  localGrid.id='domesticList';
+  localGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:8px;margin-top:14px';
+  const help=document.createElement('p');
+  help.className='sec-hint';
+  help.textContent='勾选的应用在稳定器独立运行时使用本地公网 IP。简体中文应用仅作为候选，按签名识别。手动分流规则优先。';
+  const search=document.createElement('input');search.type='search';search.placeholder='按应用名称或标识筛选';search.className='mac-input';
+  search.style.cssText='width:250px;margin-right:12px';
+  const countLabel=document.createElement('span');countLabel.className='sec-hint';countLabel.style.marginLeft='12px';
+  localPanel.replaceChildren(help,search,scanApps,countLabel,localGrid);
+  let localSignature='';
+  search.oninput=()=>renderWhitelist();
+  renderWhitelist=()=>{
+    const d=latestStatus;
+    if(!d?.local_apps)return;
+    const query=search.value.toLowerCase().trim();
+    const next=JSON.stringify([d.local_apps,d.app_scan,d.active,query]);
+    if(next===localSignature)return;
+    localSignature=next;
+    scanApps.disabled=d.app_scan||d.active;
+    set('cntWhitelist',d.local_apps.filter(a=>a.enabled&&a.present).length);
+    countLabel.textContent=d.app_scan?'正在扫描…':'已发现 '+d.local_apps.filter(a=>a.present).length+' 款 · 仅勾选项直连';
+    localGrid.replaceChildren();
+    for(const app of d.local_apps){
+      if(!(app.name+' '+app.id).toLowerCase().includes(query))continue;
+      const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:10px;border:1px solid var(--border);padding:10px;border-radius:10px;min-width:0';
+      const box=document.createElement('input');box.type='checkbox';box.checked=app.enabled;box.disabled=d.active||d.app_scan;
+      box.style.accentColor='var(--blue)';
+      const title=document.createElement('span');title.style.cssText='display:grid;gap:3px;min-width:0;font-size:13px;overflow-wrap:anywhere';
+      title.textContent=app.name+' · '+(!app.present?'未检测到':app.enabled?'已选直连':app.preset?'跟随分流':'简体中文候选');
+      const id=document.createElement('small');id.textContent=app.id;id.style.color='var(--text-3)';title.append(id);
+      box.onchange=async()=>{
+        box.disabled=true;
+        try{
+          const data=await (await request('/api/domestic/set',{body:JSON.stringify({id:app.id,enabled:box.checked?'1':'0'})})).json();
+          if(!data.ok)showToast(data.error);
+        }finally{localSignature='';await refresh();}
+      };
+      label.append(box,title);localGrid.append(label);
+    }
+    if(!localGrid.childElementCount)localGrid.textContent='没有匹配的应用';
+  };
+  for (const id of ['cnGameDirectBanner']) el(id).style.setProperty('display','none','important');
   document.querySelectorAll('#settingsModal .setting-row, #settingsModal button[onclick="restartCore()"]').forEach(n=>n.hidden=true);
   document.querySelectorAll('#settingsModal .setting-row').forEach(n=>n.style.display='none');
   const dual=el('chkDualVpn').closest('.setting-row');
@@ -153,7 +265,9 @@ function installMacAdapter() {
   note.className='setting-desc';
   note.textContent='关闭窗口后驻留菜单栏。Clash 内核退出时立即告警，无法拦截绕过 TUN 的连接。手动退出稳定器后，本次登录的监控结束。';
   el('repoFooter').parentElement.before(note);
-  el('btnToggle').title='仅控制本地入口';
+  const localButton=button('仅开启本地入口',()=>{closeModal('settingsModal');toggleProxy('local');});
+  el('repoFooter').parentElement.before(localButton);
+  toggle.disabled=true;
   el('btnProbe').textContent='核验出口';
   el('btnProbe').title='经已选通道验证双栈地址和 ASN';
   el('kpiSource').parentElement.removeAttribute('onclick');
@@ -182,45 +296,48 @@ function installMacAdapter() {
   const resident=document.createElement('button');
   resident.className='btn btn-sm';
   resident.onclick=()=>openSettingsModal();
-  monitor.append(baseline,periodic,reveal,resident,detail);
+  const recoverLegacy=button('恢复 Clash 兜底线路…',()=>action('external/recover?index=3'));
+  monitor.append(baseline,periodic,reveal,resident,detail,recoverLegacy);
   audit.after(monitor);
   monitor.style.marginTop='10px';
   const chosenSlot=new Map();
+  useCurrent.addEventListener('click',()=>chosenSlot.clear());
   const render=refresh;
   refresh=async () => {
     await render();
     const d=latestStatus;
-    if (!d || el('statusText').textContent.includes('中断')) return;
+    if (!d || el('statusText').textContent==='本地守护服务连接中断'){toggle.disabled=true;return;}
     slots.forEach(renderSlot=>renderSlot(d));
     scan.disabled=d.scanning||d.active;
+    japan.style.display=d.japan_available&&!d.active?'':'none';
+    japan.disabled=d.busy||d.starting||d.scanning||!!intent;
     useCurrent.style.display=d.clash_tun?"":"none";
     useCurrent.disabled=!d.armed||d.sampling||!d.observed_at||!!d.external_alert||!d.route_lines.every(l=>l.current_node);
-    useCurrent.title='将当前已核验出口保存为独立入口的四组预设，不更改现网';
+    useCurrent.title='将当前已核验出口保存为独立入口的三组预设，不更改现网';
     mode.textContent=(d.dual?'双通道':'单通道')+' · '+(d.scanning?'正在识别订阅':d.subscriptions.length+' 份本地订阅');
     const total=d.counts[0]+(d.dual?d.counts[1]:0);
     const summary=d.countries.filter(c=>c.count).length+' 个地区 · '+total+' 个可选节点';
     audit.textContent=d.clash+'　查看连接 ›';
-    set('statusText',d.external_alert||d.reason);
-    if(d.external_alert) el('statusDot').className='status-dot err';
-    else if(d.guarded) el('statusDot').className='status-dot';
+    renderToggle(d);
+    localButton.disabled=d.active||d.recovery||d.starting||d.busy;
     set('connSummary','只读采样 · 不显示目标地址或节点名');
-    el('btnToggle').disabled=d.clash_tun && !d.active;
-    el('btnToggle').title=d.clash_tun?'已有 Clash TUN，禁止重复接管':'仅控制本地入口';
-    set('btnToggle',d.active?'停止入口':d.clash_tun?'Clash 接管中':'验证并启动');
-    if(d.clash_tun)el('btnToggle').className=d.guarded?'btn btn-success':'btn btn-warn';
-    set('kpiSysProxy','本程序未接管系统网络');
-    set('kpiSource',total ? '订阅已就绪' : '等待导入');
+    set('kpiSysProxy',d.recovery?'等待恢复':d.owned?'已接管系统代理':'本程序未接管系统网络');
+    el('kpiSysProxy').className='metric-sub '+(d.owned&&!d.paused?'signal-ok':'signal-warn');
+    const main=d.subscriptions.find(s=>s.id===d.source_ids[0]);
+    set('kpiSource',main?main.vendor+' · '+main.title:total?'订阅已就绪':'等待导入');
     set('kpiCountryCount',summary);
     set('kpiHijack',!d.valid?'身份待核实':d.paused?'未放行':'比对通过');
     set('kpiLastHijack','异常停用全部入口连接');
     set('kpiConns',d.connections+' 条');
     set('kpiUptime','不记录目标地址');
-    set('routeSummary',d.paused?'入口未放行':'仅显式代理');
+    const pins=d.route_lines.filter(l=>l.preset&&!l.missing).length;
+    set('routeSummary',d.paused?pins+'/3 组已保存':d.owned?'系统代理已接管':'本地入口已开启');
     if(d.clash_tun)el('kpiHijack').className='metric-v '+(d.external_alert?'signal-warn':'');
     set('probeHint',d.clash_tun?'进程编辑仅作用于独立模式 · 不写入 Clash':'独立模式 · 每 3 秒同步界面');
     if(d.clash_tun) {
       set('kpiPort','127.0.0.1:'+d.observed_port);
       set('kpiSysProxy','Clash Verge · TUN 接管');
+      el('kpiSysProxy').className='metric-sub '+(d.guarded?'signal-ok':'signal-warn');
       set('kpiSource','Clash Verge Rev');
       set('kpiCountryCount',summary);
       set('kpiHijack',d.guarded?'手动固定':'待核查');
@@ -232,11 +349,17 @@ function installMacAdapter() {
     } else {
       document.querySelectorAll('.metric-k').forEach((n,i)=>n.lastChild.textContent=['本地 TCP 入口','节点来源','出口锁','入口连接'][i]);
     }
-    monitor.style.display=d.guarded||d.periodic?'flex':'none';
+    recoverLegacy.style.display=d.denied.includes(3)?'':'none';
+    recoverLegacy.disabled=!d.armed||d.sampling;
+    monitor.style.display=d.guarded||d.periodic||d.active||d.denied.includes(3)?'flex':'none';
+    baseline.hidden=periodic.hidden=!d.clash_tun;
+    baseline.style.display=d.clash_tun&&!d.bound?'':'none';periodic.style.display=d.clash_tun?'':'none';
+    if(d.owned||d.active&&!d.clash_tun) audit.textContent='独立内核 · 仅代理 TCP，验证失败会关闭入口';
     resident.textContent=(d.supervised?'后台守护中':d.settings.auto_start?'已设自启':'自启未开启')+' · '+(d.watching?'内核在线':'内核待确认');
     resident.title='守护只负责重启稳定器，Clash 退出时存在直连风险。点击查看登录设置。';
     reveal.textContent=showIP?'隐藏地址':'查看地址';
     detail.textContent=d.periodic?(d.sampling?'正在核验双栈出口':('已完成 '+d.rounds+' 轮 · '+(d.next_check>0?d.next_check+' 秒后复查':'等待网络就绪'))):'定期核验已暂停';
+    if(!d.clash_tun)detail.textContent=d.active?'独立入口 · 每轮完成 30 秒后复查':'等待网络就绪';
     baseline.textContent=d.bound?'重新确认出口基准':'确认出口基准';
     baseline.disabled=!d.observed_at||d.sampling;
     periodic.textContent=d.periodic?'停止周期核验':'启用 5 分钟核验';
@@ -248,13 +371,10 @@ function installMacAdapter() {
       set('kpiLastHijack',d.armed?'变更复核后阻断异常组':d.bound?'已记录基准 · 仅告警':'未绑定公网地址');
       set('kpiHijack',d.denied.length?d.denied.length+' 组异常':d.external_alert?'请核查':d.armed?(d.periodic?'定期核验':'定期核验暂停'):'手动固定');
       el('routeSummary').className='layer-pill '+(d.external_alert?'bad':d.guarded?'green':'warn');
-      set('routeSummary',d.observed_at?'最近核验 '+d.observed_at:'Clash 接管中');
-      title.nextElementSibling.textContent='现网由 Clash 控制 · 下方选择仅保存独立入口预设';
-    }else title.nextElementSibling.textContent='仅本地 TCP · 无系统级阻断 · 不接管 TUN';
-    if(d.external_alert){
-      el('healthAlert').className='health-alert warn show';
-      set('healthAlertText',d.external_alert);
-    }
+      set('routeSummary',pins+'/3 组已保存 · '+(d.observed_at?'最近核验 '+d.observed_at:'Clash 接管中'));
+      title.nextElementSibling.textContent='点击「接管代理」会自动断开 Clash TUN，可能短暂重连。关闭后恢复原网络。';
+    }else title.nextElementSibling.textContent=d.owned?'已接管系统代理 · 无法拦截绕过系统代理的流量':'点击「接管代理」按已保存线路启动，自动断开已识别的 VPN。';
+
     document.querySelectorAll('#rulesBody .row-actions').forEach((actions,i)=>{
       const del=actions.querySelector('[onclick^="delAppRule"]');
       if (del && d.app_rules[i]?.note==='内置') del.style.display='none';
@@ -262,55 +382,54 @@ function installMacAdapter() {
     document.querySelectorAll('.route-card').forEach((card,i)=>{
       const line=d.route_lines[i];
       if (!line) return;
-      card.querySelector('.rc-apps').textContent=['OpenAI','Google AI','浏览器与辅助进程','其余已识别进程'][i];
+      card.querySelector('.rc-apps').textContent=['OpenAI','Google AI','默认出口 · 未指定应用跟随此组'][i];
       const fields=card.querySelectorAll('.inline-field');
       if(fields.length!==2)return;
       const country=card.querySelector('.card-country-sel'),sel=card.querySelector('.card-node-sel');
-      fields[0].querySelector('.inline-field-label').textContent='1　锁定国家或地区';
-      fields[1].querySelector('.inline-field-label').textContent=d.dual?'3　同地区固定节点':'2　同地区固定节点';
-      const key=line.id+'/'+line.country;
-      let slotBox=card.querySelector('.channel-lock');
+      if(saving.has(line.id))return;
+      const key=JSON.stringify([line.id,line.country,d.source_ids]);
+      const row=country.parentElement;
+      let flag=row.querySelector('.flag');
+      if(!flag){
+        flag=document.createElement('span');flag.className='flag';row.replaceChildren(flag,country);
+        country.setAttribute('aria-label',line.name+'锁定出口国家');
+        country.onchange=()=>changeLineCountry(line.id,line.name,country.value);
+        sel.onchange=()=>selectNode(line.id,sel.value);
+      }
+      if(flag.dataset.code!==line.country){
+        flag.innerHTML=line.country?flagSvg(line.country):'';
+        flag.dataset.code=line.country;
+      }
+      fieldLabel(fields[0],'① 锁定出口国家',line.country?'已锁定 · '+line.country_name:'选中即锁定');
+      updateMenu(country,[['选择国家或地区','',true],...d.countries.map(c=>[c.name+' ('+c.code+') · '+c.count+' 节点',c.code,!c.count])],
+        line.country,d.active||!d.countries.some(c=>c.count));
+      let slotBox=card.querySelector('.channel-lock'),slot='';
       if(d.dual){
         if(!slotBox){
-          slotBox=document.createElement('div');slotBox.className='channel-lock';
-          const label=document.createElement('div');label.className='inline-field-label';label.textContent='2　选择通道';
-          const slot=document.createElement('select');slot.className='mac-select';slot.style.width='100%';
-          slot.setAttribute('aria-label',line.name+'通道');
-          slotBox.append(label,slot);fields[1].before(slotBox);
-          slot.onchange=()=>{chosenSlot.set(key,slot.value);slot.blur();refresh();};
+          slotBox=document.createElement('div');slotBox.className='channel-lock inline-channel';
+          const label=document.createElement('div');label.className='inline-field-label';
+          const menu=document.createElement('select');menu.className='mac-select';
+          menu.setAttribute('aria-label',line.name+'通道');
+          slotBox.append(label,menu);fields[1].before(slotBox);
         }
-        const select=slotBox.querySelector('select');
-        const preferred=chosenSlot.get(key)||line.node.split(' · ')[0]||'';
-        const value=['1','2'].find(x=>x===preferred&&line.options.some(n=>n.startsWith(x+' · ')))||'';
-        if(document.activeElement!==select){
-          select.replaceChildren(new Option(line.country?'请选择通道':'请先锁定地区',''));
-          for(const num of ['1','2']){
-            const count=line.options.filter(n=>n.startsWith(num+' · ')).length;
-            const src=d.subscriptions.find(x=>x.id===d.source_ids[Number(num)-1]);
-            const opt=new Option('通道 '+num+' · '+(src?.title||'订阅')+' · '+count+' 节点',num);
-            opt.disabled=!count;select.add(opt);
-          }
-          select.value=value;
-        }
-        select.disabled=!line.country||d.active;
-        for(const opt of Array.from(sel.options)){
-          if(opt.value)opt.hidden=opt.disabled=!value||!opt.value.startsWith(value+' · ');
-        }
-        sel.dataset.slot=value;
-      }else{
-        slotBox?.remove();chosenSlot.clear();
-        for(const opt of Array.from(sel.options))if(opt.value)opt.hidden=opt.disabled=false;
-      }
-      country.disabled=d.active||!d.countries.some(c=>c.count);
-      if(!sel.querySelector('[data-empty]')){
-        const hint=new Option(!line.country?'请先选择地区':line.missing?'原节点已变化，请重新确认':line.options.length?'请选择固定节点':'该地区暂无节点','');
-        hint.disabled=true;hint.dataset.empty='1';sel.add(hint,0);
-      }
-      const waits=d.dual&&!sel.dataset.slot;
-      const hint=sel.querySelector('[data-empty]');
-      hint.textContent=!line.country?'请先锁定地区':waits?'请先选择通道':line.missing?'原节点已变化，请重新确认':line.options.length?'请选择固定节点':'该地区暂无节点';
-      if(document.activeElement!==sel)sel.value=d.dual&&!line.node.startsWith(sel.dataset.slot+' · ')?'':line.node;
-      sel.disabled=d.active||!line.options.length||waits;
+        const menu=slotBox.querySelector('select');
+        menu.onchange=()=>{chosenSlot.set(key,menu.value);refresh();};
+        const preferred=chosenSlot.get(key)||line.node.split(' · ')[0];
+        slot=['1','2'].find(x=>x===preferred&&line.options.some(n=>n.startsWith(x+' · ')))||'';
+        const items=['1','2'].map(num=>{
+          const count=line.options.filter(n=>n.startsWith(num+' · ')).length;
+          const src=d.subscriptions.find(x=>x.id===d.source_ids[Number(num)-1]);
+          return ['通道 '+num+' · '+(src?.title||'订阅')+' · '+count+' 节点',num,!count];
+        });
+        updateMenu(menu,[[line.country?'请选择通道':'请先选择国家','',true],...items],slot,!line.country||d.active);
+        fieldLabel(slotBox,'② 选择通道',slot?'通道 '+slot:'');
+      }else{slotBox?.remove();chosenSlot.clear();}
+      const options=line.options.filter(n=>!d.dual||n.startsWith(slot+' · '));
+      const hint=!line.country?'请先在上方选择国家':d.dual&&!slot?'请先选择通道':line.missing?'原节点已变化，请重新确认':options.length?'请选择固定节点':'该地区暂无节点';
+      const selected=options.includes(line.node)?line.node:'';
+      updateMenu(sel,[[hint,'',true],...options.map(n=>[(n===selected?'✓ ':'')+n.slice(4),n])],
+        selected,d.active||!options.length);
+      fieldLabel(fields[1],(d.dual?'③':'②')+' 同国固定节点',selected?'已保存':options.length+' 个可选');
       let report=card.querySelector('.mac-report');
       if(!report){
         report=document.createElement('div');report.className='mac-report';
@@ -330,8 +449,10 @@ function installMacAdapter() {
         (blocked?'异常组已隔离':line.current_node?'现网节点 · '+line.current_node:'现网节点不在当前候选中')+
         '\n实测 · '+pretty(line.clash_sample)+(showIP?'\n基准 · '+pretty(line.clash_expected):''):
         '预期 · '+pretty(line.expected)+'\n实测 · '+pretty(line.actual);
-      report.textContent=state+(line.missing?'\n原预设缺失或身份变化，需手动确认':'');
-      if(blocked||line.preset||line.country!==line.actual_country&&line.country){
+      const region=code=>d.countries.find(c=>c.code===code)?.name||({JP:'日本',HK:'香港'}[code])||code;
+      const mismatch=live&&line.country&&line.actual_country&&line.country!==line.actual_country;
+      report.textContent=(mismatch?'预设 '+line.country_name+' · 现网仍为 '+region(line.actual_country)+'\n':'')+(line.preset && !selected && !line.missing?'已保存 · '+line.node+'\n':'')+state+(line.missing?'\n原预设缺失或身份变化，需手动确认':'');
+      if(blocked||line.preset||line.country){
         const b=button(blocked?'恢复原固定节点…':'清除预设',()=>action(blocked?'external/recover?index='+i:'clear-pin?group='+encodeURIComponent(line.id)));
         b.style.setProperty('display','flex','important');
         b.disabled=d.active||(blocked&&(!d.armed||d.sampling));

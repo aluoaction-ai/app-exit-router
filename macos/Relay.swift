@@ -18,6 +18,7 @@ final class Relay {
         deadline = .now
         for id in Array(clients.keys) { finish(id) }
     }
+    func suspend() { queue.sync { closeGate() } }
     func renew(for seconds: Int, initial: Bool) -> Bool {
         queue.sync {
             guard active, seconds > 0, initial || permitted else { closeGate(); return false }
@@ -32,7 +33,7 @@ final class Relay {
         }
     }
     var ready:Bool {queue.sync{active}}
-    func start(_ port:Int,_ names:[String:Int],_ targets:[Int],_ password:String, guarded:Bool=false) throws {
+    func start(_ port:Int,_ names:[String:Int],_ targets:[Int],_ password:String, guarded:Bool=false,bypass:LocalBypass?=nil) throws {
         let params=NWParameters.tcp
         params.allowLocalEndpointReuse=true
         params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(port))!)
@@ -61,11 +62,12 @@ final class Relay {
             }
             self.lookup.async { [weak self] in
                 var path=[CChar](repeating:0,count:4096)
-                let ok=ownerPath(Int32(remote.rawValue),Int32(port),&path,4096) != 0
-                let line=routeIndex(String(cString:path),names)
+                let pid=ownerPath(Int32(remote.rawValue),Int32(port),&path,4096)
+                let ok=pid>0
+                let line=resolvedLine(String(cString:path),pid,names,bypass)
                 self?.queue.async { [weak self] in
                     guard let self=self,self.clients[id] != nil else {return}
-                    guard self.permitted,ok else {self.finish(id);return}
+                    guard self.permitted,ok,targets.indices.contains(line) else {self.finish(id);return}
                     let target=targets[line]
                     let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
                     self.clients[id]=[client,dest]
@@ -129,7 +131,22 @@ func routeIndex(_ executable:String,_ names:[String:Int])->Int {
     let bundle=URL(fileURLWithPath:owner).lastPathComponent.lowercased()
     if owner != executable && name.hasPrefix(bundle+" helper") {
         if let explicit=names["/"+name] ?? names["/"+bundle] {return explicit}
-        return names[name] ?? names[bundle] ?? 3
+        return names[name] ?? names[bundle] ?? names["/"] ?? 3
     }
-    return names[name] ?? 3
+    return names[name] ?? names["/"] ?? 3
+}
+
+// Explicit rules and browser/AI identities always outrank local exceptions.
+func resolvedLine(_ path:String,_ pid:Int32,_ names:[String:Int],_ bypass:LocalBypass?)->Int {
+    let normal=routeIndex(path,names)
+    guard pid>0,normal==2,names["/"]==2,let bypass else {return normal}
+    let uri=URL(fileURLWithPath:path)
+    let leaf=uri.lastPathComponent.lowercased()
+    guard names[leaf]==nil else {return normal}
+    if let root=path.range(of:".app/Contents/") {
+        let owner=URL(fileURLWithPath:String(path[..<root.lowerBound])).lastPathComponent.lowercased()
+        if let explicit=names["/"+owner] {return explicit}
+        if let known=names[owner] {return known}
+    }
+    return bypass(path,pid) ? 3 : normal
 }

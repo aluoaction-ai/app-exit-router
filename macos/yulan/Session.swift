@@ -5,9 +5,14 @@ import ServiceManagement
 import SystemConfiguration
 
 let previewPort = 17891
-let previewCore =
-  "/Volumes/MacData/03_mac_ruanjian/yingyong/Clash Verge.app/Contents/MacOS/verge-mihomo"
+let mountedCore =
+  [Resident.mounted, Resident.legacy].map { $0 + "/Clash Verge.app/Contents/MacOS/verge-mihomo" }
+  .first(where: fm.isExecutableFile(atPath:)) ?? standardCore
+let previewCore = fm.isExecutableFile(atPath: mountedCore) ? mountedCore : standardCore
 let snapshot = CommandLine.arguments.contains("--snapshot")
+let interactionCheck =
+  snapshot && CommandLine.arguments.contains("--fixture")
+  && CommandLine.arguments.contains("--interaction-check")
 func ask(_ title: String, _ detail: String) -> Bool {
   let a = NSAlert()
   a.messageText = title
@@ -16,28 +21,15 @@ func ask(_ title: String, _ detail: String) -> Bool {
   a.addButton(withTitle: "确认")
   return a.runModal() == .alertSecondButtonReturn
 }
-func checkEnvironment(_ core: String, verifySignature: Bool = true) throws {
+func checkEnvironment(_ core: String, verifySignature: Bool = true, owned: Bool = false) throws {
   guard let settings = SCDynamicStoreCopyProxies(nil) as? Node,
-    ![
-      "HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable",
-      "ProxyAutoDiscoveryEnable",
-    ].contains(where: { settings[$0] as? Int == 1 })
-  else { throw Problem("已有系统代理或状态未知，拒绝叠加") }
-  for ip in ["1.1.1.1", "200.1.1.1", "2606:4700:4700::1111"] {
-    let task = Process()
-    let pipe = Pipe()
-    task.executableURL = URL(fileURLWithPath: "/sbin/route")
-    task.arguments = ["-n", "get", ip]
-    task.standardOutput = pipe
-    task.standardError = FileHandle.nullDevice
-    try task.run()
-    task.waitUntilExit()
-    let result = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    guard task.terminationStatus == 0, result.contains("interface: en") else {
-      throw Problem("发现隧道路由或双栈路由不明确，禁止叠加。请保持当前网络。")
-    }
-  }
+    owned ? ProxyReceipt.owns(settings) : ProxyReceipt.available(settings)
+  else { throw Problem("系统代理状态不符，拒绝叠加") }
+  guard VPNInventory.physical(VPNInventory.routes()) else { throw Problem("检测到隧道冲突，未叠加代理") }
   guard verifySignature else { return }
+  try verifyCore(core)
+}
+func verifyCore(_ core: String) throws {
   let verify = Process()
   verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
   verify.arguments = [
@@ -58,11 +50,21 @@ final class Session {
   var sources = [Subscription]()
   var sourceIDs = ["", ""]
   var sourceIssue = ["", ""]
-  var scanning = false
+  var scanning = false, scanningDomestic = false
+  var localApps = DomesticApp.placeholders
   var nodes: [String: Node] {
     profile.dual == true ? catalogs[0].merging(catalogs[1]) { first, _ in first } : catalogs[0]
   }
   var plan: Plan?
+  var handoff: PreviousVPN?
+  var installing = false
+  var startRequested = false, startLocal = false
+  var starting: Bool { startRequested || (plan != nil && (!live || pendingFirst)) }
+  var startDeadline = ContinuousClock.now
+  var startError: String?
+  var firstSample = [String: ExitPair]()
+
+  var takeoverInUse: Bool { handoff != nil || takeover.pending }
   var epoch = UUID(), checking = false, live = false
   var measured = [String: ExitPair]()
   var reason = "未启动 · 仅保护显式接入的 TCP"
@@ -70,10 +72,13 @@ final class Session {
   var updated = Date.distantPast
   var path: NWPath?
   var enabled: Set<String> {
-    Set(groups.indices.compactMap { profile.pins[$0] == nil ? nil : groups[$0] })
+    Set(groups.indices.prefix(3).compactMap { profile.pins[$0] == nil ? nil : groups[$0] })
   }
-  let directory = fm.homeDirectoryForCurrentUser.appendingPathComponent(
-    "Library/Application Support/io.github.aluoaction-ai.router-preview")
+  let directory =
+    snapshot
+    ? fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    : fm.homeDirectoryForCurrentUser.appendingPathComponent(
+      "Library/Application Support/io.github.aluoaction-ai.router-preview")
   var file: URL { directory.appendingPathComponent("policy.json") }
   var backup: URL { directory.appendingPathComponent("previous.json") }
   var damaged = false
@@ -81,6 +86,7 @@ final class Session {
   var activity: NSObjectProtocol?
   var lostCore = false
   func coreExited() {
+    if takeoverInUse { return }
     lostCore = true
     invalidateExternal()
     observation = nil
@@ -109,7 +115,11 @@ final class Session {
     monitor.pathUpdateHandler = { [weak self] next in
       guard let self else { return }
       if let old = self.path, old != next { self.invalidateExternal() }
-      if let old = self.path, old != next, self.plan != nil { self.stop("网络路径变化 · 需重新验证") }
+      if let old = self.path, old != next, self.plan != nil, !self.installing,
+        !(self.pendingFirst && self.takeover.pending)
+      {
+        self.stop("网络路径变化 · 需重新验证")
+      }
       self.path = next
     }
     monitor.start(queue: .main)
@@ -139,7 +149,7 @@ final class Session {
     return value
   }
   func persist(_ next: Profile, restore: Bool = false) throws {
-    guard !snapshot, !damaged || restore else { throw Problem("需先恢复配置") }
+    guard !snapshot || interactionCheck, !damaged || restore else { throw Problem("需先恢复配置") }
     try fm.createDirectory(
       at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     if !restore && fm.fileExists(atPath: file.path) {
@@ -159,17 +169,50 @@ final class Session {
     changed?()
   }
   func stop(_ why: String) {
+    if starting { startError = why }
+    startRequested = false
+    firstSample = [:]
+    let rollback = handoff != nil && takeover.pending && (!live || pendingFirst)
+    handoff = nil
     epoch = UUID()
     live = false
     pendingFirst = false
     checking = false
     plan = nil
     engine.stop()
-    log(why)
+    if rollback {
+      installing = true
+      defer { installing = false }
+      do {
+        try takeover.restore()
+        invalidateExternal()
+        log(why + " · 已恢复原网络设置")
+      } catch { log("警告 · 恢复未确认，请检查原 VPN 并点击恢复原网络") }
+    } else {
+      log(why)
+    }
   }
   func tick() {
-    observeClash()
-    if autoProbe, !externalChecking, !switching, !sampling, ContinuousClock.now >= nextExternal {
+    if installing { return }
+    if startRequested {
+      resumeStart()
+      return
+    }
+    if !takeoverInUse { observeClash() }
+    if takeover.pending && plan != nil && !pendingFirst && ContinuousClock.now >= nextSample {
+      nextSample = ContinuousClock.now.advanced(by: .seconds(5))
+      let stamp = epoch
+      DispatchQueue.global(qos: .utility).async { [weak self] in
+        let clean = VPNInventory.physical(VPNInventory.routes())
+        DispatchQueue.main.async { [weak self] in
+          guard let self, stamp == self.epoch, !clean, !self.installing else { return }
+          self.stop("警告 · 出现其他隧道或路由变化，入口已关闭")
+        }
+      }
+    }
+    if plan == nil, !takeoverInUse, autoProbe, !externalChecking, !switching, !sampling,
+      ContinuousClock.now >= nextExternal
+    {
       externalCheck()
     }
     if !snapshot && (autoProbe || rounds > 0) && ContinuousClock.now >= nextHealth {
@@ -177,6 +220,11 @@ final class Session {
       nextHealth = ContinuousClock.now.advanced(by: .seconds(15))
     }
     guard plan != nil else { return }
+    if takeover.pending && (SCDynamicStoreCopyProxies(nil) as? Node).map(ProxyReceipt.owns) != true
+    {
+      stop("警告 · 系统代理被更改，已停止入口")
+      return
+    }
     if engine.child?.isRunning != true || !engine.relay.ready
       || (live && !pendingFirst && !engine.relay.flowing)
     {
@@ -186,34 +234,95 @@ final class Session {
     }
   }
   func start() throws {
-    guard !snapshot, !damaged, plan == nil, !enabled.isEmpty, path?.status == .satisfied else {
+    guard !snapshot, !damaged, plan == nil, !enabled.isEmpty, !scanningDomestic,
+      path?.status == .satisfied
+    else {
       throw Problem("请确认网络可用并手动选择节点")
     }
-    let pins = try profile.validate(nodes)
-    try checkEnvironment(previewCore)
-    let candidate = try config(pins, nodes, previewPort, 7897, profile.extra)
-    guard
-      ask(
-        "仅启动独立本地入口？",
-        "本机不会修改系统代理或 TUN。将通过各固定通道向 IPinfo 检查 IPv4 和 IPv6，每轮完成 30 秒后复查。检查存在间隔，不能防止系统旁路。")
-    else { return }
-    try checkEnvironment(previewCore)
+    if handoff == nil { try checkEnvironment(previewCore) } else { try verifyCore(previewCore) }
+    let candidate = try candidatePlan(prepare: handoff != nil && observation?.tun == true)
+    if handoff == nil { try checkEnvironment(previewCore) }
     try engine.start(previewCore, candidate, previewPort, guarded: true)
     plan = candidate
     epoch = UUID()
     verify()
+  }
+  // Clone only the current verified dual-stack Japanese binding. No automatic fallback.
+  func useCurrentJapan() throws {
+    guard armed, let jp = liveNode(0), let raw = nodes[jp], Market.code(jp) == "JP",
+      let exit = profile.externalBaseline?[groups[0]], exit.v4.country == "JP",
+      exit.v6.country == "JP"
+    else { throw Problem("当前日本双栈线路不可用") }
+    var locks = profile.countries ?? [:]
+    let pin = try Binding(jp, raw)
+    for i in 0..<3 {
+      profile.pins[i] = pin
+      profile.expected[groups[i]] = exit
+      locks[groups[i]] = "JP"
+    }
+    profile.countries = locks
+    if let slot = Int(jp.prefix(1)), (1...2).contains(slot), !sourceIDs[slot - 1].isEmpty {
+      var refs = profile.sources ?? [:]
+      refs[String(slot - 1)] = sourceIDs[slot - 1]
+      profile.sources = refs
+    }
+  }
+  func candidatePlan(prepare: Bool = false) throws -> Plan {
+    let pins = try profile.independent.validate(nodes)
+    let allowed = localApps.filter { $0.enabled(profile) && $0.url != nil }
+    let bypass: LocalBypass? =
+      allowed.isEmpty ? nil : { path, pid in DomesticApp.allows(path, pid, allowed) }
+    var selected = nodes
+    if prepare {
+      let text = try Resident.output("/sbin/route", ["-n", "get", "default"])
+      guard
+        let device = text.split(separator: "\n").first(where: { $0.contains("interface:") })?.split(
+          separator: " "
+        ).last.map(String.init), device.range(of: "^en[0-9]+$", options: .regularExpression) != nil
+      else { throw Problem("无法识别固定节点的物理网络接口") }
+      // Prefer an endpoint pinned by the current trusted Clash policy, but
+      // only when the original subscription matches every other node field.
+      let generated = fm.homeDirectoryForCurrentUser.appendingPathComponent(
+        "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml")
+      let fixed = (try? readNodes(generated, strict: true)) ?? [:]
+      var resolved = [String: String]()
+      for pin in Set(pins.prefix(3)) {
+        guard let host = selected[pin]?["server"] as? String else { throw Problem("固定节点缺失") }
+        if let liveIndex = groups.indices.first(where: { liveNode($0) == pin }),
+          let key = observation?.targets[liveIndex], var saved = fixed[key],
+          let literal = saved["server"] as? String, Observation.publicEndpoint(literal),
+          let original = selected[pin]
+        {
+          saved["server"] = host
+          if try Binding(pin, saved) == Binding(pin, original) {
+            resolved[host] = literal
+          }
+        }
+        if !Observation.publicEndpoint(host) {
+          let address = try resolved[host] ?? Observation.upstreamIPv4(host)
+          resolved[host] = address
+          selected[pin]?["server"] = address
+        }
+        selected[pin]?["interface-name"] = device
+      }
+    }
+    let candidate = try config(
+      Array(pins.prefix(3)), selected, previewPort, 7897, profile.independent.extra, bypass: bypass)
+    return candidate
   }
   func verify() {
     guard let plan, !checking else { return }
     checking = true
     let stamp = epoch
     let ids = enabled
-    if !live { log("验证中 · 入口拒绝流量") }
+    let own = takeover.pending
+    let staging = handoff != nil && !own
+    if !live { log("正在启动 · 自动检查已选线路") }
     DispatchQueue.global().async { [weak self] in
       let result = Result {
-        try checkEnvironment(previewCore, verifySignature: false)
+        if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
         let sample = try probe(plan, ids)
-        try checkEnvironment(previewCore, verifySignature: false)
+        if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
         return sample
       }
       DispatchQueue.main.async { [weak self] in
@@ -224,7 +333,11 @@ final class Session {
   func receive(_ result: Result<[String: ExitPair], Error>, ids: Set<String>, stamp: UUID) {
     guard self.epoch == stamp, checking, plan != nil else { return }
     guard case .success(let actual) = result, Set(actual.keys) == ids else {
-      self.stop("网络环境或出口验证失败 · 已停止入口")
+      if case .failure(let problem as Problem) = result {
+        stop(problem.errorDescription ?? "线路不可用")
+      } else {
+        stop("出口响应不完整，已停止入口")
+      }
       return
     }
     guard
@@ -237,35 +350,59 @@ final class Session {
       return
     }
     self.measured = actual
-    let known = self.profile.expected
+    let known = ids.contains(groups[3]) ? profile.expected : profile.independent.expected
     if !known.isEmpty && !matches(known, actual, ids) {
       self.stop("出口不匹配 · 已停止，需手动核实并重设锁")
       return
     }
     if !self.live {
-      let details = groups.indices.compactMap { i in
-        actual[groups[i]].map { labels[i] + "\n" + $0.display }
-      }.joined(separator: "\n")
-      let approved = ask("确认双栈出口并放行本地入口？", details)
-      guard stamp == self.epoch else { return }
-      guard approved else {
-        self.stop("未确认 · 入口已关闭")
-        return
+      if known.isEmpty, let view = observation, view.tun, let baseline = profile.externalBaseline {
+        for i in 0..<3 where liveNode(i) == profile.pins[i]?.name && profile.pins[i] != nil {
+          guard actual[groups[i]] == baseline[groups[i]] else {
+            stop("原固定线路的公网地址已变化，已取消接管")
+            return
+          }
+        }
       }
-      if known.isEmpty {
-        var saved = self.profile
-        saved.expected = actual
-        do { try self.persist(saved) } catch {
-          self.stop("保存失败 · 入口已关闭")
+      firstSample = actual
+      if let prior = handoff {
+        log("正在接管 · 自动恢复保护已准备")
+        installing = true
+        defer { installing = false }
+        do {
+          let fresh = try VPNInventory.read()
+          guard try validatedVPN(fresh, VPNInventory.routes()) == prior,
+            engine.child?.isRunning == true, engine.relay.ready
+          else { throw Problem("网络或内核状态变化") }
+          try takeover.install(prior)
+          invalidateExternal()
+          observation = nil
+        } catch {
+          stop((error as? Problem)?.errorDescription ?? "接管失败，入口已停止")
           return
         }
       }
-      // Re-probe after the modal dialog before releasing even one connection.
+      // Re-probe through the same fixed nodes after the route changes.
       self.checking = false
       self.live = true
       self.pendingFirst = true
       self.verify()
       return
+    }
+    if pendingFirst && !firstSample.isEmpty {
+      guard firstSample == actual else {
+        stop("切换期间出口发生变化，已停止入口")
+        return
+      }
+      if known.isEmpty {
+        var next = profile
+        next.expected = actual
+        do { try persist(next) } catch {
+          stop("无法保存出口基准，已停止入口")
+          return
+        }
+      }
+      firstSample = [:]
     }
     guard self.engine.child?.isRunning == true,
       self.engine.relay.renew(for: 90, initial: self.pendingFirst)
@@ -276,7 +413,8 @@ final class Session {
     self.pendingFirst = false
     self.updated = Date()
     self.checking = false
-    self.log("本地 TCP · 出口比对通过")
+    self.startError = nil
+    self.log(takeover.pending ? "代理已开启 · 系统代理已接管" : "本地入口已开启")
   }
   var pendingFirst = false
   var observation: Observation?
@@ -294,6 +432,8 @@ final class Session {
     observation?.capable == true && profile.ruleSeal != nil && observation?.seal == profile.ruleSeal
   }
   var alert: String? {
+    if takeover.pending && plan == nil { return "警告 · 入口关闭，请点击恢复原网络并核实 VPN" }
+    if takeoverInUse { return nil }
     if lostCore { return "警告 · Clash 内核已退出，存在直连风险，请暂停联网并核实出口" }
     if damaged { return "警告 · 配置损坏，请手动恢复" }
     if switching { return "正在核对异常组的阻断状态" }
@@ -328,7 +468,9 @@ final class Session {
       to: directory.appendingPathComponent("health.json"), options: .atomic)
   }
   func externalCheck() {
-    guard !snapshot, !externalChecking, !switching, let view = observation, view.guarded else {
+    guard !snapshot, !takeoverInUse, !externalChecking, !switching, let view = observation,
+      view.guarded
+    else {
       return
     }
     externalChecking = true
@@ -435,7 +577,7 @@ final class Session {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.sampling = false
-        guard !self.switching, stamp == self.sampleID else { return }
+        guard !self.takeoverInUse, !self.switching, stamp == self.sampleID else { return }
         let prior = self.alert
         let last = self.observation
         self.observation = result

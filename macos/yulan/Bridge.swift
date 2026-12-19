@@ -11,9 +11,9 @@ extension Session {
       ).sorted()
   }
   func status() -> Node {
-    let valid = !damaged && (try? profile.validate(nodes)) != nil
+    let valid = !damaged && (try? profile.independent.validate(nodes)) != nil
     let flowing = live && !pendingFirst && engine.relay.flowing
-    var rules = profile.rules
+    var rules = profile.independent.rules
     for (i, list) in appNames.enumerated() {
       for name in list where !rules.keys.contains(where: { $0.lowercased() == name.lowercased() }) {
         rules[name] = groups[i]
@@ -25,17 +25,19 @@ extension Session {
     let pool = nodes
     let byCountry = Dictionary(
       grouping: pool.keys.compactMap { key in Market.code(key).map { ($0, key) } }, by: { $0.0 })
-    let regions: [Node] = Set(byCountry.keys).union(groups.indices.compactMap { lock($0) }).sorted()
+    let regions: [Node] = Set(byCountry.keys).union(
+      groups.indices.prefix(3).compactMap { lock($0) }
+    ).sorted()
       .map { cc in
         ["code": cc, "name": Market.label(cc), "count": byCountry[cc]?.count ?? 0]
       }
-    let lines: [Node] = groups.indices.map { i in
+    let lines: [Node] = groups.indices.prefix(3).map { i in
       let id = groups[i]
       let pin = profile.pins[i]
       let country = lock(i) ?? ""
       let choices = (byCountry[country] ?? []).map { $0.1 }.sorted()
       let current = liveNode(i)
-      let chosen = pin?.name ?? current ?? ""
+      let chosen = pin?.name ?? ""
       let missing =
         pin.map { item in
           guard let raw = pool[item.name], let actual = try? Binding(item.name, raw) else {
@@ -53,7 +55,7 @@ extension Session {
         "options": choices, "country": country,
         "country_name": country.isEmpty ? "待锁定" : Market.label(country),
         "current_node": current ?? "", "missing": missing, "preset": pin != nil,
-        "actual_country": external[id]?.v4.country ?? profile.externalBaseline?[id]?.v4.country
+        "actual_country": external[id]?.v4.country
           ?? "",
         "clash_sample": external[id]?.display ?? "未核验",
         "clash_expected": profile.externalBaseline?[id]?.display ?? "未绑定",
@@ -68,7 +70,13 @@ extension Session {
     }
     return [
       "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
-      "scanning": scanning,
+      "scanning": scanning, "app_scan": scanningDomestic,
+      "local_apps": localApps.map { item -> Node in
+        [
+          "name": item.name, "id": item.id, "present": item.url != nil, "preset": item.preset,
+          "enabled": item.enabled(profile),
+        ]
+      },
       "countries": regions, "dual": profile.dual == true,
       "clash": observation?.status ?? "Clash · 无可用快照",
       "clash_tun": observation?.tun ?? false, "conns": observation?.rows ?? [],
@@ -81,7 +89,12 @@ extension Session {
       "bound": profile.externalBaseline != nil,
       "version": MacUpdate.current, "supervised": Resident.managed,
       "watching": watcher?.watching == true, "proxy_addr": "127.0.0.1:\(previewPort)",
-      "reason": reason,
+      "japan_available": armed && liveNode(0) != nil
+        && profile.externalBaseline?[groups[0]]?.v4.country == "JP"
+        && profile.externalBaseline?[groups[0]]?.v6.country == "JP" && denied.isEmpty,
+      "reason": reason, "busy": installing, "starting": starting, "start_error": startError ?? "",
+      "recovery": takeover.pending && plan == nil,
+      "owned": takeover.pending && plan != nil,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
       "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
       "route_lines": lines, "app_rules": rows, "running_processes": running,
@@ -128,10 +141,12 @@ extension Session {
     sourceURLs[i] = url
     catalogs[i] = fresh
     measured = [:]
-    log((try? profile.validate(nodes)) == nil ? "节点缺失或身份变化 · 禁止启动" : "通道已载入 · 等待验证")
+    log((try? profile.independent.validate(nodes)) == nil ? "节点缺失或身份变化 · 禁止启动" : "通道已载入 · 等待验证")
   }
   func handle(_ url: String, _ body: [String: String]) throws -> Node {
-    guard let parts = URLComponents(string: url), url.hasPrefix("/api/") else {
+    guard let parts = URLComponents(string: url.replacingOccurrences(of: "+", with: "%20")),
+      url.hasPrefix("/api/")
+    else {
       throw Problem("无效请求")
     }
     func q(_ key: String) -> String {
@@ -143,12 +158,36 @@ extension Session {
     case "/api/processes": return ["processes": running]
     default: break
     }
-    guard !snapshot else { throw Problem("只读预览") }
+    if snapshot && interactionCheck && parts.path == "/api/fixture/reopen" {
+      profile = try decode(file)
+      return ok
+    }
+    guard
+      !snapshot
+        || (interactionCheck
+          && ["/api/route-lines", "/api/select", "/api/domestic/set"].contains(parts.path))
+    else { throw Problem("只读预览") }
     if q("slot") == "2" && profile.dual != true { throw Problem("请先在设置中开启双通道") }
-    if switching { throw Problem("正在处理异常组，请稍候") }
+    if installing || switching { throw Problem("正在处理异常组，请稍候") }
     switch parts.path {
     case "/api/toggle":
-      if plan == nil { try start() } else { stop("手动停止 · 不改变系统路由") }
+      guard let value = body["enable"], ["0", "1"].contains(value) else { throw Problem("缺少开关状态") }
+      if value == "1" && body["mode"] == "japan" {
+        guard !starting, plan == nil, !scanning, !damaged, !takeover.pending, denied.isEmpty,
+          let now = try? Observation.sample(), now.capable, now.warning == nil,
+          now.seal == profile.ruleSeal,
+          now.targets == observation?.targets
+        else { throw Problem("当前固定策略不可用，未更改预设") }
+        let old = profile
+        do {
+          try useCurrentJapan()
+          try persist(profile)
+        } catch {
+          profile = old
+          throw error
+        }
+      }
+      try setEnabled(value == "1", localOnly: body["mode"] == "local")
       return ok
     case "/api/external/recover":
       guard let i = Int(q("index")) else { throw Problem("未知分组") }
@@ -219,7 +258,8 @@ extension Session {
           sourceURLs[1] = nil
         }
         guard
-          next.dual == true || !next.pins.contains(where: { $0?.name.hasPrefix("2 · ") == true })
+          next.dual == true
+            || !next.pins.prefix(3).contains(where: { $0?.name.hasPrefix("2 · ") == true })
         else { throw Problem("请先将通道 2 的绑定改为主通道，或清除对应预设") }
         try persist(next)
         log(next.dual == true ? "双通道已开启 · 不自动切换" : "单通道已开启")
@@ -240,15 +280,35 @@ extension Session {
       return ok
     default: break
     }
-    guard plan == nil else { throw Problem("请先停止本地入口再编辑，避免热切换") }
+    guard plan == nil, !starting else { throw Problem("请先停止本地入口再编辑，避免热切换") }
+    startError = nil
     var next = profile
     switch parts.path {
+    case "/api/domestic/scan":
+      scanDomestic()
+      return ok
+    case "/api/domestic/set":
+      guard !scanningDomestic, let app = localApps.first(where: { $0.id == body["id"] }),
+        let value = body["enabled"], ["0", "1"].contains(value)
+      else { throw Problem("请重新扫描应用") }
+      if value == "1" && !app.preset {
+        guard
+          ask("允许「" + app.name + "」直连本地网络？", app.id + "\n支持简体中文不代表应用来自中国大陆。该应用将看到本地公网 IP，请确认应用身份。")
+        else { return ok }
+      }
+      var choices = next.localApps ?? [:]
+      choices[app.key] = (value == "1")
+      if app.preset { choices[app.id] = value == "1" }
+      next.localApps = choices
+      try persist(next)
+      log("已保存直连选择 · 独立接管后生效")
+      return ok
     case "/api/use-current":
       guard !scanning, !externalChecking, armed, alert == nil, external.count == 4,
         external == profile.externalBaseline
       else { throw Problem("请先核验当前四组出口") }
-      var locks = [String: String]()
-      for j in groups.indices {
+      var locks = next.countries ?? [:]
+      for j in groups.indices.prefix(3) {
         guard let name = liveNode(j), let raw = nodes[name], let cc = Market.code(name),
           let sample = external[groups[j]], sample.v4.country == cc, sample.v6.country == cc
         else {
@@ -258,14 +318,18 @@ extension Session {
         locks[groups[j]] = cc
       }
       let stamp = sampleID
-      guard ask("将已核验的四组保存为独立入口预设？", "会替换四组独立入口预设和预期出口。当前 Clash 分流及系统网络保持不变。"),
+      guard
+        ask(
+          "沿用已核验的三组出口？",
+          "会替换这三组的国家、固定节点和基准，未单独分流的应用跟随浏览器。当前 Clash 保持不变。\n"
+            + groups.prefix(3).compactMap { locks[$0].map(Market.label) }.joined(separator: " · ")),
         stamp == sampleID, armed, alert == nil, !externalChecking,
         external == profile.externalBaseline
       else { return ok }
       next.countries = locks
-      next.expected = external
+      next.expected = external.filter { $0.key != groups[3] }
       try persist(next)
-      log("已绑定四组预设与基准 · 现网仍由 Clash 接管")
+      log("已绑定三组预设与基准 · 现网仍由 Clash 接管")
       return ok
     case "/api/channels/refresh":
       scanSources()
@@ -292,7 +356,8 @@ extension Session {
       log("已载入订阅 · 现网节点未切换")
       return ok
     case "/api/route-lines":
-      guard body["action"] == "update", let id = body["id"], let i = groups.firstIndex(of: id),
+      guard body["action"] == "update", let id = body["id"],
+        let i = groups.prefix(3).firstIndex(of: id),
         let country = body["country"], Market.valid(country),
         nodes.keys.contains(where: { Market.code($0) == country })
       else { throw Problem("订阅缺少该地区节点") }
@@ -307,7 +372,7 @@ extension Session {
       log("已锁定" + Market.label(country) + " · 请手动选择同地区节点，现网未变")
       return ok
     case "/api/clear-pin":
-      guard let i = groups.firstIndex(of: q("group")) else { throw Problem("未知组") }
+      guard let i = groups.prefix(3).firstIndex(of: q("group")) else { throw Problem("未知组") }
       next.pins[i] = nil
       next.countries?.removeValue(forKey: groups[i])
       try persist(next)
@@ -336,25 +401,34 @@ extension Session {
       try applyCatalog(imported, i, url)
       return ok
     case "/api/select":
-      guard let i = groups.firstIndex(of: q("group")) else { throw Problem("无效线路") }
-      let name = q("node")
+      guard let i = groups.prefix(3).firstIndex(of: body["group"] ?? q("group")) else {
+        throw Problem("无效线路")
+      }
+      let name = body["node"] ?? q("node")
       if name == blocked {
         next.pins[i] = nil
       } else {
-        guard let node = nodes[name], let country = lock(i), Market.code(name) == country else {
-          throw Problem("请先锁定国家，再选择同地区节点")
-        }
+        guard let country = lock(i) else { throw Problem("请在本组第 1 项选择国家或地区，选中即锁定") }
+        guard let node = nodes[name] else { throw Problem("当前订阅中找不到这个节点，请刷新订阅") }
+        guard Market.code(name) == country else { throw Problem("节点与已锁定地区不符，请重选节点") }
         var locks = next.countries ?? [:]
         locks[groups[i]] = country
         next.countries = locks
         let pin = try Binding(name, node)
-        guard
-          ask(
-            "保存独立入口固定节点？",
+        if let old = next.pins[i], old.name == name, old != pin,
+          !ask(
+            "同名节点的地址或身份已改变，确认重新绑定？",
             labels[i] + "\n" + name + "\n身份摘要 " + String(pin.identity.prefix(16))
               + "\n不会修改 Clash 正在使用的节点。独立入口将核验双栈地区及原出口基准。")
-        else { throw Problem("已取消") }
+        {
+          throw Problem("已取消，保留原绑定")
+        }
         next.pins[i] = pin
+        if let slot = Int(name.prefix(1)), (1...2).contains(slot), !sourceIDs[slot - 1].isEmpty {
+          var sources = next.sources ?? [:]
+          sources[String(slot - 1)] = sourceIDs[slot - 1]
+          next.sources = sources
+        }
       }
       measured = [:]
     case "/api/peer":
@@ -414,7 +488,7 @@ extension Session {
           next.notes[key] = nil
         }
         if body["action"] == "upsert" {
-          guard groups.contains(id) else { throw Problem("禁止直连或未知目标") }
+          guard groups.prefix(3).contains(id) else { throw Problem("禁止直连或未知目标") }
           next.rules[name] = id
           next.notes[name] = body["note"] ?? ""
         }
@@ -442,13 +516,31 @@ extension Session {
       }
     }
   }
+  static func restoredSource(_ list: [Subscription], slot: Int, profile: Profile) -> Subscription? {
+    let prefix = "\(slot+1) · "
+    let saved = profile.pins.prefix(3).compactMap { $0 }.filter { $0.name.hasPrefix(prefix) }
+    if saved.isEmpty { return slot == 0 ? list.first { $0.active } : nil }
+    let matches = list.filter { source in
+      saved.allSatisfy { binding in
+        let rawName = String(binding.name.dropFirst(prefix.count))
+        guard let raw = source.nodes[rawName] else { return false }
+        return (try? Binding(binding.name, raw)) == binding
+      }
+    }
+    if matches.count == 1 { return matches.first }
+    return matches.first { $0.active } ?? (slot == 0 ? list.first { $0.active } : nil)
+  }
   func restoreSources(_ list: [Subscription]) {
     sources = list
     for i in 0..<2 {
       if sourceURLs[i] != nil && sourceIDs[i].isEmpty { continue }
       let wanted = profile.sources?[String(i)] ?? (sourceIDs[i].isEmpty ? nil : sourceIDs[i])
-      let selected =
-        wanted.map { id in list.first { $0.id == id } } ?? (i == 0 ? list.first { $0.active } : nil)
+      let selected: Subscription?
+      if let wanted {
+        selected = list.first { $0.id == wanted }
+      } else {
+        selected = Self.restoredSource(list, slot: i, profile: profile)
+      }
       guard let item = selected else {
         if wanted != nil {
           sourceIssue[i] = wanted == "manual" ? "请重新导入手动来源" : "原订阅不可用，请重选"
@@ -473,9 +565,6 @@ extension Session {
     let id = groups[i]
     if let cc = profile.countries?[id] { return cc }
     if let pin = profile.pins[i] { return Market.code(pin.name) }
-    if let baseline = profile.externalBaseline?[id], baseline.v4.country == baseline.v6.country {
-      return baseline.v4.country
-    }
     return nil
   }
   func liveNode(_ i: Int) -> String? {

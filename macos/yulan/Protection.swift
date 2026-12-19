@@ -52,6 +52,15 @@ struct Profile: Codable {
   var notes = [String: String]()
   var theme = "light"
   var dual: Bool?
+  var localApps: [String: Bool]?
+  // Keep the fourth legacy binding on disk for rollback and Clash monitoring only.
+  var independent: Profile {
+    var copy = self
+    if copy.pins.count == 4 { copy.pins[3] = nil }
+    copy.rules = rules.mapValues { $0 == groups[3] ? groups[2] : $0 }
+    copy.expected.removeValue(forKey: groups[3])
+    return copy
+  }
   var countries: [String: String]?
   var sources: [String: String]?
   var periodicEnabled: Bool?
@@ -94,36 +103,55 @@ func matches(
 ) -> Bool {
   !selected.isEmpty && Set(expected.keys) == selected && expected == measured
 }
+// Probe groups concurrently without sharing a listener, a credential argument or a result slot.
+private final class LineResult: @unchecked Sendable {
+  var result: Result<ExitPair, Error>?
+}
 func probe(_ plan: Plan, _ enabled: Set<String>) throws -> [String: ExitPair] {
+  let indices = groups.indices.filter { enabled.contains(groups[$0]) }
+  guard indices.allSatisfy(plan.ports.indices.contains) else { throw Problem("缺少线路端口") }
+  let slots = indices.map { _ in LineResult() }
+  DispatchQueue.concurrentPerform(iterations: indices.count) { idx in
+    slots[idx].result = Result { try probeLine(plan, indices[idx]) }
+  }
   var results = [String: ExitPair]()
-  for i in groups.indices where enabled.contains(groups[i]) {
-    func fetch(_ host: String, _ family: Int32) throws -> Address {
-      let p = Process()
-      let output = Pipe()
-      let input = Pipe()
-      p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-      p.environment = ["PATH": "/usr/bin:/bin"]
-      // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
-      p.arguments = [
-        "-q", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
-        "http://127.0.0.1:\(plan.ports[i])", "--config", "-", "https://" + host + "/json",
-      ]
-      p.standardInput = input
-      p.standardOutput = output
-      p.standardError = FileHandle.nullDevice
-      try p.run()
-      try input.fileHandleForWriting.write(
-        contentsOf: Data("proxy-user = \"router:\(plan.password)\"\n".utf8))
-      try input.fileHandleForWriting.close()
-      let data = output.fileHandleForReading.readDataToEndOfFile()
-      p.waitUntilExit()
-      guard p.terminationStatus == 0 else { throw Problem("通道验证失败") }
-      return try Address(data, family: family)
-    }
-    results[groups[i]] = try ExitPair(
-      v4: fetch("ipinfo.io", AF_INET), v6: fetch("v6.ipinfo.io", AF_INET6))
+  for (j, i) in indices.enumerated() {
+    guard let result = slots[j].result else { throw Problem("检测未完成") }
+    results[groups[i]] = try result.get()
   }
   return results
+}
+private func probeLine(_ plan: Plan, _ i: Int) throws -> ExitPair {
+  func fetch(_ host: String, _ family: Int32) throws -> Address {
+    let p = Process()
+    let output = Pipe()
+    let input = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+    p.environment = ["PATH": "/usr/bin:/bin"]
+    // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
+    p.arguments = [
+      "-q", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
+      "http://127.0.0.1:\(plan.ports[i])", "--config", "-", "https://" + host + "/json",
+    ]
+    p.standardInput = input
+    p.standardOutput = output
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    try input.fileHandleForWriting.write(
+      contentsOf: Data("proxy-user = \"router:\(plan.password)\"\n".utf8))
+    try input.fileHandleForWriting.close()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else {
+      throw Problem(
+        labels[i] + (family == AF_INET ? " IPv4" : " IPv6")
+          + " 无法连接，已保留固定节点（网络代码 \(p.terminationStatus)）")
+    }
+    let addr = try Address(data, family: family)
+    return addr
+  }
+  return try ExitPair(
+    v4: fetch("ipinfo.io", AF_INET), v6: fetch("v6.ipinfo.io", AF_INET6))
 }
 
 func parsePeer(_ data: Data, _ ids: Set<String>) throws -> [String: ExitPair] {

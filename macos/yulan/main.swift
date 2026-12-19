@@ -30,7 +30,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     NSApp.mainMenu = menu
     let tray = NSMenu()
     for (t, s) in [
-      ("打开稳定器", #selector(show)), ("停止本地入口", #selector(halt)), ("恢复上一份配置", #selector(restore)),
+      ("打开稳定器", #selector(show)), ("关闭代理并恢复原网络", #selector(halt)), ("恢复上一份配置", #selector(restore)),
       ("退出", #selector(quit)),
     ] {
       tray.addItem(withTitle: t, action: s, keyEquivalent: "").target = self
@@ -46,12 +46,6 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           ? "出口 · 监控" : self.session.engine.relay.flowing ? "出口 · TCP" : "出口 · 停"
       self.item.button?.toolTip = self.session.reason
       self.web.evaluateJavaScript("refresh()")
-      if self.session.reason.contains("警告") || self.session.reason.contains("已停止")
-        || self.session.reason.contains("需重新验证")
-      {
-        self.show()
-        NSApp.requestUserAttention(.criticalRequest)
-      }
     }
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -77,7 +71,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let demo: [String: Node] = [
         "日本 01": ["type": "ss", "server": "example.invalid", "port": 443],
         "香港 01": ["type": "ss", "server": "example.invalid", "port": 443],
-        "日本 02": ["type": "ss", "server": "example.invalid", "port": 443],
+        "🇯🇵 日本 + 02 #&%": ["type": "ss", "server": "example.invalid", "port": 443],
       ]
       session.restoreSources([
         Subscription(
@@ -96,7 +90,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       }
       session.reason = "模拟订阅 · 仅供界面验收"
     }
-    if !snapshot { session.scanSources() }
+    if !snapshot {
+      session.scanSources()
+      session.scanDomestic()
+      if session.takeover.pending { session.log("警告 · 上次接管未结束，请核查并恢复原网络") }
+    }
     if !snapshot && !CommandLine.arguments.contains("--background") { show() }
     web.loadHTMLString(
       try! String(
@@ -107,7 +105,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
-  @objc func halt() { session.stop("已从菜单栏停止") }
+  @objc func halt() { session.releaseNetwork() }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func restore() {
     guard !snapshot, session.denied.isEmpty, !session.switching, !session.externalChecking,
@@ -129,6 +127,14 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     sender.orderOut(nil)
     return false
+  }
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if session.installing { return .terminateCancel }
+    if session.takeover.pending {
+      session.releaseNetwork()
+      if session.takeover.pending { return .terminateCancel }
+    }
+    return .terminateNow
   }
   func applicationWillTerminate(_ n: Notification) { session.engine.stop() }
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { session.stop("界面异常 · 已停止入口") }
@@ -247,20 +253,190 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard snapshot else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-      self.web.evaluateJavaScript(
-        "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length]"
-      ) { result, error in
-        print(result ?? "UI error")
-        self.web.takeSnapshot(with: nil) { image, _ in
-          guard let data = image?.tiffRepresentation,
-            let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
-          else { exit(2) }
-          try! png.write(to: URL(fileURLWithPath: CommandLine.arguments.last!))
-          NSApp.terminate(nil)
+      if interactionCheck {
+        for warning in ["警告 · 出口探测失败", "警告 · 出口探测失败", "入口已停止", "需重新验证"] {
+          self.session.log(warning)
+          guard !self.window.isVisible, self.item.button?.toolTip == warning else { exit(7) }
         }
+        print("PASS background warnings leave the window hidden")
+        self.web.callAsyncJavaScript(Self.interaction, arguments: [:], in: nil, in: .page) {
+          outcome in
+          do {
+            guard try outcome.get() as? Bool == true else { exit(3) }
+            let saved = try self.session.decode(self.session.file)
+            guard saved.pins[3] == nil, saved.pins.prefix(3).allSatisfy({ $0 != nil }),
+              saved.countries?[groups[0]] == "JP"
+            else {
+              exit(4)
+            }
+            try fm.removeItem(at: self.session.directory)
+            print(
+              "PASS WKWebView country, channel, node, refresh, persisted three pins",
+              saved.dual == true ? "dual" : "single")
+            self.capture()
+          } catch {
+            print("UI test failed", error)
+            exit(5)
+          }
+        }
+      } else {
+        self.capture()
       }
     }
   }
+  static let interaction = """
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const assert=(ok,why)=>{if(!ok)throw new Error(why);};
+    const choose=(menu,val)=>{
+      assert(menu && !menu.disabled,'disabled '+val);
+      menu.value=val;assert(menu.value===val,'missing option '+val);
+      menu.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+    const until=async f=>{
+      for(let j=0;j<80;j++){await wait(50);if(f())return;}
+      throw new Error('timeout '+f);
+    };
+    const toggle=document.getElementById('btnToggle');
+    assert(!toggle.disabled&&toggle.textContent==='接管代理','initially off');
+    const original=request;
+    const intents=[];
+    let mode='ready';
+    request=async(url,opts={})=>{
+      if(url==='/api/toggle'){
+        intents.push(JSON.parse(opts.body).enable);
+        await wait(80);
+        mode=intents.length===1?'waiting':'ready';
+        return {ok:true,json:async()=>({ok:true})};
+      }
+      const response=await original(url,opts);
+      if(url!=='/api/status')return response;
+      const data=await response.json();
+      if(mode==='waiting')data.starting=true;
+      if(mode==='failed')data.start_error='模拟线路握手失败';
+      if(mode==='on'){data.active=true;data.paused=false;}
+      return {ok:true,json:async()=>data};
+    };
+    toggle.click();toggle.click();await wait(160);await refresh();
+    assert(intents.join('')==='1'&&toggle.disabled,'one enable request');
+    mode='failed';await refresh();await refresh();
+    assert(!toggle.disabled&&document.getElementById('healthAlertText').textContent.includes('模拟线路握手失败'),'visible error');
+    mode='on';await refresh();
+    assert(toggle.textContent==='关闭代理','on');
+    toggle.click();await wait(160);await refresh();
+    assert(intents.join('')==='10'&&toggle.textContent==='接管代理','off');
+    request=original;
+    const cards=Array.from(document.querySelectorAll('.route-card'));
+    assert(cards.length===3&&latestStatus.route_lines.length===3,'cards');
+    switchTab('whitelist');
+    assert(document.querySelectorAll('#domesticList input:checked').length===6,'six direct defaults');
+    const check=document.querySelector('#domesticList input');
+    check.click();
+    await until(()=>latestStatus.local_apps[0].enabled===false);
+    switchTab('rules');
+    for(let i=0;i<3;i++){
+      const card=cards[i],sel=card.querySelector('.card-node-sel'),country=card.querySelector('.card-country-sel');
+      if(i===0){
+        choose(country,'HK');
+        await until(()=>latestStatus.route_lines[i].country==='HK');
+        assert([...sel.options].every(o=>!o.value.includes('日本')),'wrong country options');
+      }
+      choose(country,'JP');
+      await until(()=>latestStatus.route_lines[i].country==='JP');
+      const slot=card.querySelector('.channel-lock select');
+      const channel=latestStatus.dual&&i%2===0?'2':'1';
+      if(latestStatus.dual){
+        choose(slot,channel);await until(()=>!sel.disabled);
+        assert([...sel.options].every(o=>!o.value||o.value.startsWith(channel+' · ')),'wrong slot');
+      }else assert(!slot,'extra channel');
+      const option=sel.options[1];
+      sel.focus();await refresh();await refresh();
+      if(i===0)await wait(3300);
+      assert(card.isConnected&&sel.isConnected&&option===sel.options[1],'refresh replaced selector');
+      const node=channel+' · '+(i%2?'日本 01':'🇯🇵 日本 + 02 #&%');
+      choose(sel,node);
+      await until(()=>latestStatus.route_lines[i].preset&&latestStatus.route_lines[i].node===node);
+      assert(sel.value===node,'save reset selection');
+    }
+    const err=await (await request('/api/select',{body:JSON.stringify({group:latestStatus.route_lines[0].id,node:'1 · 香港 01'})})).json();
+    assert(!err.ok&&err.error.includes('不符'),'wrong region accepted');
+    const loaded=await (await request('/api/fixture/reopen')).json();
+    await refresh();
+    assert(loaded.ok&&!latestStatus.local_apps[0].enabled&&latestStatus.route_lines.every((l,i)=>l.preset&&l.country==='JP'&&cards[i].querySelector('.card-node-sel').value===l.node),'reload');
+    return true;
+    """
+  func capture() {
+    self.web.evaluateJavaScript(
+      "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length]"
+    ) { result, error in
+      print(result ?? "UI error")
+      self.web.takeSnapshot(with: nil) { image, _ in
+        guard let data = image?.tiffRepresentation,
+          let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+        else { exit(2) }
+        try! png.write(to: URL(fileURLWithPath: CommandLine.arguments.last!))
+        NSApp.terminate(nil)
+      }
+    }
+  }
+}
+// Diagnostic path uses only a closed loopback relay. No system settings, no handoff.
+if CommandLine.arguments.contains("--check-pins") {
+  do {
+    let test = Session(observe: false)
+    test.profile = try test.decode(test.file)
+    test.restoreSources(Subscription.scan())
+    test.localApps = DomesticApp.scan([])
+    test.observation = try Observation.sample()
+    try test.useCurrentJapan()
+    let view = try Observation.sample()
+    guard view.capable, view.warning == nil, view.seal == test.profile.ruleSeal,
+      test.enabled.count == 3, test.pending.isEmpty, !test.takeover.pending
+    else { throw Problem("环境或固定节点未就绪") }
+    try verifyCore(previewCore)
+    let candidate = try test.candidatePlan(prepare: true)
+
+    try test.engine.start(previewCore, candidate, previewPort, guarded: true)
+    defer { test.engine.stop() }
+    guard !test.engine.relay.flowing else { throw Problem("入口状态错误") }
+    var passed = 0
+    for id in groups.prefix(3) {
+      do {
+        let result = try probe(candidate, [id])
+        guard let pair = result[id], let cc = test.profile.countries?[id] else { continue }
+        let region = pair.v4.country == cc && pair.v6.country == cc
+        print(
+          "probe", id, "country matches", region, "same as fixed JP",
+          test.profile.externalBaseline?[groups[0]] == pair)
+        if region && test.profile.externalBaseline?[groups[0]] == pair { passed += 1 }
+      } catch { print("probe", id, (error as? Problem)?.errorDescription ?? "不可用") }
+    }
+    guard passed == 3, !test.engine.relay.flowing else { throw Problem("未能通过三组测试") }
+    print("PASS selected subscriptions through isolated core, gate closed")
+  } catch {
+    print((error as? Problem)?.errorDescription ?? "测试失败")
+    exit(1)
+  }
+  exit(0)
+}
+if CommandLine.arguments.contains("--check-apps") {
+  let apps = DomesticApp.scan(
+    NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL }
+      + DomesticApp.defaults.compactMap {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.1)
+      })
+  let running = NSWorkspace.shared.runningApplications.filter { app in
+    apps.contains { $0.preset && $0.url != nil && $0.id == app.bundleIdentifier }
+  }
+  let trusted = running.filter {
+    DomesticApp.allows(
+      $0.executableURL?.path ?? "", $0.processIdentifier, apps.filter { $0.preset })
+  }
+  print("running presets", running.count, "trusted", trusted.count)
+  guard trusted.count == running.count else { exit(6) }
+  print(
+    "installed presets", apps.filter { $0.preset && $0.url != nil }.count, "additional candidates",
+    apps.filter { !$0.preset }.count)
+  exit(0)
 }
 if CommandLine.arguments.contains("--check-sources") {
   do {
@@ -273,18 +449,26 @@ if CommandLine.arguments.contains("--check-sources") {
     print(
       "vendors", Set(test.sources.map { $0.vendor }).count, "sources", test.sources.count, "counts",
       test.sources.map { $0.nodes.count }, "loaded", test.nodes.count, "armed", test.armed,
-      "selected", lines.map { ($0["node"] as? String ?? "").count > 0 }, "choices",
+      "selected", lines.map { ($0["current_node"] as? String ?? "").count > 0 }, "choices",
       lines.map { ($0["options"] as? [String])?.count ?? 0 })
-    guard test.armed, lines.allSatisfy({ ($0["node"] as? String ?? "") != "" }) else { exit(2) }
+    guard test.armed, lines.allSatisfy({ ($0["current_node"] as? String ?? "") != "" }) else {
+      exit(2)
+    }
     if CommandLine.arguments.contains("--verify-exits") {
       let real = try RouteProbe.check()
       let baseline = test.profile.externalBaseline
       print("dual-stack matches", groups.filter { real[$0] == baseline?[$0] }.count)
       guard baseline == real else { exit(3) }
+      test.external = real
+      let inventory = try VPNInventory.read()
+      let target = try test.validatedVPN(inventory, VPNInventory.routes())
+      guard case .verge = target else { exit(4) }
+      try verifyCore(previewCore)
+      print("PASS read-only takeover preflight, active tunnel matched, core signature verified")
     }
     exit(0)
   } catch {
-    print("检查未完成")
+    print((error as? Problem)?.errorDescription ?? "检查未完成")
     exit(1)
   }
 }

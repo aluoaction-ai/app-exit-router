@@ -5,7 +5,7 @@ func systemRoutesMatch(_ device: String) -> Bool {
     let task = Process()
     let pipe = Pipe()
     task.executableURL = URL(fileURLWithPath: "/sbin/route")
-    task.arguments = ["-n", "get", ip]
+    task.arguments = ["-n", "get", ip.contains(":") ? "-inet6" : "-inet", ip]
     task.standardOutput = pipe
     task.standardError = FileHandle.nullDevice
     do { try task.run() } catch { return false }

@@ -37,6 +37,54 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         try fm.copyItem(at:file,to:vendor.appendingPathComponent("mock.yaml"))
         try fm.createSymbolicLink(at:vendor.appendingPathComponent("link.yaml"),withDestinationURL:file)
         precondition(LocalSource.discover(in:dir).count==1)
+        let party=dir.appendingPathComponent("mihomo-party")
+        try fm.createDirectory(at:party,withIntermediateDirectories:true)
+        try fm.copyItem(at:file,to:party.appendingPathComponent("mock.yml"))
+        precondition(Set(Subscription.scan(in:dir).map{$0.vendor})==Set(["阡陌星云","Mihomo Party"]))
+        let sid=UUID()
+        let inventory=VPNInventory.parse("* (Connected)   \(sid.uuidString) VPN (com.example.test) \"Demo\" [VPN]")
+        precondition(inventory.services[sid]=="Demo" && inventory.active==[sid])
+        let detected=try inventory.target(seal:nil,routes:["utun4"])
+        precondition(detected == .system(sid))
+        precondition((try? inventory.target(seal:"seal",routes:["utun4"])) == nil)
+        precondition((try? VPNInventory().target(seal:nil,routes:["utun1"])) == nil)
+        precondition((try? VPNInventory().target(seal:"seal",routes:["utun1"])) == .verge("seal"))
+        precondition((try? VPNInventory.parse("unknown").target(seal:nil,routes:["en0"])) == nil)
+        let original:Node=["HTTPEnable":0,"HTTPPort":8080,"ExceptionsList":["example.invalid"]]
+        let ours=try ProxyReceipt.pointingHere(original)
+        precondition(ProxyReceipt.owns(ours))
+        let restoredProxy=try ProxyReceipt.restoring(ours,original.filter{ProxyReceipt.keys.contains($0.key)})
+        precondition(NSDictionary(dictionary:original).isEqual(to:restoredProxy))
+        var hijack=ours
+        hijack["HTTPSPort"]=9090
+        precondition((try? ProxyReceipt.restoring(hijack,[:]))==nil)
+        precondition((try? ProxyReceipt.pointingHere(["ProxyAutoConfigEnable":1]))==nil)
+        for failure in 0...3 {
+            var trace=[Int]()
+            func step(_ i:Int)throws{trace.append(i);if i==failure{throw Problem("simulated")}}
+            do {
+                try Takeover.switchOver(claim:{try step(0)},disconnect:{try step(1)},verify:{try step(2)},rollback:{trace.append(4)})
+                precondition(failure==3 && trace==[0,1,2])
+            } catch {precondition(trace==Array(0...failure)+[4])}
+        }
+        print("PASS VPN discovery, ambiguous tunnel refusal, guarded handoff order, failure rollback, proxy ownership")
+        let realProbe=dir.appendingPathComponent("fixture")
+        try Data("fixture".utf8).write(to:realProbe)
+        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:realProbe.path)
+        let alias=dir.appendingPathComponent("legacy")
+        try fm.createSymbolicLink(at:alias,withDestinationURL:realProbe)
+        precondition(RouteProbe.sameExecutable(realProbe.path,alias))
+        precondition(!RouteProbe.sameExecutable(file.path,alias))
+        precondition(VPNInventory.physical(["en0","no-v6"]))
+        precondition(!VPNInventory.physical(["en0","utun2"]))
+        let idle=Session(observe:false)
+        idle.scanning=true
+        try idle.setEnabled(true)
+        try idle.setEnabled(true)
+        precondition(idle.starting && idle.plan==nil)
+        try idle.setEnabled(false)
+        precondition(!idle.starting && idle.plan==nil)
+        print("PASS canonical probe path, physical routes, idle start, queued click and cancel")
         let targetNames=["A","B","B","B"]
         precondition(RouteProbe.matchesRoute(0,chain:["A","Guard-OpenAI"],targets:targetNames))
         precondition(!RouteProbe.matchesRoute(0,chain:["B","Guard-OpenAI"],targets:targetNames))
@@ -86,6 +134,9 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let testSources=Session(observe:false)
         let one=Subscription(file:dir.appendingPathComponent("a.yaml"),vendor:"Clash Verge Rev",title:"demo",active:true,nodes:["日本 01":sampleNode,"香港 01":sampleNode])
         let two=Subscription(file:dir.appendingPathComponent("b.yaml"),vendor:"B",title:"demo2",active:false,nodes:["日本 02":sampleNode])
+        var remembered=Profile()
+        remembered.pins[0]=try Binding("1 · 日本 02",sampleNode)
+        precondition(Session.restoredSource([one,two],slot:0,profile:remembered)?.id==two.id)
         testSources.restoreSources([one,two])
         testSources.load(two,1)
         precondition(testSources.nodes.count==2 && testSources.profile.dual != true)
@@ -225,7 +276,45 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         print("PASS identity, corrupt settings, 10000 comparisons, drift and incomplete measurements")
         let engine=Engine()
         defer { engine.stop() }
+        precondition(DomesticApp.candidate("Example","org.example.news",["zh-Hans"],[]))
+        precondition(!DomesticApp.candidate("浏览器","org.example.browser",["zh-Hans"],[]))
+        precondition(!DomesticApp.candidate("Codex","com.openai.codex",["zh-CN"],[]))
+        precondition(!DomesticApp.candidate("Example","org.test",["zh-Hans"],["https"]))
+        precondition(!DomesticApp.allows("/tmp/WeChat",1,DomesticApp.placeholders))
+        let three=Array(confirmed.prefix(3))
+        let independent=try config(three,nodes,p,36782,"")
+        precondition(independent.ports.count==3 && routeIndex("/tmp/Unlisted",independent.names)==2)
+        let allow:LocalBypass={_,_ in true}
+        precondition(resolvedLine("/tmp/ChatGPT",1,independent.names,allow)==0)
+        precondition(resolvedLine("/tmp/Gemini",1,independent.names,allow)==1)
+        precondition(resolvedLine("/tmp/Google Chrome",1,independent.names,allow)==2)
+        precondition(resolvedLine("/tmp/WeChat",1,independent.names,allow)==3)
+        precondition(resolvedLine("/tmp/WeChat",0,independent.names,allow)==2)
+        for directMode in [false,true] {
+            let preview=try config(three,nodes,p,36782,"",bypass:{path,_ in directMode && path.hasSuffix("/curl")})
+            let manifest=try JSONSerialization.jsonObject(with:preview.data) as! Node
+            precondition((manifest["proxy-groups"] as! [Node]).count==3 && preview.ports.count==4)
+            try engine.start(core,preview,p,guarded:true)
+            precondition(engine.relay.renew(for:8,initial:true))
+            let curl=Process(),pipe=Pipe()
+            curl.executableURL=URL(fileURLWithPath:"/usr/bin/curl")
+            curl.arguments=["-q","--max-time","4","--noproxy","","--proxy","http://127.0.0.1:\(p)","-s","http://127.0.0.1:36783/check"]
+            curl.standardOutput=pipe
+            try curl.run()
+            let reply=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+            curl.waitUntilExit()
+            guard reply.contains(directMode ? "MOCK-US":"MOCK-JP") else {throw Problem("direct exception or default port mismatch")}
+            engine.relay.suspend()
+            precondition(!engine.relay.flowing)
+            engine.stop()
+        }
+        print("PASS browser default port, signed-app policy filters, explicit local bypass, closed gate")
         let gated=try config(confirmed,nodes,p,36782,"")
+        let escapedNode:Node=["type":"http","server":"127.0.0.1","port":36782,"password":"example/with/slashes"]
+        let escaped=try config(["test","test","test"],["test":escapedNode],p,36782,"")
+        precondition(!String(decoding:escaped.data,as:UTF8.self).contains("\\/"))
+        try engine.start(core,escaped,p,guarded:true)
+        engine.stop()
         let root=try JSONSerialization.jsonObject(with:gated.data) as! Node
         for line in root["proxy-groups"] as! [Node] {
             let options=line["proxies"] as! [String]

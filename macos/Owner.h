@@ -32,7 +32,7 @@ static inline int ownerPath(int client,int server,char *out,int capacity) {
             if(ntohs(s->insi_lport)!=client || ntohs(s->insi_fport)!=server) continue;
             if(s->insi_laddr.ina_46.i46a_addr4.s_addr!=htonl(INADDR_LOOPBACK) ||
                s->insi_faddr.ina_46.i46a_addr4.s_addr!=htonl(INADDR_LOOPBACK)) continue;
-            found=proc_pidpath(pid,out,capacity)>0;
+            found=proc_pidpath(pid,out,capacity)>0 ? pid : 0;
             break;
         }
         free(fds);

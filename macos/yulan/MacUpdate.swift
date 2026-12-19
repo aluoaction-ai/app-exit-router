@@ -72,10 +72,7 @@ struct MacUpdate {
   }
   func install() throws -> URL {
     guard available else { throw Problem("没有可安装的新版") }
-    let parent = Bundle.main.bundleURL.deletingLastPathComponent()
-    guard ["/Applications", "/Volumes/MacData/03_mac_ruanjian/yingyong"].contains(parent.path),
-      parent.resolvingSymlinksInPath().path == parent.path
-    else { throw Problem("请在已安装目录更新") }
+    let parent=try Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
     let sig = try Online.fetch(Online.validate(url + ".sig"), asset: true)
     let archive = try Online.fetch(Online.validate(url), asset: true)
     try verify(archive, sig)

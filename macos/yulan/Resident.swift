@@ -35,10 +35,20 @@ enum Resident {
     /usr/bin/codesign --verify --deep --strict -R="cdhash H\"$2\"" "$1"
     exec "$1/Contents/MacOS/IPExitStabilizer" --background --supervised
     """#
-  static func register(_ app: URL) throws {
-    let external = app.path.hasPrefix("/Volumes/MacData/03_mac_ruanjian/yingyong/")
-    guard external || app.path.hasPrefix("/Applications/"),
-      app.resolvingSymlinksInPath().path == app.path,
+  static let mounted = "/Volumes/MacData/03_Apps/yingyong"
+  static let legacy = "/Volumes/MacData/03_mac_ruanjian/yingyong"
+  static func installDirectory(_ parent: URL) throws -> URL {
+    let resolved = parent.resolvingSymlinksInPath()
+    guard ["/Applications", mounted, legacy].contains(parent.path),
+      resolved.path == parent.path || (parent.path == legacy && resolved.path == mounted)
+    else { throw Problem("请从受信任的安装目录运行") }
+    return resolved
+  }
+  static func register(_ candidate: URL) throws {
+    let parent = try installDirectory(candidate.deletingLastPathComponent())
+    let app = parent.appendingPathComponent(candidate.lastPathComponent)
+    let external = parent.path != "/Applications"
+    guard app.resolvingSymlinksInPath().path == app.path,
       !fm.fileExists(atPath: target.path) || registered
     else { throw Problem("请从受信任的安装目录启用登录守护") }
     var uuid = ""

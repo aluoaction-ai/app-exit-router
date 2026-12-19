@@ -64,9 +64,10 @@ func parseNodes(_ source:Data,strict:Bool) throws -> [String:Node] {
     return result
 }
 
-struct Plan {let data:Data;let names:[String:Int];let ports:[Int];let password:String}
-func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, _ extra:String) throws -> Plan {
-    guard pins.count == 4, (1024...65535).contains(port), (1...65535).contains(upstream), port != upstream else { throw Problem("请检查端口，入口与上游不能相同。") }
+typealias LocalBypass = (String,Int32)->Bool
+struct Plan {let bypass:LocalBypass?;let data:Data;let names:[String:Int];let ports:[Int];let password:String}
+func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, _ extra:String, bypass:LocalBypass?=nil) throws -> Plan {
+    guard pins.count == 3 || (pins.count == 4 && bypass == nil), (1024...65535).contains(port), (1...65535).contains(upstream), port != upstream else { throw Problem("请检查端口，入口与上游不能相同。") }
     var proxies = [Node](), lines = [Node](), rules = [String]()
     for (i,pin) in pins.enumerated() {
         var target = "REJECT"
@@ -87,26 +88,29 @@ func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, 
         lines.append(["name":groups[i],"type":"select","proxies":[target]])
     }
     var names=[String:Int]()
+    if pins.count==3 {names["/"]=2}
     for (i,list) in appNames.enumerated() {for name in list {names[name.lowercased()]=i}}
     for line in extra.split(separator:"\n") {
         let p = line.split(separator:"=",omittingEmptySubsequences:false).map { $0.trimmingCharacters(in:.whitespaces) }
         guard p.count == 2, !p[0].isEmpty, !p[0].contains("/"),
-              let i = Int(p[1]), (1...4).contains(i) else {throw Problem("自定义规则每行写 进程名=组号，例如 Firefox=3")}
+              let i = Int(p[1]), (1...pins.count).contains(i) else {throw Problem("自定义规则每行写 进程名=组号，例如 Firefox=3")}
         names[p[0].lowercased()]=i-1
         names["/"+p[0].lowercased()]=i-1
     }
     let occupied = Set(proxies.compactMap{Int(String(describing:$0["port"] ?? ""))}+[port,upstream])
     var ports=[Int](), listeners=[Node]()
-    for i in groups.indices {
+    for i in 0..<(pins.count + (bypass == nil ? 0 : 1)) {
         guard let free=(0..<50).map({_ in Int.random(in:20000...48000)}).first(where:{!occupied.contains($0) && !ports.contains($0) && !listening($0)}) else {throw Problem("内部端口不足")}
         ports.append(free)
         listeners.append(["name":"line-\(i)","type":"mixed","listen":"127.0.0.1","port":free])
-        rules.append("IN-PORT,\(free),\(groups[i])")
+        // The last authenticated listener is reachable only for explicitly approved local applications.
+        let target = i < pins.count ? groups[i] : "DIRECT"
+        rules.append("IN-PORT,\(free),\(target)")
     }
     rules.append("MATCH,REJECT")
     let password=UUID().uuidString
-    let settings:Node = ["authentication":["router:"+password],"listeners":listeners,"allow-lan":false,"bind-address":"127.0.0.1","mode":"rule","log-level":"warning","find-process-mode":"off","profile":["store-selected":false],"proxies":proxies,"proxy-groups":lines,"rules":rules]
-    return Plan(data:try JSONSerialization.data(withJSONObject:settings,options:[.sortedKeys]),names:names,ports:ports,password:password)
+    let settings:Node = ["ipv6":true,"authentication":["router:"+password],"listeners":listeners,"allow-lan":false,"bind-address":"127.0.0.1","mode":"rule","log-level":"warning","find-process-mode":"off","profile":["store-selected":false],"proxies":proxies,"proxy-groups":lines,"rules":rules]
+    return Plan(bypass:bypass,data:try JSONSerialization.data(withJSONObject:settings,options:[.sortedKeys,.withoutEscapingSlashes]),names:names,ports:ports,password:password)
 }
 
 func listening(_ port:Int) -> Bool {
@@ -185,7 +189,7 @@ final class Engine {
                 if !p.isRunning {break}
                 if plan.ports.allSatisfy({listening($0) && owns($0,p.processIdentifier)}) {
                     try fm.removeItem(at:file)
-                    try relay.start(port,plan.names,plan.ports,plan.password,guarded:guarded)
+                    try relay.start(port,plan.names,plan.ports,plan.password,guarded:guarded,bypass:plan.bypass)
                     return
                 }
                 usleep(50_000)
