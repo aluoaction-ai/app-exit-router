@@ -7,6 +7,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: 1320, height: 950),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+  var downloading = false
   var web: WKWebView!
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,10 +33,16 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     item.button?.title = "出口 · 停"
     session.changed = { [weak self] in
       guard let self else { return }
-      self.item.button?.title = self.session.engine.relay.flowing ? "出口 · TCP" : "出口 · 停"
+      self.item.button?.title =
+        self.session.reason.contains("警告")
+        ? "出口 · 警告"
+        : self.session.observation?.guarded == true
+          ? "出口 · 监控" : self.session.engine.relay.flowing ? "出口 · TCP" : "出口 · 停"
       self.item.button?.toolTip = self.session.reason
       self.web.evaluateJavaScript("refresh()")
-      if self.session.reason.contains("已停止") || self.session.reason.contains("需重新验证") {
+      if self.session.reason.contains("警告") || self.session.reason.contains("已停止")
+        || self.session.reason.contains("需重新验证")
+      {
         self.show()
         NSApp.requestUserAttention(.criticalRequest)
       }
@@ -55,6 +62,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     window.title = "IP 出口稳定器 · macOS 预览"
     window.contentView = web
     window.center()
+    if snapshot && CommandLine.arguments.contains("--show-routing") {
+      session.observation = try? Observation.sample()
+      session.reason = "Clash 只读快照 · 独立入口关闭"
+    }
     if !snapshot { show() }
     web.loadHTMLString(
       try! String(
@@ -105,6 +116,48 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       return
     }
     do {
+      let endpoint = URLComponents(string: url)
+      let i = endpoint?.queryItems?.first(where: { $0.name == "slot" })?.value == "2" ? 1 : 0
+      let refreshing =
+        endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
+      let release = endpoint?.path == "/api/update/check"
+      if !snapshot && (release || refreshing || endpoint?.path == "/api/online") {
+        guard !downloading, release || session.plan == nil else { throw Problem("请等待操作完成或停止本地入口") }
+        var remote: URL?
+        if !release {
+          remote = refreshing ? session.sourceURLs[i] : try Online.prompt()
+          guard remote != nil else {
+            replyHandler(["ok": true], nil)
+            return
+          }
+        }
+        let source = remote
+        downloading = true
+        DispatchQueue.global(qos: .utility).async {
+          let result = Result { () throws -> (String, [String: Node]) in
+            if let source { return ("", try parseNodes(Online.fetch(source), strict: true)) }
+            return (try Online.checkRelease(), [:])
+          }
+          DispatchQueue.main.async {
+            self.downloading = false
+            do {
+              let (tag, nodes) = try result.get()
+              if let source { try self.session.applyCatalog(nodes, i, source) }
+              replyHandler(["ok": true, "tag": tag], nil)
+            } catch {
+              replyHandler(
+                ["ok": false, "error": (error as? Problem)?.errorDescription ?? "无法完成验证，保留现有配置"],
+                nil)
+            }
+          }
+        }
+        return
+      }
+      if downloading
+        && !["/api/status", "/api/processes", "/api/toggle"].contains(endpoint?.path ?? "")
+      {
+        throw Problem("请等待当前下载完成")
+      }
       replyHandler(try session.handle(url, payload["body"] as? [String: String] ?? [:]), nil)
     } catch {
       replyHandler(
@@ -127,6 +180,25 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
       }
     }
+  }
+}
+if CommandLine.arguments.contains("--routes") {
+  do {
+    let result = try RouteProbe.check()
+    for id in groups { print(id, result[id]!.display) }
+    exit(0)
+  } catch {
+    print("未完成四组核实", error.localizedDescription)
+    exit(1)
+  }
+}
+if CommandLine.arguments.contains("--check-release") {
+  do {
+    print(try Online.checkRelease())
+    exit(0)
+  } catch {
+    print("官方版本不可用")
+    exit(1)
   }
 }
 if CommandLine.arguments.contains("--audit") {

@@ -35,13 +35,20 @@ extension Session {
         "options": [blocked] + nodes.keys.sorted(),
         "country_name": profile.expected[id]?.v4.country ?? "待核验",
         "country": profile.expected[id]?.v4.country ?? "",
+        "clash_sample": external[id]?.display ?? "未核验",
+        "clash_expected": profile.externalBaseline?[id]?.display ?? "未绑定",
         "actual": info, "expected": locked, "ok": flowing && pin != nil,
       ]
     }
     return [
       "clash": observation?.status ?? "Clash · 无可用快照",
       "clash_tun": observation?.tun ?? false, "conns": observation?.rows ?? [],
-      "version": "1.10.0-preview.2", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
+      "guarded": observation?.guarded ?? false, "guard_groups": observation?.manual ?? [],
+      "guard_counts": observation?.sessions ?? [], "observed_port": observation?.port ?? 0,
+      "online": sourceURLs.map { $0?.scheme == "https" },
+      "sampling": externalChecking, "periodic": autoProbe, "observed_at": externalTime ?? "",
+      "external_alert": externalWarning ?? "", "bound": profile.externalBaseline != nil,
+      "version": "1.10.0-preview.4", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
       "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
       "route_lines": lines, "app_rules": rows, "running_processes": running,
@@ -52,6 +59,20 @@ extension Session {
       "last_probe": updated == .distantPast
         ? "—" : updated.formatted(date: .omitted, time: .standard),
     ]
+  }
+  func applyCatalog(_ imported: [String: Node], _ i: Int, _ url: URL) throws {
+    guard plan == nil else { throw Problem("入口正在运行，更新已取消") }
+    var fresh = [String: Node]()
+    for (key, node) in imported {
+      let name = "\(i+1) · " + key
+      guard (try? Binding(name, node)) != nil else { continue }
+      fresh[name] = node
+    }
+    guard !fresh.isEmpty else { throw Problem("没有合规节点，保留原通道") }
+    sourceURLs[i] = url
+    catalogs[i] = fresh
+    measured = [:]
+    log((try? profile.validate(nodes)) == nil ? "节点缺失或身份变化 · 禁止启动" : "通道已载入 · 等待验证")
   }
   func handle(_ url: String, _ body: [String: String]) throws -> Node {
     guard let parts = URLComponents(string: url), url.hasPrefix("/api/") else {
@@ -71,7 +92,41 @@ extension Session {
     case "/api/toggle":
       if plan == nil { try start() } else { stop("手动停止 · 不改变系统路由") }
       return ok
+    case "/api/external/confirm":
+      guard !externalChecking, observation?.guarded == true, external.count == 4 else {
+        throw Problem("请先完成四组检测")
+      }
+      let sample = external
+      let text = groups.indices.compactMap { i in
+        sample[groups[i]].map { labels[i] + "\n" + $0.display }
+      }.joined(separator: "\n")
+      guard ask("确认替换 Clash 出口比对基准？", text + "\n仅用于告警，不阻断现网。"), sample == external,
+        !externalChecking
+      else { return ok }
+      var next = profile
+      next.externalBaseline = sample
+      try persist(next)
+      externalWarning = nil
+      log("已保存四组出口基准 · 仅告警")
+      return ok
+    case "/api/external/periodic":
+      if !autoProbe {
+        guard profile.externalBaseline != nil, observation?.guarded == true else {
+          throw Problem("请核验并确认基准后启用")
+        }
+        guard ask("本次运行每五分钟核验出口？", "通过 Clash 发起八次 IPinfo 请求。检测失败或出口变化时告警，不调整代理。退出后停止。") else {
+          return ok
+        }
+      }
+      autoProbe.toggle()
+      nextExternal = .now
+      return ok
     case "/api/probe":
+      if observation?.guarded == true {
+        guard !externalChecking else { throw Problem("正在核验") }
+        externalCheck()
+        return ok
+      }
       guard live, !checking else { throw Problem("需先启动并完成首次验证") }
       verify()
       return ok
@@ -114,17 +169,7 @@ extension Session {
         url = selected
       }
       let imported = try readNodes(url, strict: true)
-      var fresh = [String: Node]()
-      for (key, node) in imported {
-        let name = "\(i+1) · " + key
-        guard (try? Binding(name, node)) != nil else { continue }
-        fresh[name] = node
-      }
-      guard !fresh.isEmpty else { throw Problem("没有合规节点，保留原通道") }
-      sourceURLs[i] = url
-      catalogs[i] = fresh
-      measured = [:]
-      log((try? next.validate(nodes)) == nil ? "节点缺失或身份变化 · 禁止启动" : "本地通道已载入 · 等待验证")
+      try applyCatalog(imported, i, url)
       return ok
     case "/api/select":
       guard let i = groups.firstIndex(of: q("group")) else { throw Problem("无效线路") }

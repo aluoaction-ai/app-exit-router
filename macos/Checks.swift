@@ -37,6 +37,30 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         try fm.copyItem(at:file,to:vendor.appendingPathComponent("mock.yaml"))
         try fm.createSymbolicLink(at:vendor.appendingPathComponent("link.yaml"),withDestinationURL:file)
         precondition(LocalSource.discover(in:dir).count==1)
+        let targetNames=["A","B","B","B"]
+        precondition(RouteProbe.matchesRoute(0,chain:["A","Guard-OpenAI"],targets:targetNames))
+        precondition(!RouteProbe.matchesRoute(0,chain:["B","Guard-OpenAI"],targets:targetNames))
+        precondition(!RouteProbe.matchesRoute(1,chain:["B","Guard-Browser"],targets:targetNames))
+        precondition(!RouteProbe.matchesRoute(2,chain:["B","auto","Guard-Browser"],targets:targetNames))
+        let endpoint=try Online.validate("https://example.invalid/source")
+        precondition(endpoint.host=="example.invalid")
+        for bad in ["http://example.invalid","https://127.0.0.1","https://example.invalid:9999","https://example.invalid/\n","https://example.invalid/\""] {
+            precondition((try? Online.validate(bad))==nil)
+        }
+        var guarded=Observation()
+        guarded.tun=true;guarded.mode="规则"
+        var map=[String:Node]()
+        map["leaf"]=["type":"AnyTLS"]
+        let rulesForGuard:[Node]=Observation.names.map {id in
+            map[id]=["type":"Selector","all":["leaf"],"now":"leaf"]
+            return ["proxy":id,"type":id=="Guard-Other" ? "Match":"ProcessPathRegex"]
+        }
+        guarded.checkGroups(map,rulesForGuard)
+        precondition(guarded.guarded)
+        map["leaf"]=["type":"Direct"]
+        guarded.checkGroups(map,rulesForGuard)
+        precondition(!guarded.guarded)
+        print("PASS source URL restrictions and manual-only guard detection")
         var audit=Observation()
         let testMap:[String:Node]=["pin":["type":"AnyTLS"],"group":["type":"Selector","now":"pin"],"old":["type":"Vless"],"auto":["type":"URLTest","now":"pin"],"direct":["type":"Direct"]]
         for route in [["pin","group"],["old","group"],["pin","auto"],["direct"],["unknown"]] {

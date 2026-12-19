@@ -51,6 +51,7 @@ struct Profile: Codable {
   var rules = [String: String]()
   var notes = [String: String]()
   var theme = "light"
+  var externalBaseline: [String: ExitPair]?
   func validate(_ nodes: [String: Node]) throws -> [String] {
     guard pins.count == 4, rules.values.allSatisfy(groups.contains),
       rules.keys.allSatisfy(validProcess),

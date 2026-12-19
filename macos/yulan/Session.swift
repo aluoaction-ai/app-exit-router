@@ -82,6 +82,7 @@ final class Session {
     }
     monitor.pathUpdateHandler = { [weak self] next in
       guard let self else { return }
+      if let old = self.path, old != next { self.invalidateExternal() }
       if let old = self.path, old != next, self.plan != nil { self.stop("网络路径变化 · 需重新验证") }
       self.path = next
     }
@@ -89,6 +90,7 @@ final class Session {
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
         [weak self] _ in
+        self?.invalidateExternal()
         if self?.plan != nil { self?.stop("睡眠或唤醒 · 需重新验证") }
       }
     }
@@ -96,6 +98,9 @@ final class Session {
   }
   func decode(_ url: URL) throws -> Profile {
     let value = try JSONDecoder().decode(Profile.self, from: Data(contentsOf: url))
+    if let external = value.externalBaseline {
+      _ = try parsePeer(JSONEncoder().encode(external), Set(groups))
+    }
     if !value.expected.isEmpty {
       _ = try parsePeer(JSONEncoder().encode(value.expected), Set(value.expected.keys))
     }
@@ -134,6 +139,7 @@ final class Session {
   }
   func tick() {
     observeClash()
+    if autoProbe, !externalChecking, ContinuousClock.now >= nextExternal { externalCheck() }
     guard plan != nil else { return }
     if engine.child?.isRunning != true || !engine.relay.ready
       || (live && !pendingFirst && !engine.relay.flowing)
@@ -229,6 +235,47 @@ final class Session {
   }
   var pendingFirst = false
   var observation: Observation?
+  var external = [String: ExitPair]()
+  var externalChecking = false, autoProbe = false
+  var nextExternal = ContinuousClock.now
+  var externalTime: String?
+  var externalWarning: String?
+  var sampleID = UUID()
+  func externalCheck() {
+    guard !snapshot, !externalChecking, observation?.guarded == true else { return }
+    externalChecking = true
+    let stamp = sampleID
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let measured = try? RouteProbe.check()
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.externalChecking = false
+        self.nextExternal = ContinuousClock.now.advanced(by: .seconds(300))
+        guard stamp == self.sampleID, let measured, self.observation?.guarded == true else {
+          self.external = [:]
+          self.externalTime = nil
+          self.externalWarning = "警告 · 出口探测失败或路径已改变"
+          self.log(self.externalWarning!)
+          return
+        }
+        self.external = measured
+        self.externalTime = Date().formatted(date: .omitted, time: .standard)
+        if let baseline = self.profile.externalBaseline, !matches(baseline, measured, Set(groups)) {
+          self.externalWarning = "警告 · 出口与确认基准不符，Clash 仍在运行"
+          self.log(self.externalWarning!)
+        } else {
+          self.externalWarning = nil
+          self.log(self.profile.externalBaseline == nil ? "四组探针已完成 · 等待确认基准" : "四组出口符合确认基准")
+        }
+      }
+    }
+  }
+  func invalidateExternal() {
+    sampleID = UUID()
+    external = [:]
+    externalTime = nil
+    if autoProbe { nextExternal = .now }
+  }
   private var sampling = false
   private var nextSample = ContinuousClock.now
   func observeClash() {
@@ -242,8 +289,16 @@ final class Session {
         self.sampling = false
         let last = self.observation
         self.observation = result
+        if last?.targets != result?.targets || last?.guarded != result?.guarded {
+          self.invalidateExternal()
+        }
+        if last?.guarded == true && result?.guarded != true {
+          self.log("警告 · Clash 固定策略或 TUN 失效")
+        } else if result?.guarded == true && last?.guarded != true {
+          self.log("Clash 四组手动策略生效 · 仅监控")
+        }
         if let value = result, value.direct > 0 && last?.direct != value.direct {
-          self.log("Clash 检测到直连 · 请核查活跃连接")
+          self.log("警告 · Clash 检测到直连 · 请核查活跃连接")
         }
         if self.plan != nil && result?.tun == true { self.stop("检测到外部 TUN · 已停止入口") }
       }

@@ -24,7 +24,11 @@ let standardCore = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 func readNodes(_ url: URL, strict:Bool=false) throws -> [String:Node] {
     let attrs = try fm.attributesOfItem(atPath:url.path)
     guard (attrs[.size] as? NSNumber)?.intValue ?? Int.max <= 8_388_608 else { throw Problem("文件超过 8 MB") }
-    var data = try Data(contentsOf:url)
+    return try parseNodes(Data(contentsOf:url),strict:strict)
+}
+func parseNodes(_ source:Data,strict:Bool) throws -> [String:Node] {
+    guard source.count<=8388608 else {throw Problem("文件超过 8 MB")}
+    var data=source
     if (try? JSONSerialization.jsonObject(with:data)) == nil {
         guard fm.isExecutableFile(atPath:"/usr/bin/ruby") else { throw Problem("此系统未提供 Ruby，请用 Clash JSON。") }
         let task = Process(), input = Pipe(), output = Pipe()

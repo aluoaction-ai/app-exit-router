@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-app="out/RouterPreview2.app"
+app="out/RouterPreview4.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out/router.iconset
 swiftc -import-objc-header Owner.h Relay.swift Handshake.swift -swift-version 5 -O -target arm64-apple-macos13.0 Router.swift yulan/*.swift -o "$app/Contents/MacOS/IPExitStabilizer"
 icon=../assets/app.png
@@ -21,12 +21,18 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>router</string>
 <key>CFBundleShortVersionString</key><string>1.10.0</string>
-<key>CFBundleVersion</key><string>11002</string>
+<key>CFBundleVersion</key><string>11004</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 resources="$app/Contents/Resources"
+mkdir -p "$resources/probes"
+clang -Wall -Werror -arch arm64 -O2 yulan/probe.c -lcurl -o out/routeprobe
+codesign --force -s - out/routeprobe
+for probe in Codex Gemini Quark DefaultRoute; do
+  cp out/routeprobe "$resources/probes/$probe"
+done
 cp yulan/adapter.js "$resources/"
 /usr/bin/ruby --disable-gems -rbase64 -e '
   page = File.read("../src/ui/index.html")
@@ -45,5 +51,5 @@ cp yulan/adapter.js "$resources/"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force -s - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" out/RouterPreview-arm64-v1.10.0-preview.2.zip
+ditto -c -k --keepParent "$app" out/RouterPreview-arm64-v1.10.0-preview.4.zip
 shasum -a 256 out/RouterPreview*.zip
