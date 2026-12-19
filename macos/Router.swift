@@ -21,7 +21,7 @@ let appNames = [
 let fm = FileManager.default
 let standardCore = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 
-func readNodes(_ url: URL) throws -> [String:Node] {
+func readNodes(_ url: URL, strict:Bool=false) throws -> [String:Node] {
     let attrs = try fm.attributesOfItem(atPath:url.path)
     guard (attrs[.size] as? NSNumber)?.intValue ?? Int.max <= 8_388_608 else { throw Problem("文件超过 8 MB") }
     var data = try Data(contentsOf:url)
@@ -49,8 +49,11 @@ func readNodes(_ url: URL) throws -> [String:Node] {
         guard let name = node["name"] as? String, !name.isEmpty,
               let t = node["type"] as? String, types.contains(t), node["server"] is String, node["port"] != nil else { continue }
         guard result[name] == nil, !special.contains(name), !name.contains("\n"), !name.contains("\r") else {throw Problem("节点名称重复或与保留选项冲突")}
+        if strict && ["dialer-proxy","interface-name","routing-mark","ip-version","provider","client-key","client-cert","ca","ca-str"].contains(where:{node[$0] != nil}) {
+            throw Problem("订阅包含需要特殊路由或证书的节点，拒绝静默改写")
+        }
         var safe = node
-        for key in ["dialer-proxy","interface-name","routing-mark","ip-version","provider","smux","client-key","client-cert","ca","ca-str"] {safe.removeValue(forKey:key)}
+        if !strict { for key in ["dialer-proxy","interface-name","routing-mark","ip-version","provider","smux","client-key","client-cert","ca","ca-str"] {safe.removeValue(forKey:key)} }
         result[name] = safe
     }
     guard !result.isEmpty else {throw Problem("没有支持的独立节点，请选择含 proxies 的本地文件。")}
@@ -148,7 +151,7 @@ final class Engine {
         if let dir = folder {try? fm.removeItem(at:dir)}
         folder = nil
     }
-    func start(_ core:String, _ plan:Plan, _ port:Int) throws {
+    func start(_ core:String, _ plan:Plan, _ port:Int, guarded:Bool=false) throws {
         guard child == nil, !listening(port) else {throw Problem("端口已占用，请先停止或更换入口端口。")}
         guard fm.isExecutableFile(atPath:core) else {throw Problem("请先选择可信的 Mihomo 可执行文件。")}
         let dir = fm.temporaryDirectory.appendingPathComponent("router-"+UUID().uuidString)
@@ -178,7 +181,7 @@ final class Engine {
                 if !p.isRunning {break}
                 if plan.ports.allSatisfy({listening($0) && owns($0,p.processIdentifier)}) {
                     try fm.removeItem(at:file)
-                    try relay.start(port,plan.names,plan.ports,plan.password)
+                    try relay.start(port,plan.names,plan.ports,plan.password,guarded:guarded)
                     return
                 }
                 usleep(50_000)

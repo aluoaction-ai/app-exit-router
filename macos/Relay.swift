@@ -8,23 +8,51 @@ final class Relay {
     private var server:NWListener?
     private var clients=[UUID:[NWConnection]]()
     private var active=false
+    // Only a fresh, confirmed verification can open a protected relay.
+    private var deadline: ContinuousClock.Instant?
+    private var generation = UUID()
+    private var permitted: Bool { active && (deadline.map { ContinuousClock.now < $0 } ?? true) }
+    var flowing: Bool { queue.sync { permitted } }
+    var count: Int { queue.sync { clients.count } }
+    private func closeGate() {
+        deadline = .now
+        for id in Array(clients.keys) { finish(id) }
+    }
+    func renew(for seconds: Int, initial: Bool) -> Bool {
+        queue.sync {
+            guard active, seconds > 0, initial || permitted else { closeGate(); return false }
+            deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+            let stamp = UUID()
+            generation = stamp
+            queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
+                guard let self, self.generation == stamp else { return }
+                self.closeGate()
+            }
+            return true
+        }
+    }
     var ready:Bool {queue.sync{active}}
-    func start(_ port:Int,_ names:[String:Int],_ targets:[Int],_ password:String) throws {
+    func start(_ port:Int,_ names:[String:Int],_ targets:[Int],_ password:String, guarded:Bool=false) throws {
         let params=NWParameters.tcp
         params.allowLocalEndpointReuse=true
         params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(port))!)
         let listener=try NWListener(using:params)
         let done=DispatchSemaphore(value:0)
-        server=listener
-        listener.stateUpdateHandler={ [weak self] state in
+        queue.sync {
+            server=listener
+            generation=UUID()
+            deadline=guarded ? .now : nil
+        }
+        listener.stateUpdateHandler={ [weak self, weak listener] state in
+            guard self?.server === listener else { return }
             switch state {
             case .ready:self?.active=true;done.signal()
             case .failed,.cancelled:self?.active=false;done.signal()
             default:break
             }
         }
-        listener.newConnectionHandler={ [weak self] client in
-            guard let self=self, self.active,self.clients.count<256,
+        listener.newConnectionHandler={ [weak self, weak listener] client in
+            guard let self=self, self.server === listener, self.permitted,self.clients.count<256,
                   case .hostPort(_,let remote)=client.endpoint else {client.cancel();return}
             let id=UUID()
             self.clients[id]=[client]
@@ -37,7 +65,7 @@ final class Relay {
                 let line=routeIndex(String(cString:path),names)
                 self?.queue.async { [weak self] in
                     guard let self=self,self.clients[id] != nil else {return}
-                    guard self.active,ok else {self.finish(id);return}
+                    guard self.permitted,ok else {self.finish(id);return}
                     let target=targets[line]
                     let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
                     self.clients[id]=[client,dest]
@@ -59,7 +87,7 @@ final class Relay {
     }
     private var started=Set<UUID>(), ended=Set<UUID>()
     func begin(_ id:UUID,_ a:NWConnection,_ b:NWConnection,http:Bool=false,complete:Bool=false){
-        guard clients[id] != nil else {return}
+        guard permitted, clients[id] != nil else {finish(id);return}
         started.insert(id)
         if complete { ended.insert(id); queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)} }
         else {pump(id,a,b,http)}
@@ -69,7 +97,7 @@ final class Relay {
     private func pump(_ id:UUID,_ a:NWConnection,_ b:NWConnection,_ http:Bool=false){
         a.receive(minimumIncompleteLength:1,maximumLength:65536){ [weak self] data,_,end,error in
             guard let self=self,self.clients[id] != nil else {return}
-            guard error==nil,end || data?.isEmpty==false else {self.finish(id);return}
+            guard self.permitted,error==nil,end || data?.isEmpty==false else {self.finish(id);return}
             if end && http {
                 // HTTP requests already carry framing. Let the core finish the response.
                 self.ended.insert(id)
@@ -88,7 +116,7 @@ final class Relay {
         }
     }
     func stop(){queue.sync {
-        server?.cancel();server=nil;active=false
+        generation=UUID();server?.cancel();server=nil;active=false
         for id in Array(clients.keys){finish(id)}
     }}
 }

@@ -56,7 +56,12 @@ extension Relay {
                             send(b,auth){
                                 read(b,2){ result in
                                     guard result==Data([1,0]) else {fail();return}
-                                    send(a,Data([5,0]),start)
+                                    send(a,Data([5,0])) {
+                                        read(a,3) { command in
+                                            guard command == Data([5,1,0]) else {fail();return}
+                                            send(b,command,start)
+                                        }
+                                    }
                                 }
                             }
                         }

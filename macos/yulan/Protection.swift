@@ -1,0 +1,130 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+struct Address: Codable, Equatable {
+  let ip, country, region, asn: String
+  init(_ data: Data, family: Int32) throws {
+    guard let d = try JSONSerialization.jsonObject(with: data) as? Node,
+      let ip = d["ip"] as? String, let country = d["country"] as? String,
+      let region = d["region"] as? String, !region.isEmpty,
+      let org = d["org"] as? String, let asn = org.split(separator: " ").first,
+      asn.hasPrefix("AS"), Int(asn.dropFirst(2)) != nil,
+      country.range(of: "^[A-Z]{2}$", options: .regularExpression) != nil, region.count <= 96,
+      !region.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+      !ip.contains("\0")
+    else { throw Problem("出口信息不完整") }
+    var bytes = in6_addr()
+    guard inet_pton(family, ip, &bytes) == 1 else { throw Problem("地址族不匹配") }
+    self.ip = ip
+    self.country = country
+    self.region = region
+    self.asn = String(asn)
+  }
+  var display: String { "\(ip) · \(country) \(region) · \(asn)" }
+}
+struct ExitPair: Codable, Equatable {
+  let v4, v6: Address
+  var display: String { v4.display + "\n" + v6.display }
+}
+
+struct Binding: Codable, Equatable {
+  let name, identity: String
+  init(_ name: String, _ node: Node) throws {
+    guard let kind = node["type"] as? String,
+      [
+        "http", "socks5", "ss", "ssr", "vmess", "vless", "trojan", "hysteria", "hysteria2", "tuic",
+        "anytls", "snell",
+      ].contains(kind),
+      let host = node["server"] as? String, !host.isEmpty,
+      let port = Int(String(describing: node["port"] ?? "")), (1...65535).contains(port),
+      node["dialer-proxy"] == nil, node["skip-cert-verify"] as? Bool != true
+    else { throw Problem("仅允许独立且未关闭证书检查的节点") }
+    self.name = name
+    let bytes = try JSONSerialization.data(withJSONObject: node, options: [.sortedKeys])
+    identity = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+  }
+}
+struct Profile: Codable {
+  var pins = [Binding?](repeating: nil, count: 4)
+  var expected = [String: ExitPair]()
+  var rules = [String: String]()
+  var notes = [String: String]()
+  var theme = "light"
+  func validate(_ nodes: [String: Node]) throws -> [String] {
+    guard pins.count == 4, rules.values.allSatisfy(groups.contains),
+      rules.keys.allSatisfy(validProcess),
+      Set(rules.keys.map { $0.lowercased() }).count == rules.count,
+      expected.keys.allSatisfy(groups.contains)
+    else { throw Problem("配置异常，禁止启动") }
+    return try pins.map { pin in
+      guard let pin else { return blocked }
+      guard let node = nodes[pin.name], try Binding(pin.name, node) == pin else {
+        throw Problem("节点缺失或身份已变化，请重新选择并确认")
+      }
+      return pin.name
+    }
+  }
+  var extra: String {
+    rules.compactMap { name, id in groups.firstIndex(of: id).map { name + "=" + String($0 + 1) } }
+      .joined(separator: "\n")
+  }
+}
+func validProcess(_ name: String) -> Bool {
+  !name.isEmpty && name.count <= 200 && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+    && !name.contains("/") && !name.contains("=")
+    && !name.contains(where: { $0.isNewline || $0.isASCII && $0.asciiValue! < 32 })
+}
+
+// Reject missing, extra or changed observations. Never learn a new baseline here.
+func matches(
+  _ expected: [String: ExitPair], _ measured: [String: ExitPair], _ selected: Set<String>
+) -> Bool {
+  !selected.isEmpty && Set(expected.keys) == selected && expected == measured
+}
+func probe(_ plan: Plan, _ enabled: Set<String>) throws -> [String: ExitPair] {
+  var results = [String: ExitPair]()
+  for i in groups.indices where enabled.contains(groups[i]) {
+    func fetch(_ host: String, _ family: Int32) throws -> Address {
+      let p = Process()
+      let output = Pipe()
+      let input = Pipe()
+      p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+      p.environment = ["PATH": "/usr/bin:/bin"]
+      // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
+      p.arguments = [
+        "-q", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
+        "http://127.0.0.1:\(plan.ports[i])", "--config", "-", "https://" + host + "/json",
+      ]
+      p.standardInput = input
+      p.standardOutput = output
+      p.standardError = FileHandle.nullDevice
+      try p.run()
+      try input.fileHandleForWriting.write(
+        contentsOf: Data("proxy-user = \"router:\(plan.password)\"\n".utf8))
+      try input.fileHandleForWriting.close()
+      let data = output.fileHandleForReading.readDataToEndOfFile()
+      p.waitUntilExit()
+      guard p.terminationStatus == 0 else { throw Problem("通道验证失败") }
+      return try Address(data, family: family)
+    }
+    results[groups[i]] = try ExitPair(
+      v4: fetch("ipinfo.io", AF_INET), v6: fetch("v6.ipinfo.io", AF_INET6))
+  }
+  return results
+}
+
+func parsePeer(_ data: Data, _ ids: Set<String>) throws -> [String: ExitPair] {
+  guard data.count <= 16384, !ids.isEmpty else { throw Problem("预期出口格式错误") }
+  let source = try JSONDecoder().decode([String: ExitPair].self, from: data)
+  guard Set(source.keys) == ids else { throw Problem("两端的已启用组必须相同") }
+  for pair in source.values {
+    for (value, family) in [(pair.v4, AF_INET), (pair.v6, AF_INET6)] {
+      let raw = try JSONSerialization.data(withJSONObject: [
+        "ip": value.ip, "country": value.country, "region": value.region, "org": value.asn,
+      ])
+      guard try Address(raw, family: family) == value else { throw Problem("出口格式错误") }
+    }
+  }
+  return source
+}

@@ -1,0 +1,49 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+export MACOSX_DEPLOYMENT_TARGET=13.0
+app="out/RouterPreview.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out/router.iconset
+swiftc -import-objc-header Owner.h Relay.swift Handshake.swift -swift-version 5 -O -target arm64-apple-macos13.0 Router.swift yulan/*.swift -o "$app/Contents/MacOS/IPExitStabilizer"
+icon=../assets/app.png
+[ -f "$icon" ] || icon=app.png
+for i in 16 32 128 256 512; do
+  sips -z "$i" "$i" "$icon" --out "out/router.iconset/icon_${i}x${i}.png" >/dev/null
+  sips -z "$((2*i))" "$((2*i))" "$icon" --out "out/router.iconset/icon_${i}x${i}@2x.png" >/dev/null
+done
+iconutil -c icns out/router.iconset -o "$app/Contents/Resources/router.icns"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.aluoaction-ai.router-preview</string>
+<key>CFBundleName</key><string>IP出口稳定器</string>
+<key>CFBundleExecutable</key><string>IPExitStabilizer</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>router</string>
+<key>CFBundleShortVersionString</key><string>1.10.0</string>
+<key>CFBundleVersion</key><string>11001</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+resources="$app/Contents/Resources"
+cp yulan/adapter.js "$resources/"
+/usr/bin/ruby --disable-gems -rbase64 -e '
+  page = File.read("../src/ui/index.html")
+  raise "review changed shared UI" unless page.include?("\nrefresh();\nloadProcesses(false);")
+  policy = "default-src %qnone%q; img-src data:; script-src %qunsafe-inline%q; style-src %qunsafe-inline%q; connect-src %qnone%q; base-uri %qnone%q; form-action %qnone%q".gsub("%q",39.chr)
+  page.sub!("<head>",%Q{<head><meta http-equiv="Content-Security-Policy" content="#{policy}">})
+  page.gsub!(/<link rel="icon".*?>/,"")
+  page.sub!("/icon.png","data:image/png;base64,"+Base64.strict_encode64(File.binread("../assets/app.png")))
+  page.sub!("\nrefresh();\nloadProcesses(false);","\ninstallMacAdapter();\nrefresh();\nloadProcesses(false);")
+  page.gsub!("并热重载生效","，下次启动生效")
+  page.gsub!("已保存并生效","已保存，下次启动生效")
+  page.gsub!("正在保存并热重载规则","正在保存规则")
+  page.gsub!("正在热重载分软件规则","正在保存分软件规则")
+  File.write(ARGV.first,page)
+' "$resources/index.html"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force -s - "$app"
+codesign --verify --strict "$app"
+ditto -c -k --keepParent "$app" out/RouterPreview-arm64-v1.10.0-preview.1.zip
+shasum -a 256 out/RouterPreview*.zip

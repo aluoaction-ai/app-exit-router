@@ -45,8 +45,102 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         precondition(routeIndex(helper,inherited.names)==0 && routeIndex(helper,override.names)==1)
         precondition(routeIndex(helper+" (Network)",inherited.names)==0)
         print("PASS helper inheritance and explicit override")
+        var profile=Profile()
+        profile.pins[2]=try Binding("JP",nodes["JP"]!)
+        profile.pins[3]=try Binding("US",nodes["US"]!)
+        let restored=try JSONDecoder().decode(Profile.self,from:JSONEncoder().encode(profile))
+        let confirmed=try restored.validate(nodes)
+        precondition(confirmed==pins)
+        for field in ["server","port","type","password"] {
+            var changed=nodes
+            changed["JP"]![field]="changed"
+            precondition((try? restored.validate(changed))==nil)
+        }
+        precondition((try? restored.validate([:]))==nil)
+        precondition((try? JSONDecoder().decode(Profile.self,from:Data([123])))==nil)
+        for name in ["","a/b","X=1","Z\nA"," a"] {precondition(!validProcess(name))}
+        func sampleIP(_ ip:String,_ family:Int32) throws -> Address {
+            try Address(JSONSerialization.data(withJSONObject:["ip":ip,"country":"ZZ","region":"Test","org":"AS64512 Lab"]),family:family)
+        }
+        let four=try sampleIP("192.0.2.1",AF_INET), six=try sampleIP("2001:db8::1",AF_INET6)
+        let a=ExitPair(v4:four,v6:six)
+        let b=try ExitPair(v4:sampleIP("192.0.2.2",AF_INET),v6:six)
+        let c=try ExitPair(v4:four,v6:sampleIP("2001:db8::2",AF_INET6))
+        let expected=["group":a]
+        let peer=try JSONEncoder().encode(expected)
+        let parsed=try parsePeer(peer,["group"])
+        precondition(parsed==expected && (try? parsePeer(peer,["other"]))==nil)
+        let invalid=try JSONEncoder().encode(["group":ExitPair(v4:six,v6:four)])
+        precondition((try? parsePeer(invalid,["group"]))==nil)
+        for _ in 0..<10000 { precondition(matches(expected,expected,["group"])) }
+        for bad in [[:],["group":b],["group":c],["new":a]] {precondition(!matches(expected,bad,["group"]))}
+        precondition(!matches([:],[:],[]))
+        print("PASS identity, corrupt settings, 10000 comparisons, drift and incomplete measurements")
         let engine=Engine()
         defer { engine.stop() }
+        let gated=try config(confirmed,nodes,p,36782,"")
+        let root=try JSONSerialization.jsonObject(with:gated.data) as! Node
+        for line in root["proxy-groups"] as! [Node] {
+            let options=line["proxies"] as! [String]
+            precondition(line["type"] as? String=="select" && options.count==1 && options[0] != "DIRECT")
+        }
+        try engine.start(core,gated,p,guarded:true)
+        func denied()->Bool { !((try? request(p)) ?? "").contains("MOCK-") }
+        precondition(denied())
+        precondition(engine.relay.renew(for:2,initial:true))
+        precondition(!denied())
+        sleep(3)
+        precondition(!engine.relay.renew(for:2,initial:false) && denied())
+        engine.stop()
+        let session=Session(observe:false)
+        session.profile=profile
+        let baseline=[groups[2]:a,groups[3]:a]
+        session.profile.expected=baseline
+        for event in ["drift","failure","crash","sleep","path"] {
+            try session.engine.start(core,gated,p,guarded:true)
+            session.plan=gated
+            session.live=true;session.pendingFirst=true;session.checking=true
+            let stamp=session.epoch
+            let selected=Set(baseline.keys)
+            session.receive(.success(baseline),ids:selected,stamp:stamp)
+            precondition(session.engine.relay.flowing && !denied())
+            session.checking=true
+            switch event {
+            case "drift": session.receive(.success([groups[2]:b,groups[3]:a]),ids:selected,stamp:stamp)
+            case "failure": session.receive(.failure(Problem("mock")),ids:selected,stamp:stamp)
+            case "crash":
+                kill(session.engine.child!.processIdentifier,SIGKILL)
+                session.engine.child!.waitUntilExit()
+                session.tick()
+            default: session.stop(event)
+            }
+            session.receive(.success(baseline),ids:selected,stamp:stamp)
+            precondition(session.plan==nil && !session.engine.relay.flowing && denied())
+            precondition(session.profile.expected==baseline)
+        }
+        print("PASS relay shutdown on drift, probe error, child SIGKILL, simulated stop and stale results")
+        if ProcessInfo.processInfo.environment["ROUTER_SOAK"]=="1" {
+            try engine.start(core,gated,p,guarded:true)
+            precondition(engine.relay.renew(for:8,initial:true))
+            for round in 0..<60 {
+                if round%4==0 {precondition(engine.relay.renew(for:8,initial:false))}
+                let reply=try request(p)
+                guard reply.contains("MOCK-JP") && !reply.contains("MOCK-US") else {throw Problem("fixed pin drift")}
+                sleep(1)
+            }
+            engine.stop()
+            print("PASS fixed pin 60 seconds, 60 transactions, renewal")
+        }
+        var failed=nodes
+        failed["JP"]!["port"]=36784
+        let offline=try config(pins,failed,p,36782,"")
+        try engine.start(core,offline,p,guarded:true)
+        precondition(engine.relay.renew(for:10,initial:true) && denied())
+        engine.child!.terminate()
+        engine.child!.waitUntilExit()
+        precondition(denied())
+        engine.stop()
+        print("PASS closed startup, expiry, failed upstream, isolated child exit")
         for (rule,expected) in [("","JP"),("Quark=4","US"),("Quark=1","BLOCK"),("","JP")] {
             let data=try config(pins,nodes,p,36782,rule)
             try engine.start(core,data,p)
