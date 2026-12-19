@@ -25,12 +25,21 @@ enum Online {
     guard dialog.runModal() == .alertSecondButtonReturn else { return nil }
     return try validate(secret.stringValue)
   }
-  static func fetch(_ url: URL, asset: Bool = false) throws -> Data {
+  static func fetch(_ url: URL, asset: Bool = false, independent: Bool = false) throws -> Data {
     let checked = try validate(url.absoluteString)
     let limit = asset ? 32 * 1024 * 1024 : 8 * 1024 * 1024
-    let sample = try Observation.sample()
-    guard sample.guarded, sample.port > 0, sample.port < 65536 else {
-      throw Problem("未确认 Clash 手动策略与本地端口，已取消下载")
+    let port: Int
+    if independent {
+      guard ["api.github.com", "github.com", "release-assets.githubusercontent.com"]
+        .contains(checked.host ?? "") else { throw Problem("非官方更新域名") }
+      try checkEnvironment(previewCore, verifySignature: false, owned: true)
+      port = previewPort
+    } else {
+      let sample = try Observation.sample()
+      guard sample.guarded, sample.port > 0, sample.port < 65536 else {
+        throw Problem("未确认 Clash 手动策略与本地端口，已取消下载")
+      }
+      port = sample.port
     }
     let p = Process()
     let input = Pipe()
@@ -40,7 +49,7 @@ enum Online {
     p.arguments = [
       "-q", "-fsS", "--proto", "=https", "--globoff", "--max-time", asset ? "90" : "25",
       "--max-filesize",
-      String(limit), "--noproxy", "", "--proxy", "http://127.0.0.1:\(sample.port)", "--config", "-",
+      String(limit), "--noproxy", "", "--proxy", "http://127.0.0.1:\(port)", "--config", "-",
       "--write-out", asset ? "\n%{redirect_url}\n%{http_code}" : "%{http_code}",
     ]
     p.standardInput = input
@@ -63,7 +72,7 @@ enum Online {
       let last = text.split(separator: "\n").last, let redirected = URL(string: String(last)),
       redirected.host == "release-assets.githubusercontent.com"
     {
-      return try fetch(redirected, asset: true)
+      return try fetch(redirected, asset: true, independent: independent)
     }
     guard p.terminationStatus == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {
       throw Problem("下载未成功，保留原通道")

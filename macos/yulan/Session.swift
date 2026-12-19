@@ -58,6 +58,44 @@ final class Session {
   var plan: Plan?
   var handoff: PreviousVPN?
   var installing = false
+  // Per-process intent only. Never serialize it into the profile or the login job.
+  static func requestsJapan(_ args: [String]) -> Bool {
+    args == ["--takeover-japan-once"]
+      || args == ["--background", "--supervised", "--takeover-japan-once"]
+  }
+  var japanDeadline: ContinuousClock.Instant?
+  var independentVerified: Bool {
+    takeover.pending && live && !pendingFirst && engine.relay.flowing
+      && engine.child?.isRunning == true && enabled == Set(groups.prefix(3))
+      && matches(profile.independent.expected, measured, enabled)
+  }
+  func beginJapanOnce() {
+    guard !snapshot, !damaged, autoProbe, profile.externalBaseline?.count == 4,
+      !takeoverInUse, plan == nil, !starting, !switching, denied.isEmpty
+    else { failStart("日本接管前置条件不满足，未更改网络"); return }
+    japanDeadline = ContinuousClock.now.advanced(by: .seconds(90))
+    log("正在复核日本双栈线路 · 本次启动有效")
+  }
+  func checkJapanOnce() {
+    guard let until = japanDeadline else { return }
+    guard ContinuousClock.now < until, !damaged, denied.isEmpty, !switching,
+      plan == nil, !takeoverInUse, !starting, !lostCore, autoProbe
+    else {
+      japanDeadline = nil
+      failStart("本次日本接管已取消，未切换网络")
+      return
+    }
+    guard rounds > 0, !externalChecking, !sampling, !scanning, !scanningDomestic,
+      path != nil else { return }
+    japanDeadline = nil
+    guard armed, alert == nil, external.count == 4, external == profile.externalBaseline,
+      path?.status == .satisfied else {
+      failStart("原线路双栈核验未通过，未切换网络")
+      return
+    }
+    do { _ = try handle("/api/toggle", ["mode": "japan", "enable": "1"]) }
+    catch { failStart((error as? Problem)?.errorDescription ?? "日本接管未完成") }
+  }
   var startRequested = false, startLocal = false
   var starting: Bool { startRequested || (plan != nil && (!live || pendingFirst)) }
   var startDeadline = ContinuousClock.now
@@ -126,6 +164,7 @@ final class Session {
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
         [weak self] _ in
+        self?.japanDeadline = nil
         self?.invalidateExternal()
         if self?.plan != nil { self?.stop("睡眠或唤醒 · 需重新验证") }
       }
@@ -169,6 +208,7 @@ final class Session {
     changed?()
   }
   func stop(_ why: String) {
+    defer { writeHealth() }
     if starting { startError = why }
     startRequested = false
     firstSample = [:]
@@ -198,6 +238,7 @@ final class Session {
       resumeStart()
       return
     }
+    checkJapanOnce()
     if !takeoverInUse { observeClash() }
     if takeover.pending && plan != nil && !pendingFirst && ContinuousClock.now >= nextSample {
       nextSample = ContinuousClock.now.advanced(by: .seconds(5))
@@ -414,6 +455,7 @@ final class Session {
     self.updated = Date()
     self.checking = false
     self.startError = nil
+    writeHealth()
     self.log(takeover.pending ? "代理已开启 · 系统代理已接管" : "本地入口已开启")
   }
   var pendingFirst = false
@@ -454,6 +496,9 @@ final class Session {
       "pid": ProcessInfo.processInfo.processIdentifier, "supervised": Resident.managed,
       "watching": watcher?.watching == true, "version": MacUpdate.current,
       "heartbeat": Int(Date().timeIntervalSince1970),
+      "owned": takeover.pending, "independentVerified": independentVerified,
+      "independentCheck": independentVerified ? Int(updated.timeIntervalSince1970) : 0,
+      "startFailed": startError != nil, "waitingJapan": japanDeadline != nil,
       "periodic": autoProbe, "armed": armed, "rounds": rounds, "sampling": externalChecking,
       "verified": external.count == 4 && profile.externalBaseline == external && alert == nil,
       "matched": groups.filter {

@@ -57,10 +57,10 @@ struct MacUpdate {
     guard let result else { throw Problem("未找到 macOS arm64 正式包") }
     return result
   }
-  static func latest() throws -> MacUpdate {
+  static func latest(independent: Bool = false) throws -> MacUpdate {
     try parse(
       Online.fetch(
-        Online.validate("https://api.github.com/repos/" + repo + "/releases?per_page=40")))
+        Online.validate("https://api.github.com/repos/" + repo + "/releases?per_page=40"), independent: independent))
   }
   func verify(_ data: Data, _ sig: Data) throws {
     let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -70,13 +70,16 @@ struct MacUpdate {
       key.isValidSignature(sig, for: Data((file + "\n").utf8) + data)
     else { throw Problem("Mac 包校验失败，保留当前版本") }
   }
-  func install() throws -> URL {
-    guard available else { throw Problem("没有可安装的新版") }
-    let parent=try Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
-    let sig = try Online.fetch(Online.validate(url + ".sig"), asset: true)
-    let archive = try Online.fetch(Online.validate(url), asset: true)
+  func download(independent: Bool = false) throws -> Data {
+    let sig = try Online.fetch(Online.validate(url + ".sig"), asset: true, independent: independent)
+    let archive = try Online.fetch(Online.validate(url), asset: true, independent: independent)
     try verify(archive, sig)
-    return try unpack(archive, in: parent)
+    return archive
+  }
+  func install(independent: Bool = false) throws -> URL {
+    guard available else { throw Problem("没有可安装的新版") }
+    let parent = try Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
+    return try unpack(download(independent: independent), in: parent)
   }
   private func unpack(_ archive: Data, in parent: URL) throws -> URL {
     let dir = parent.appendingPathComponent(".router-" + UUID().uuidString)

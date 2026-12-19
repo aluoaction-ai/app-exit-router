@@ -59,7 +59,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     web.uiDelegate = self
     window.delegate = self
     window.isReleasedWhenClosed = false
-    window.title = "IP 出口稳定器 · macOS 预览"
+    window.title = "IP 出口稳定器 · macOS " + MacUpdate.current
     window.contentView = web
     window.center()
     if snapshot && CommandLine.arguments.contains("--show-routing") {
@@ -93,6 +93,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     if !snapshot {
       session.scanSources()
       session.scanDomestic()
+      if Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
+        session.beginJapanOnce()
+      }
       if session.takeover.pending { session.log("警告 · 上次接管未结束，请核查并恢复原网络") }
     }
     if !snapshot && !CommandLine.arguments.contains("--background") { show() }
@@ -105,7 +108,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
-  @objc func halt() { session.releaseNetwork() }
+  @objc func halt() { session.japanDeadline = nil; session.releaseNetwork() }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func restore() {
     guard !snapshot, session.denied.isEmpty, !session.switching, !session.externalChecking,
@@ -165,16 +168,21 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let endpoint = URLComponents(string: url)
       let i = endpoint?.queryItems?.first(where: { $0.name == "slot" })?.value == "2" ? 1 : 0
       if i == 1 && session.profile.dual != true { throw Problem("请先在设置中开启双通道") }
+      if !["/api/status", "/api/processes"].contains(endpoint?.path ?? "") {
+        session.japanDeadline = nil
+      }
       let refreshing =
         endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
       let release = endpoint?.path == "/api/update/check"
       if !snapshot && (release || endpoint?.path == "/api/update/install") {
-        guard !downloading, session.plan == nil, !session.switching else {
-          throw Problem("请等待操作完成，或停止独立入口")
+        let independent = session.independentVerified
+        guard !downloading, !session.switching, !session.starting,
+          independent || (session.plan == nil && !session.takeoverInUse) else {
+          throw Problem("请等待线路核验完成")
         }
         let item = release ? nil : offered
         if !release {
-          guard let item, item.available, session.armed, session.alert == nil else {
+          guard let item, item.available, (independent || session.armed), session.alert == nil else {
             throw Problem("请重新检查更新及网络状态")
           }
           guard
@@ -191,10 +199,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         DispatchQueue.global(qos: .utility).async {
           let result = Result { () throws -> MacUpdate? in
             if let item {
-              _ = try item.install()
+              _ = try item.install(independent: independent)
               return nil
             }
-            return try MacUpdate.latest()
+            return try MacUpdate.latest(independent: independent)
           }
           DispatchQueue.main.async {
             self.downloading = false

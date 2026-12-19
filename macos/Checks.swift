@@ -26,6 +26,21 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         do { try run() } catch {print("FAIL",error.localizedDescription);exit(1)}
     }
     static func run() throws {
+        precondition(!Session.requestsJapan([]))
+        precondition(!Session.requestsJapan(["--background","--supervised"]))
+        precondition(!Session.requestsJapan(["--snapshot","--takeover-japan-once"]))
+        precondition(!Session.requestsJapan(["--takeover-japan-once","--takeover-japan-once"]))
+        precondition(Session.requestsJapan(["--takeover-japan-once"]))
+        precondition(Session.requestsJapan(["--background","--supervised","--takeover-japan-once"]))
+        let oneShot=Session(observe:false)
+        oneShot.beginJapanOnce()
+        precondition(oneShot.japanDeadline == nil && !oneShot.independentVerified && oneShot.plan == nil)
+        oneShot.autoProbe=true
+        oneShot.japanDeadline = .now
+        oneShot.checkJapanOnce()
+        precondition(oneShot.japanDeadline == nil && oneShot.startError != nil && !oneShot.startRequested)
+        precondition((try? Online.fetch(URL(string:"https://example.invalid")!,independent:true)) == nil)
+        print("PASS one-shot Japan: explicit intent, idle login, missing baseline, expiration, GitHub allowlist")
         let core=CommandLine.arguments[1], dir=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at:dir,withIntermediateDirectories:false)
         defer {try? fm.removeItem(at:dir)}
