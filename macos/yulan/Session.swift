@@ -71,6 +71,18 @@ final class Session {
   var file: URL { directory.appendingPathComponent("policy.json") }
   var backup: URL { directory.appendingPathComponent("previous.json") }
   var damaged = false
+  var watcher: CoreWatch?
+  var activity: NSObjectProtocol?
+  var lostCore = false
+  func coreExited() {
+    lostCore = true
+    invalidateExternal()
+    observation = nil
+    nextSample = .now
+    if plan != nil { stop("警告 · 内核已退出，独立入口已关闭") }
+    log("警告 · Clash 内核退出，可能发生直连。请暂停联网并检查 TUN")
+    writeHealth()
+  }
   var changed: (() -> Void)?
   init(observe: Bool = true) {
     guard !snapshot, observe else { return }
@@ -81,6 +93,13 @@ final class Session {
       }
     }
     autoProbe = profile.periodicEnabled == true && profile.externalBaseline != nil
+    watcher = CoreWatch()
+    watcher?.onExit = { [weak self] in self?.coreExited() }
+    activity = ProcessInfo.processInfo.beginActivity(
+      options: [
+        .automaticTerminationDisabled, .suddenTerminationDisabled,
+        .userInitiatedAllowingIdleSystemSleep,
+      ], reason: "监测本机代理与分流状态")
     monitor.pathUpdateHandler = { [weak self] next in
       guard let self else { return }
       if let old = self.path, old != next { self.invalidateExternal() }
@@ -260,6 +279,7 @@ final class Session {
     observation?.capable == true && profile.ruleSeal != nil && observation?.seal == profile.ruleSeal
   }
   var alert: String? {
+    if lostCore { return "警告 · Clash 内核已退出，存在直连风险，请暂停联网并核实出口" }
     if damaged { return "警告 · 配置损坏，请手动恢复" }
     if switching { return "正在核对异常组的阻断状态" }
     if !denied.isEmpty {
@@ -274,9 +294,10 @@ final class Session {
     return externalWarning
   }
   func writeHealth() {
-    guard !snapshot, !damaged, fm.fileExists(atPath: file.path) else { return }
+    guard watcher != nil, !snapshot, !damaged, fm.fileExists(atPath: file.path) else { return }
     let report: Node = [
-      "pid": ProcessInfo.processInfo.processIdentifier,
+      "pid": ProcessInfo.processInfo.processIdentifier, "supervised": Resident.managed,
+      "watching": watcher?.watching == true, "version": MacUpdate.current,
       "heartbeat": Int(Date().timeIntervalSince1970),
       "periodic": autoProbe, "armed": armed, "rounds": rounds, "sampling": externalChecking,
       "verified": external.count == 4 && profile.externalBaseline == external && alert == nil,
@@ -318,6 +339,7 @@ final class Session {
           return
         }
         self.external = measured.samples
+        if self.armed && measured.samples == baseline { self.lostCore = false }
         self.externalTime = Date().formatted(date: .omitted, time: .standard)
         self.externalWarning = nil
         if !measured.incomplete.isEmpty {

@@ -8,6 +8,12 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     contentRect: NSRect(x: 0, y: 0, width: 1320, height: 950),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   var downloading = false
+  var offered: MacUpdate?
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
+    show()
+    return true
+  }
   var web: WKWebView!
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -126,29 +132,68 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let refreshing =
         endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
       let release = endpoint?.path == "/api/update/check"
-      if !snapshot && (release || refreshing || endpoint?.path == "/api/online") {
-        guard !downloading, release || session.plan == nil else { throw Problem("请等待操作完成或停止本地入口") }
-        var remote: URL?
+      if !snapshot && (release || endpoint?.path == "/api/update/install") {
+        guard !downloading, session.plan == nil, !session.switching else {
+          throw Problem("请等待操作完成，或停止独立入口")
+        }
+        let item = release ? nil : offered
         if !release {
-          remote = refreshing ? session.sourceURLs[i] : try Online.prompt()
-          guard remote != nil else {
-            replyHandler(["ok": true], nil)
+          guard let item, item.available, session.armed, session.alert == nil else {
+            throw Problem("请重新检查更新及网络状态")
+          }
+          guard
+            ask(
+              "安装 macOS " + item.version + "？",
+              "将通过当前固定通道下载，并验证发布签名与文件摘要。并行安装，保留现有版本。启用登录守护时下次登录切换。")
+          else {
+            replyHandler(["ok": true, "cancelled": true], nil)
             return
           }
         }
-        let source = remote
+        offered = nil
         downloading = true
         DispatchQueue.global(qos: .utility).async {
-          let result = Result { () throws -> (String, [String: Node]) in
-            if let source { return ("", try parseNodes(Online.fetch(source), strict: true)) }
-            return (try Online.checkRelease(), [:])
+          let result = Result { () throws -> MacUpdate? in
+            if let item {
+              _ = try item.install()
+              return nil
+            }
+            return try MacUpdate.latest()
           }
           DispatchQueue.main.async {
             self.downloading = false
             do {
-              let (tag, nodes) = try result.get()
-              if let source { try self.session.applyCatalog(nodes, i, source) }
-              replyHandler(["ok": true, "tag": tag], nil)
+              let found = try result.get()
+              self.offered = found
+              replyHandler(
+                [
+                  "ok": true, "tag": found?.version ?? "", "signed": found?.signed ?? false,
+                  "available": found?.available ?? false,
+                ], nil)
+            } catch {
+              replyHandler(
+                ["ok": false, "error": (error as? Problem)?.errorDescription ?? "更新失败，现有版本继续运行"],
+                nil)
+            }
+          }
+        }
+        return
+      }
+      if !snapshot && (refreshing || endpoint?.path == "/api/online") {
+        guard !downloading, session.plan == nil else { throw Problem("请等待操作完成或停止本地入口") }
+        let remote = refreshing ? session.sourceURLs[i] : try Online.prompt()
+        guard let source = remote else {
+          replyHandler(["ok": true], nil)
+          return
+        }
+        downloading = true
+        DispatchQueue.global(qos: .utility).async {
+          let result = Result { try parseNodes(Online.fetch(source), strict: true) }
+          DispatchQueue.main.async {
+            self.downloading = false
+            do {
+              try self.session.applyCatalog(result.get(), i, source)
+              replyHandler(["ok": true], nil)
             } catch {
               replyHandler(
                 ["ok": false, "error": (error as? Problem)?.errorDescription ?? "无法完成验证，保留现有配置"],
@@ -187,6 +232,16 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     }
   }
 }
+if CommandLine.arguments.contains("--register-login") {
+  do {
+    try Resident.register(Bundle.main.bundleURL)
+    print("登录守护已配置")
+    exit(0)
+  } catch {
+    print(error.localizedDescription)
+    exit(1)
+  }
+}
 if CommandLine.arguments.contains("--enroll") {
   do {
     let session = Session(observe: false)
@@ -223,7 +278,8 @@ if CommandLine.arguments.contains("--routes") {
 }
 if CommandLine.arguments.contains("--check-release") {
   do {
-    print(try Online.checkRelease())
+    let release = try MacUpdate.latest()
+    print("macOS arm64", release.version, "available", release.available, "signed", release.signed)
     exit(0)
   } catch {
     print("官方版本不可用")
@@ -242,6 +298,18 @@ if CommandLine.arguments.contains("--audit") {
   } catch {
     print("无法读取 Clash 本地状态")
     exit(1)
+  }
+}
+if !snapshot {
+  let other = NSRunningApplication.runningApplications(
+    withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
+  ).first { $0.processIdentifier != getpid() && !$0.isTerminated }
+  if let other {
+    if !Resident.managed {
+      other.activate(options: [.activateAllWindows])
+      exit(0)
+    }
+    exit(75)
   }
 }
 let app = NSApplication.shared

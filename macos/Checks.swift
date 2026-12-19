@@ -42,6 +42,34 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         precondition(!RouteProbe.matchesRoute(0,chain:["B","Guard-OpenAI"],targets:targetNames))
         precondition(!RouteProbe.matchesRoute(1,chain:["B","Guard-Browser"],targets:targetNames))
         precondition(!RouteProbe.matchesRoute(2,chain:["B","auto","Guard-Browser"],targets:targetNames))
+        func mockRelease(_ tag:String,_ version:String,valid:Bool=true) -> Node {
+            let file="IPExitStabilizer-macOS-arm64-v"+version+".zip"
+            let names = valid ? [file,file+".sig","windows.exe"]:["Windows-Setup.exe"]
+            let assets:[Node]=names.map {name in
+                ["name":name,"size":64,"state":"uploaded","browser_download_url":MacUpdate.base+"download/"+tag+"/"+name,"digest":"sha256:"+String(repeating:"a",count:64)]
+            }
+            return ["tag_name":tag,"html_url":MacUpdate.base+"tag/"+tag,"prerelease":false,"draft":false,"assets":assets]
+        }
+        let official=mockRelease("macos-v1.11.0","1.11.0")
+        var untrustedRelease=mockRelease("macos-v2.0.0","2.0.0")
+        untrustedRelease["html_url"]="https://example.invalid"
+        var preview=mockRelease("macos-v3.0.0","3.0.0")
+        preview["prerelease"]=true
+        let windows=mockRelease("v4.0.0","4.0.0",valid:false)
+        let picked=try MacUpdate.parse(JSONSerialization.data(withJSONObject:[untrustedRelease,preview,windows,official]))
+        precondition(picked.available && picked.version=="1.11.0")
+        precondition((try? MacUpdate.parse(JSONSerialization.data(withJSONObject:[windows,untrustedRelease,preview])))==nil)
+        precondition(!MacUpdate.newer("1.9.0",than:MacUpdate.current) && !MacUpdate.newer("1.11.0",than:"1.11.0"))
+        precondition((try? picked.verify(Data(count:64),Data(count:64)))==nil)
+        let sleeper=Process()
+        sleeper.executableURL=URL(fileURLWithPath:"/bin/sleep")
+        sleeper.arguments=["0.3"]
+        try sleeper.run()
+        let childID=sleeper.processIdentifier
+        precondition(!CoreWatch.gone(childID) && !CoreWatch.gone(0))
+        sleeper.waitUntilExit()
+        precondition(CoreWatch.gone(childID))
+        print("PASS macOS-only stable updates, invalid origin, downgrade, signature failure, process exit detection")
         let endpoint=try Online.validate("https://example.invalid/source")
         precondition(endpoint.host=="example.invalid")
         for bad in ["http://example.invalid","https://127.0.0.1","https://example.invalid:9999","https://example.invalid/\n","https://example.invalid/\""] {
@@ -148,7 +176,8 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         watcher.external=allPairs
         watcher.externalTime="old"
         let previousSample=watcher.sampleID
-        watcher.invalidateExternal()
+        watcher.coreExited()
+        precondition(watcher.lostCore && !watcher.armed && watcher.observation==nil)
         precondition(watcher.external.isEmpty && watcher.externalTime==nil && previousSample != watcher.sampleID)
         precondition(watcher.profile.externalBaseline==allPairs && watcher.pending==[1])
         sampleProfile.quarantine=[4]

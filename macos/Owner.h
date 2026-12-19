@@ -1,3 +1,4 @@
+#include <string.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
 #include <arpa/inet.h>
@@ -38,4 +39,29 @@ static inline int ownerPath(int client,int server,char *out,int capacity) {
     }
     free(ids);
     return found;
+}
+
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+// Local-only, nonblocking. Require a root-owned socket and peer.
+static inline pid_t routerControlPID(void) {
+    struct sockaddr_un addr = {0};
+    addr.sun_family=AF_UNIX;
+    addr.sun_len=sizeof(addr);
+    strlcpy(addr.sun_path,"/tmp/verge/verge-mihomo.sock",sizeof(addr.sun_path));
+    struct stat st;
+    if(lstat(addr.sun_path,&st) || !S_ISSOCK(st.st_mode) || st.st_uid!=0) return 0;
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if(fd<0) return 0;
+    pid_t pid=0;
+    socklen_t size=sizeof(pid);
+    uid_t uid;
+    gid_t gid;
+    if(fcntl(fd,F_SETFL,O_NONBLOCK)==0 && connect(fd,(struct sockaddr*)&addr,sizeof(addr))==0 &&
+       getpeereid(fd,&uid,&gid)==0 && uid==0) {
+        if(getsockopt(fd,SOL_LOCAL,LOCAL_PEERPID,&pid,&size)!=0) pid=0;
+    }
+    close(fd);
+    return pid;
 }

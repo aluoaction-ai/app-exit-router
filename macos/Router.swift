@@ -7,7 +7,7 @@ struct Problem: LocalizedError {
 }
 typealias Node = [String:Any]
 let groups = ["GPT-Direct","Gemini-Direct","Browser-JP-Direct","General-Proxy"]
-let labels = ["ChatGPT 与 Codex","Gemini 与 Antigravity","浏览器（含夸克）","其他应用"]
+let labels = ["ChatGPT 与 Codex","Gemini 与 Antigravity","浏览器","其他应用"]
 let blocked = "拒绝连接"
 let direct = "直接连接"
 let localHTTP = "本机 HTTP"

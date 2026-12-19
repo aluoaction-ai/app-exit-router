@@ -36,11 +36,29 @@ function installMacAdapter() {
     el('healthAlert').className=d.valid?'health-alert':'health-alert warn show';
     set('healthAlertText','节点未加载或身份发生变化。请重新导入并核对绑定，入口保持关闭。');
   };
+  el('updateModal').querySelector('h2 span').textContent='GitHub 更新 · macOS arm64';
+  el('shareRepoBox').style.display='none';
   openUpdateModal=async()=>{
     el('updateModal').classList.add('open');
-    set('updateBody','正在通过固定通道核对 GitHub 正式版本…');
+    set('updateBody','正在通过固定通道核对 Mac 正式版…');
     const data=await (await request('/api/update/check')).json();
-    set('updateBody',data.ok?'当前 v'+latestStatus.version+' · 官方正式版 '+data.tag+'。仅检查版本，不执行未公证的自动安装。':data.error);
+    if(!data.ok){set('updateBody',data.error);return;}
+    const box=el('updateBody');
+    box.style.whiteSpace='pre-line';
+    set('updateBody','已安装　v'+latestStatus.version+'\nGitHub　macOS arm64 v'+data.tag+'\n\n'+(data.available?
+      '有可用更新。自动核对 SHA-256、独立发布签名及应用标识。':
+      data.signed?'当前版本已是最新。':'该版本没有独立 Mac 发布签名，保留当前版本。'));
+    if(!data.available)return;
+    const button=document.createElement('button');
+    button.className='btn btn-primary';
+    button.style.cssText='display:flex;margin-top:16px';
+    button.textContent='下载并安装 Mac 版';
+    button.onclick=async()=>{
+      set('updateBody','正在验证安装包，当前监控将继续运行…');
+      const res=await (await request('/api/update/install')).json();
+      set('updateBody',res.cancelled?'已取消更新':res.ok?'已并行安装。启用登录守护时下次登录使用新版。':res.error);
+    };
+    box.append(button);
   };
   const bar = document.querySelector('.parent-top-line');
   bar.querySelector('.layer-pill').textContent='本地文件与 HTTPS · 双通道';
@@ -73,10 +91,18 @@ function installMacAdapter() {
   document.querySelectorAll('#settingsModal .setting-row').forEach(n=>n.style.display='none');
   const login=el('chkAutoStart').closest('.setting-row');
   login.hidden=false;login.style.display='flex';
-  login.querySelector('.setting-desc').textContent='需在应用程序目录安装。登录后仅启动界面和只读监控，不自动开启代理。';
+  login.querySelector('.setting-name').textContent='登录自启与后台守护';
+  login.querySelector('.setting-desc').textContent='下次登录生效。异常退出后由 macOS 重新启动稳定器。主动退出后不会自动重开。';
+  const save=saveSetting;
+  saveSetting=async(key,value)=>{
+    if(key!=='auto_start')return save(key,value);
+    const d=await (await request('/api/settings/set?auto_start='+(value?'1':'0'))).json();
+    showToast(d.ok?'登录设置已保存，下次登录生效':d.error);
+    await refresh();
+  };
   const note=document.createElement('div');
   note.className='setting-desc';
-  note.textContent='预览版关闭窗口后驻留菜单栏。可从菜单栏停止入口或恢复上一份配置。不会自动启用系统代理、TUN 或自动安装。';
+  note.textContent='关闭窗口后驻留菜单栏。Clash 内核退出时立即告警，无法拦截绕过 TUN 的连接。手动退出稳定器后，本次登录的监控结束。';
   el('repoFooter').parentElement.before(note);
   el('btnToggle').title='仅控制本地入口';
   el('btnProbe').textContent='核验出口';
@@ -104,7 +130,10 @@ function installMacAdapter() {
   reveal.className='btn btn-sm';
   let showIP=false;
   reveal.onclick=()=>{showIP=!showIP;refresh();};
-  monitor.append(baseline,periodic,reveal,detail);
+  const resident=document.createElement('button');
+  resident.className='btn btn-sm';
+  resident.onclick=()=>openSettingsModal();
+  monitor.append(baseline,periodic,reveal,resident,detail);
   audit.after(monitor);
   monitor.style.marginTop='10px';
   const render=refresh;
@@ -148,6 +177,8 @@ function installMacAdapter() {
       document.querySelectorAll('.metric-k').forEach((n,i)=>n.lastChild.textContent=['本地 TCP 入口','节点来源','出口锁','入口连接'][i]);
     }
     monitor.style.display=d.guarded||d.periodic?'flex':'none';
+    resident.textContent=(d.supervised?'后台守护中':d.settings.auto_start?'已设自启':'自启未开启')+' · '+(d.watching?'内核在线':'内核待确认');
+    resident.title='守护只负责重启稳定器，Clash 退出时存在直连风险。点击查看登录设置。';
     reveal.textContent=showIP?'隐藏地址':'查看地址';
     detail.textContent=d.periodic?(d.sampling?'正在核验双栈出口':('已完成 '+d.rounds+' 轮 · '+(d.next_check>0?d.next_check+' 秒后复查':'等待网络就绪'))):'定期核验已暂停';
     baseline.textContent=d.bound?'重新确认出口基准':'确认出口基准';

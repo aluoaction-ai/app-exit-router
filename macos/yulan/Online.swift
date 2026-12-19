@@ -25,8 +25,9 @@ enum Online {
     guard dialog.runModal() == .alertSecondButtonReturn else { return nil }
     return try validate(secret.stringValue)
   }
-  static func fetch(_ url: URL) throws -> Data {
+  static func fetch(_ url: URL, asset: Bool = false) throws -> Data {
     let checked = try validate(url.absoluteString)
+    let limit = asset ? 32 * 1024 * 1024 : 8 * 1024 * 1024
     let sample = try Observation.sample()
     guard sample.guarded, sample.port > 0, sample.port < 65536 else {
       throw Problem("未确认 Clash 手动策略与本地端口，已取消下载")
@@ -38,8 +39,8 @@ enum Online {
     p.environment = ["PATH": "/usr/bin:/bin"]
     p.arguments = [
       "-q", "-fsS", "--proto", "=https", "--globoff", "--max-time", "15", "--max-filesize",
-      "8388608", "--noproxy", "", "--proxy", "http://127.0.0.1:\(sample.port)", "--config", "-",
-      "--write-out", "%{http_code}",
+      String(limit), "--noproxy", "", "--proxy", "http://127.0.0.1:\(sample.port)", "--config", "-",
+      "--write-out", asset ? "\n%{redirect_url}\n%{http_code}" : "%{http_code}",
     ]
     p.standardInput = input
     p.standardOutput = output
@@ -51,24 +52,21 @@ enum Online {
     try input.fileHandleForWriting.close()
     var bytes = Data()
     while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-      guard bytes.count + chunk.count <= 8_388_611 else { throw Problem("响应超出限制") }
+      guard bytes.count + chunk.count <= limit + 5 else { throw Problem("响应超出限制") }
       bytes.append(chunk)
     }
     p.waitUntilExit()
+    if asset, p.terminationStatus == 0, bytes.suffix(3) == Data("302".utf8),
+      checked.host == "github.com",
+      let text = String(data: bytes.dropLast(4), encoding: .utf8),
+      let last = text.split(separator: "\n").last, let redirected = URL(string: String(last)),
+      redirected.host == "release-assets.githubusercontent.com"
+    {
+      return try fetch(redirected, asset: true)
+    }
     guard p.terminationStatus == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {
       throw Problem("下载未成功，保留原通道")
     }
-    return Data(bytes.dropLast(3))
-  }
-  static func checkRelease() throws -> String {
-    let url = try validate(
-      "https://api.github.com/repos/aluoaction-ai/app-exit-router/releases/latest")
-    guard let result = try JSONSerialization.jsonObject(with: fetch(url)) as? Node,
-      let tag = result["tag_name"] as? String,
-      tag.range(of: "^v[0-9]+[.][0-9]+[.][0-9]+$", options: .regularExpression) != nil,
-      result["html_url"] as? String
-        == "https://github.com/aluoaction-ai/app-exit-router/releases/tag/" + tag
-    else { throw Problem("无法验证官方发布信息") }
-    return tag
+    return Data(bytes.dropLast(asset ? 5 : 3))
   }
 }

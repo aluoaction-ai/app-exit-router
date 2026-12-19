@@ -2,7 +2,7 @@
 
 适用 Apple Silicon，部署目标为 macOS 13 及以上。实测环境为 macOS 27.3 arm64 和 Mihomo 1.19.25。应用使用 Swift、AppKit 和 Network.framework，沿用 Windows 版的四组分流与手动固定节点策略。
 
-## 本地开发版 1.10.0-preview.5
+## 本地开发版 1.10.0-preview.6
 
 新版与 v1.9.0 并行安装，使用独立的包标识和用户目录。执行 `bash macos/preview.sh` 构建 Apple Silicon 版本。详细功能、四组策略前提、风险和恢复步骤见[开发版说明](../docs/MAC_PREVIEW.md)。
 

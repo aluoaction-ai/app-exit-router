@@ -2,7 +2,18 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-app="out/RouterPreview5.app"
+version="1.10.0-preview.6"
+short="1.10.0"
+build=11006
+app="out/RouterPreview6.app"
+if [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
+  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11006 ]] || exit 2
+  version="$MAC_RELEASE_VERSION"
+  short="$version"
+  build="$MAC_BUILD"
+  app="out/mac_release/$build/IPExitStabilizer.app"
+  [[ ! -e "$app" ]] || exit 3
+fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out/router.iconset
 swiftc -import-objc-header Owner.h Relay.swift Handshake.swift -swift-version 5 -O -target arm64-apple-macos13.0 Router.swift yulan/*.swift -o "$app/Contents/MacOS/IPExitStabilizer"
 icon=../assets/app.png
@@ -12,7 +23,7 @@ for i in 16 32 128 256 512; do
   sips -z "$((2*i))" "$((2*i))" "$icon" --out "out/router.iconset/icon_${i}x${i}@2x.png" >/dev/null
 done
 iconutil -c icns out/router.iconset -o "$app/Contents/Resources/router.icns"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>io.github.aluoaction-ai.router-preview</string>
@@ -20,8 +31,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>IPExitStabilizer</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>router</string>
-<key>CFBundleShortVersionString</key><string>1.10.0</string>
-<key>CFBundleVersion</key><string>11005</string>
+<key>CFBundleShortVersionString</key><string>$short</string>
+<key>RouterVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>$build</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -51,5 +63,5 @@ cp yulan/adapter.js "$resources/"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force -s - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" out/RouterPreview-arm64-v1.10.0-preview.5.zip
-shasum -a 256 out/RouterPreview*.zip
+ditto -c -k --keepParent "$app" "out/IPExitStabilizer-macOS-arm64-v$version.zip"
+shasum -a 256 "out/IPExitStabilizer-macOS-arm64-v$version.zip"

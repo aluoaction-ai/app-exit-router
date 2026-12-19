@@ -50,12 +50,14 @@ extension Session {
       "external_alert": alert ?? "", "armed": armed, "denied": denied.sorted(), "rounds": rounds,
       "next_check": max(0, ContinuousClock.now.duration(to: nextExternal).components.seconds),
       "bound": profile.externalBaseline != nil,
-      "version": "1.10.0-preview.5", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
+      "version": MacUpdate.current, "supervised": Resident.managed,
+      "watching": watcher?.watching == true, "proxy_addr": "127.0.0.1:\(previewPort)",
+      "reason": reason,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
       "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
       "route_lines": lines, "app_rules": rows, "running_processes": running,
       "all_nodes": nodes.keys.sorted(),
-      "settings": ["theme": profile.theme, "auto_start": SMAppService.mainApp.status == .enabled]
+      "settings": ["theme": profile.theme, "auto_start": Resident.registered]
         as Node,
       "logs": events.joined(separator: "\n"), "connections": engine.relay.count,
       "last_probe": updated == .distantPast
@@ -157,14 +159,12 @@ extension Session {
         next.theme = q("theme")
         try persist(next)
       } else if ["0", "1"].contains(q("auto_start")) {
-        guard Bundle.main.bundlePath.hasPrefix("/Applications/") else {
-          throw Problem("独立预览未安装，不注册登录项")
-        }
         if q("auto_start") == "1" {
-          try SMAppService.mainApp.register()
+          try Resident.register(Bundle.main.bundleURL)
         } else {
-          try SMAppService.mainApp.unregister()
+          try Resident.disable()
         }
+        log("登录守护设置已保存 · 下次登录生效")
       } else {
         throw Problem("此平台未支持")
       }
