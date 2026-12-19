@@ -1,0 +1,107 @@
+import Foundation
+import Network
+
+// Serialize lifecycle changes, limit buffering to a single chunk per direction.
+final class Relay {
+    private let queue=DispatchQueue(label:"local.proxy.relay")
+    private let lookup=DispatchQueue(label:"local.proxy.owner")
+    private var server:NWListener?
+    private var clients=[UUID:[NWConnection]]()
+    private var active=false
+    var ready:Bool {queue.sync{active}}
+    func start(_ port:Int,_ names:[String:Int],_ targets:[Int],_ password:String) throws {
+        let params=NWParameters.tcp
+        params.allowLocalEndpointReuse=true
+        params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(port))!)
+        let listener=try NWListener(using:params)
+        let done=DispatchSemaphore(value:0)
+        server=listener
+        listener.stateUpdateHandler={ [weak self] state in
+            switch state {
+            case .ready:self?.active=true;done.signal()
+            case .failed,.cancelled:self?.active=false;done.signal()
+            default:break
+            }
+        }
+        listener.newConnectionHandler={ [weak self] client in
+            guard let self=self, self.active,self.clients.count<256,
+                  case .hostPort(_,let remote)=client.endpoint else {client.cancel();return}
+            let id=UUID()
+            self.clients[id]=[client]
+            self.queue.asyncAfter(deadline:.now()+12){[weak self] in
+                if self?.started.contains(id)==false {self?.finish(id)}
+            }
+            self.lookup.async { [weak self] in
+                var path=[CChar](repeating:0,count:4096)
+                let ok=ownerPath(Int32(remote.rawValue),Int32(port),&path,4096) != 0
+                let line=routeIndex(String(cString:path),names)
+                self?.queue.async { [weak self] in
+                    guard let self=self,self.clients[id] != nil else {return}
+                    guard self.active,ok else {self.finish(id);return}
+                    let target=targets[line]
+                    let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
+                    self.clients[id]=[client,dest]
+                    for c in [client,dest] {
+                        c.stateUpdateHandler={ [weak self] state in
+                            switch state {
+                            case .failed,.waiting,.cancelled:self?.finish(id)
+                            default:break
+                            }
+                        }
+                        c.start(queue:self.queue)
+                    }
+                    self.handshake(id,client,dest,password)
+                }
+            }
+        }
+        listener.start(queue:queue)
+        guard done.wait(timeout:.now()+3) == .success,ready else {stop();throw Problem("无法绑定本机入口。")}
+    }
+    private var started=Set<UUID>(), ended=Set<UUID>()
+    func begin(_ id:UUID,_ a:NWConnection,_ b:NWConnection,http:Bool=false,complete:Bool=false){
+        guard clients[id] != nil else {return}
+        started.insert(id)
+        if complete { ended.insert(id); queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)} }
+        else {pump(id,a,b,http)}
+        pump(id,b,a)
+    }
+    func finish(_ id:UUID){ started.remove(id);ended.remove(id); clients.removeValue(forKey:id)?.forEach{$0.cancel()} }
+    private func pump(_ id:UUID,_ a:NWConnection,_ b:NWConnection,_ http:Bool=false){
+        a.receive(minimumIncompleteLength:1,maximumLength:65536){ [weak self] data,_,end,error in
+            guard let self=self,self.clients[id] != nil else {return}
+            guard error==nil,end || data?.isEmpty==false else {self.finish(id);return}
+            if end && http {
+                // HTTP requests already carry framing. Let the core finish the response.
+                self.ended.insert(id)
+                if let data=data,!data.isEmpty {b.send(content:data,completion:.contentProcessed{_ in})}
+                self.queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)}
+                return
+            }
+            b.send(content:data,contentContext:end ? .finalMessage:.defaultMessage,isComplete:true,completion:.contentProcessed{ [weak self] err in
+                guard let self=self,self.clients[id] != nil else {return}
+                if err != nil {self.finish(id)}
+                else if end {
+                    if !self.ended.insert(id).inserted {self.finish(id)}
+                    else {self.queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)}}
+                } else {self.pump(id,a,b,http)}
+            })
+        }
+    }
+    func stop(){queue.sync {
+        server?.cancel();server=nil;active=false
+        for id in Array(clients.keys){finish(id)}
+    }}
+}
+
+// Explicit helper > explicit parent > built-in process > built-in parent.
+// The slash prefix is reserved because process names never contain a slash.
+func routeIndex(_ executable:String,_ names:[String:Int])->Int {
+    let name=URL(fileURLWithPath:executable).lastPathComponent.lowercased()
+    let owner=executable.components(separatedBy:".app/Contents/Frameworks/").first ?? ""
+    let bundle=URL(fileURLWithPath:owner).lastPathComponent.lowercased()
+    if owner != executable && name.hasPrefix(bundle+" helper") {
+        if let explicit=names["/"+name] ?? names["/"+bundle] {return explicit}
+        return names[name] ?? names[bundle] ?? 3
+    }
+    return names[name] ?? 3
+}

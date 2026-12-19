@@ -11,7 +11,7 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.8.2";
+        public const string Version = "1.9.0";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
         public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
@@ -222,6 +222,7 @@ namespace AppExitRouter
         public List<string> hidden_sources = new List<string>();
         public List<string> hidden_channels = new List<string>();
         public List<RouteLineRule> route_lines = new List<RouteLineRule>();
+        public bool quark_defaults_v190;
         public List<AppRouteRule> app_rules = new List<AppRouteRule>();
         public List<DirectWebsiteRule> direct_websites = new List<DirectWebsiteRule>();
     }
@@ -355,6 +356,7 @@ namespace AppExitRouter
                 new AppRouteRule { process = "Gemini.exe", target = "Gemini-Direct", note = "Gemini 桌面版" },
                 new AppRouteRule { process = "Antigravity.exe", target = "Gemini-Direct", note = "Antigravity IDE" },
                 new AppRouteRule { process = "chrome.exe", target = "Browser-JP-Direct", note = "Google Chrome" },
+                new AppRouteRule { process = "quark.exe", target = "Browser-JP-Direct", note = "夸克浏览器" },
                 new AppRouteRule { process = "msedge.exe", target = "Browser-JP-Direct", note = "Microsoft Edge" },
                 new AppRouteRule { process = "firefox.exe", target = "Browser-JP-Direct", note = "Firefox 浏览器" },
                 new AppRouteRule { process = "SogouExplorer.exe", target = "Browser-JP-Direct", note = "搜狗浏览器" }
@@ -388,6 +390,16 @@ namespace AppExitRouter
                     if (string.IsNullOrWhiteSpace(existing.country)) existing.country = def.country;
                 }
             }
+        }
+
+        internal static void ApplyBrowserUpgrade(RouterConfig cfg)
+        {
+            if (cfg.quark_defaults_v190) return;
+            cfg.quark_defaults_v190 = true;
+            if (!cfg.route_lines.Exists(l => l != null && l.id == "Browser-JP-Direct") ||
+                !cfg.app_rules.Exists(r => r != null && r.target == "Browser-JP-Direct") ||
+                cfg.app_rules.Exists(r => r != null && string.Equals(r.process, "quark.exe", StringComparison.OrdinalIgnoreCase))) return;
+            cfg.app_rules.Add(DefaultAppRules().Find(r => r.process == "quark.exe"));
         }
 
         public static RouterConfig LoadRouterConfig()
@@ -426,6 +438,7 @@ namespace AppExitRouter
                                 else if (cfg.source_type == "subscription_url" && !string.IsNullOrEmpty(cfg.source_path))
                                     cfg.active_source_id = "file:" + cfg.source_path;
                             }
+                            ApplyBrowserUpgrade(cfg);
                             return cfg;
                         }
                     }
@@ -433,6 +446,7 @@ namespace AppExitRouter
                 catch { }
                 return new RouterConfig
                 {
+                    quark_defaults_v190 = true,
                     route_lines = DefaultRouteLines(),
                     app_rules = DefaultAppRules()
                 };

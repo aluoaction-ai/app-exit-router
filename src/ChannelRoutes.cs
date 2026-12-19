@@ -38,7 +38,7 @@ namespace AppExitRouter
 
         static bool Browser(string process)
         {
-            return new[] { "chrome.exe","msedge.exe","firefox.exe","sogouexplorer.exe","brave.exe",
+            return new[] { "chrome.exe","quark.exe","msedge.exe","firefox.exe","sogouexplorer.exe","brave.exe",
                 "opera.exe","vivaldi.exe","360se.exe","360chrome.exe","arc.exe","zen.exe","qqbrowser.exe",
                 "chromium.exe","waterfox.exe","floorp.exe","browser.exe" }.Contains(process,StringComparer.OrdinalIgnoreCase);
         }

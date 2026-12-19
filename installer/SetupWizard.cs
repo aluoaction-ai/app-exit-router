@@ -188,7 +188,7 @@ namespace IPExitStabilizerSetup
 
     public static class InstallerCore
     {
-        public const string AppVersion = "1.8.2";
+        public const string AppVersion = "1.9.0";
         public static string DefaultInstallDir()
         {
             using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\IPExitStabilizer"))

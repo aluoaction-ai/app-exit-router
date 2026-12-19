@@ -1,0 +1,34 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+mkdir -p out
+swiftc -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift Checks.swift -o out/Quark
+/usr/bin/ruby -rsocket -e '
+servers=[36782,36783].map{|port| TCPServer.new("127.0.0.1",port)}
+servers.each_with_index.map{|server,i| Thread.new {
+ loop do
+   client=server.accept
+   begin
+     first=client.gets
+     while line=client.gets
+       break if line.strip.empty?
+     end
+     if first.to_s.start_with?("CONNECT ")
+       client.write("HTTP/1.1 200 Connection established\r\n\r\n")
+       while line=client.gets
+         break if line.strip.empty?
+       end
+     end
+     client.write("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nMOCK-"+%w[JP US][i])
+   rescue IOError,SystemCallError
+   ensure
+     client.close
+   end
+ end
+}}.each(&:join)
+' &
+mock=$!
+trap 'kill "$mock" 2>/dev/null || true' EXIT
+sleep 1
+kill -0 "$mock"
+out/Quark "$1"

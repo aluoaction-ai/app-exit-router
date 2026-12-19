@@ -166,6 +166,20 @@ class Regression
         if (AppMeta.ProxyPort == 7891 || AppMeta.UiPort == 19092 || AppMeta.MihomoApiPort == 19091 ||
             File.Exists(AppMeta.RulesPath) || ProxyGuard.IsPortOpen(AppMeta.ProxyPort) ||
             ProxyGuard.IsPortOpen(AppMeta.MihomoApiPort) || ProxyGuard.IsPortOpen(AppMeta.UiPort)) return 2;
+        Check(StateStore.DefaultAppRules().Count(r => r.process == "quark.exe" && r.target == "Browser-JP-Direct") == 1, "Quark default browser line");
+        var prior = new RouterConfig {route_lines=StateStore.DefaultRouteLines(),app_rules=StateStore.DefaultAppRules()};
+        prior.app_rules.RemoveAll(r=>r.process=="quark.exe");
+        StateStore.ApplyBrowserUpgrade(prior);
+        Check(prior.app_rules.Count(r=>r.process=="quark.exe")==1,"upgrade existing browser group");
+        prior.app_rules.RemoveAll(r=>r.process=="quark.exe");
+        StateStore.ApplyBrowserUpgrade(prior);
+        Check(!prior.app_rules.Any(r=>r.process=="quark.exe"),"preserve later deletion");
+        prior.quark_defaults_v190=false;
+        prior.app_rules.Add(new AppRouteRule {process="QUARK.EXE",target="DIRECT"});
+        StateStore.ApplyBrowserUpgrade(prior);
+        Check(prior.app_rules.Single(r=>r.process.ToLowerInvariant()=="quark.exe").target=="DIRECT","preserve custom Quark");
+        var classify = typeof(ProxyEngine).GetMethod("Browser",System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Check((bool)classify.Invoke(null,new object[]{"QuArK.EXE"}) && !(bool)classify.Invoke(null,new object[]{"QuarkCloudDrive.exe"}), "classify Quark browser only");
         var guard = new ProxyGuard(); // never start the registry watcher
         var engine = new ProxyEngine(guard);
         try
@@ -301,6 +315,7 @@ class Regression
             var netType = System.Net.NetworkInformation.NetworkInterfaceType.Ethernet;
             Check(ProxyEngine.IsTunnel("Meta","Meta Tunnel",netType) && ProxyEngine.IsTunnel("client","Wintun",netType) &&
                 !ProxyEngine.IsTunnel("Ethernet","Intel",netType), "TUN conflict detection");
+            Check(plain.Contains("PROCESS-NAME,quark.exe,Browser-JP-Direct"),"Quark emitted browser rule");
             ValidateTun(plain,"antigravity");
             ValidateTun(plain,"global");
             string custom = plain.Replace("PROCESS-NAME,Antigravity.exe,Gemini-Direct","PROCESS-NAME,Antigravity.exe,GPT-Direct");
@@ -652,8 +667,8 @@ class Regression
                             Check(!npChangedOff2 && npOff2 == npOff, "MergeNoProxy is idempotent when disabled");
 
                             string stGame = ApiGet("/api/status");
-                            Check(stGame.Contains("\"version\":\"1.8.2\"") && stGame.Contains("\"builtin_game_direct\"") && stGame.Contains("\"enabled\":true"),
-                                "status reports v1.8.2 and builtin_game_direct enabled");
+                            Check(stGame.Contains("\"version\":\"1.9.0\"") && stGame.Contains("\"builtin_game_direct\"") && stGame.Contains("\"enabled\":true"),
+                                "status reports v1.9.0 and builtin_game_direct enabled");
 
                             Check(ApiPost("/api/direct-websites", "{\"action\":\"add\",\"domain\":\"example.org\",\"note\":\"order-check\"}").Contains("\"ok\":true"),
                                 "add whitelist domain for rule ordering check");
