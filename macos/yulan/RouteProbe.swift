@@ -2,13 +2,12 @@ import Darwin
 import Foundation
 
 enum RouteProbe {
-  static let fixtures = ["Codex", "Gemini", "Quark", "DefaultRoute"]
+  static let fixtures = ["Codex", "Gemini", "Quark", "ExitProbeOther"]
   static func matchesRoute(_ index: Int, chain: [String], targets: [String]) -> Bool {
     guard targets.count == 4, targets.indices.contains(index), chain.first == targets[index] else {
       return false
     }
-    // The default control may match a subscription-specific service rule.
-    return index == 3 ? chain.count == 2 : chain == [targets[index], Observation.names[index]]
+    return chain == [targets[index], Observation.names[index]]
   }
   static func measure(_ i: Int, _ baseline: Observation, _ family: Int32) throws -> Address {
     let task = Process()

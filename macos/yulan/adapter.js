@@ -98,7 +98,13 @@ function installMacAdapter() {
   for(const button of [baseline,periodic])button.className='btn btn-sm';
   baseline.onclick=()=>action('external/confirm');
   periodic.onclick=()=>action('external/periodic');
-  monitor.append(baseline,periodic);
+  const detail=document.createElement('span');
+  detail.className='sec-hint';
+  const reveal=document.createElement('button');
+  reveal.className='btn btn-sm';
+  let showIP=false;
+  reveal.onclick=()=>{showIP=!showIP;refresh();};
+  monitor.append(baseline,periodic,reveal,detail);
   audit.after(monitor);
   monitor.style.marginTop='10px';
   const render=refresh;
@@ -113,6 +119,7 @@ function installMacAdapter() {
     audit.textContent=d.clash+'　查看连接 ›';
     set('statusText',d.external_alert||d.reason);
     if(d.external_alert) el('statusDot').className='status-dot err';
+    else if(d.guarded) el('statusDot').className='status-dot';
     set('connSummary','只读采样 · 不显示目标地址或节点名');
     el('btnToggle').disabled=d.clash_tun && !d.active;
     el('btnToggle').title=d.clash_tun?'已有 Clash TUN，禁止重复接管':'仅控制本地入口';
@@ -141,17 +148,21 @@ function installMacAdapter() {
       document.querySelectorAll('.metric-k').forEach((n,i)=>n.lastChild.textContent=['本地 TCP 入口','节点来源','出口锁','入口连接'][i]);
     }
     monitor.style.display=d.guarded||d.periodic?'flex':'none';
+    reveal.textContent=showIP?'隐藏地址':'查看地址';
+    detail.textContent=d.periodic?(d.sampling?'正在核验双栈出口':('已完成 '+d.rounds+' 轮 · '+(d.next_check>0?d.next_check+' 秒后复查':'等待网络就绪'))):'定期核验已暂停';
     baseline.textContent=d.bound?'重新确认出口基准':'确认出口基准';
     baseline.disabled=!d.observed_at||d.sampling;
     periodic.textContent=d.periodic?'停止周期核验':'启用 5 分钟核验';
     periodic.disabled=!d.bound && !d.periodic;
     el('btnProbe').disabled=d.sampling||(d.paused&&!d.guarded);
-    el('btnProbe').title=d.clash_tun?'每组使用独立测试进程通过 Clash 向 IPinfo 查询 IPv4 与 IPv6。其他组核对同一节点。':'经已选通道验证双栈地址和 ASN';
+    el('btnProbe').title=d.clash_tun?'每组使用独立测试进程通过 Clash 向 IPinfo 查询 IPv4 与 IPv6。核对对应组的实际策略链。':'经已选通道验证双栈地址和 ASN';
     set('btnProbe',d.sampling?'核验中…':'核验出口');
     if(d.clash_tun){
-      set('kpiLastHijack',d.bound?'已记录基准 · 仅告警':'未绑定公网地址');
+      set('kpiLastHijack',d.armed?'变更复核后阻断异常组':d.bound?'已记录基准 · 仅告警':'未绑定公网地址');
+      set('kpiHijack',d.denied.length?d.denied.length+' 组异常':d.external_alert?'请核查':d.armed?(d.periodic?'定期核验':'定期核验暂停'):'手动固定');
+      el('routeSummary').className='layer-pill '+(d.external_alert?'bad':d.guarded?'green':'warn');
       set('routeSummary',d.observed_at?'最近核验 '+d.observed_at:'Clash 只读监控');
-      title.nextElementSibling.textContent='进程规则探针 · 不代表账号会话 · 仅告警';
+      title.nextElementSibling.textContent=d.armed?'仅限 Clash 分组 · 系统旁路仍有风险':'进程探针 · 未启用阻断';
     }else title.nextElementSibling.textContent='仅本地 TCP · 无系统级阻断 · 不接管 TUN';
     if(d.external_alert){
       el('healthAlert').className='health-alert warn show';
@@ -180,9 +191,30 @@ function installMacAdapter() {
         }
       }
       if (document.activeElement!==sel) sel.value=line.node==='REJECT'?'拒绝连接':line.node;
+      fields[1].hidden=false;
+      fields[1].style.display='';
+      card.querySelector('.restore-group')?.remove();
       if (d.clash_tun) {
-        fields[0].textContent='新规则连接 · '+(d.guard_counts[i]||0)+' 条\n'+(i===3?'同节点探针':'规则探针')+' · '+line.clash_sample+'\n基准 · '+line.clash_expected;
-        fields[1].querySelector('.inline-field-label').textContent='独立模式预设 · 不改变 Clash';
+        const blocked=d.denied.includes(i);
+        const checked=line.clash_sample!=='未核验' && line.clash_expected===line.clash_sample;
+        const pretty=value=>showIP?value:value.split('\n').map((v,j)=>v.includes(' · ')?('IPv'+(j?6:4)+' · '+v.split(' · ').slice(1).join(' · ')):v).join('\n');
+        fields[0].textContent='实时连接 · '+(d.guard_counts[i]||0)+' 条\n实测\n'+pretty(line.clash_sample)+'\n基准\n'+pretty(line.clash_expected);
+        fields[0].style.lineHeight='1.65';
+        fields[1].style.display='none';
+        const badge=card.querySelector('.latency-pill');
+        badge.textContent=blocked?'待恢复':!d.guard_groups[i]?'待核查':checked?'双栈一致':line.clash_sample==='未核验'?'待核验':d.bound?'有差异':'待确认';
+        badge.className='latency-pill'+(blocked?' bad':checked?'':' slow');
+        card.className='route-card'+(blocked?' state-bad':checked?'':' state-idle');
+        if(blocked){
+          const restore=document.createElement('button');
+          restore.className='btn btn-sm restore-group';
+          restore.style.setProperty('display','inline-flex','important');
+          restore.disabled=!d.armed || d.sampling;
+          restore.textContent='恢复原固定节点…';
+          restore.onclick=()=>action('external/recover?index='+i);
+          card.append(restore);
+        }
+        return;
       }
       sel.disabled=d.active;
       card.querySelector('.latency-pill').textContent=d.clash_tun?(d.guard_groups[i]?'手动固定':'待核查'):line.node==='REJECT'?'拒绝连接':line.ok?'已核验':'未放行';

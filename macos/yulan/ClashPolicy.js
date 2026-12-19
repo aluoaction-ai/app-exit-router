@@ -68,7 +68,9 @@ function main(config, profileName) {
     const groups=config['proxy-groups'] || [];
     for(const pin of policy.groups) {
       const index=groups.findIndex(g=>g.name===pin.name);
-      const group={name:pin.name,type:'select',proxies:[valid.includes(pin.target)?pin.target:'REJECT']};
+      const allowed=valid.includes(pin.target);
+      const group={name:pin.name,type:'select',proxies:[allowed?pin.target:'REJECT']};
+      if(allowed && ['Guard-OpenAI','Guard-Google','Guard-Browser','Guard-Other'].includes(pin.name)) group.proxies.push('REJECT');
       if(index<0) groups.push(group);
       else groups[index]=group;
     }

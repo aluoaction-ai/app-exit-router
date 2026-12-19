@@ -1,6 +1,8 @@
+import CryptoKit
 import Foundation
+import SystemConfiguration
 
-// No profile reads, node credentials, configuration changes or outbound requests.
+// Observations are local snapshots. Mutations are separately gated in GroupGuard.
 struct Observation {
   var rows = [[String: String]]()
   var tun = false, automatic = 0, stale = 0, direct = 0, unclassified = 0
@@ -9,17 +11,34 @@ struct Observation {
   var targets = [String]()
   var manual = [Bool](repeating: false, count: 4)
   var sessions = [Int](repeating: 0, count: 4)
-  var guarded: Bool { tun && mode == "规则" && manual.allSatisfy { $0 } }
+  var rejected = Set<Int>()
+  var ready = Set<Int>()
+  var seal = ""
+  var pathOK = false
+  var guarded: Bool { tun && pathOK && mode == "规则" && manual.allSatisfy { $0 } }
+  var capable: Bool { guarded && ready.count == 4 && !seal.isEmpty }
+  var warning: String? {
+    if !guarded { return "警告 · 双栈路由、TUN、系统代理或固定规则异常" }
+    if direct + stale + automatic > 0 { return "警告 · 发现直连、旧路径或自动策略" }
+    if !rejected.isEmpty { return "警告 · 部分应用组正在拒绝连接" }
+    return nil
+  }
   static let names = ["Guard-OpenAI", "Guard-Google", "Guard-Browser", "Guard-Other"]
   mutating func checkGroups(_ proxies: [String: Node], _ rules: [Node]) {
-    targets = Self.names.map { proxies[$0]?["now"] as? String ?? "" }
+    rejected.removeAll()
+    ready.removeAll()
+    targets = Self.names.map { (proxies[$0]?["all"] as? [String])?.first ?? "" }
     manual = Self.names.map { id in
       guard let group = proxies[id], group["type"] as? String == "Selector",
         let selected = group["now"] as? String,
-        group["all"] as? [String] == [selected],
-        let kind = proxies[selected]?["type"] as? String,
+        let list = group["all"] as? [String], let pin = list.first,
+        let index = Self.names.firstIndex(of: id),
+        list == [pin] || list == [pin, "REJECT"], list.contains(selected),
+        let kind = proxies[pin]?["type"] as? String,
         ["AnyTLS", "Vless", "Vmess", "Shadowsocks", "Trojan", "Hysteria2", "Tuic"].contains(kind)
       else { return false }
+      if list.count == 2 { ready.insert(index) }
+      if selected == "REJECT" { rejected.insert(index) }
       return rules.contains {
         $0["proxy"] as? String == id
           && (id == "Guard-Other"
@@ -33,11 +52,23 @@ struct Observation {
       + " · 受关注连接 \(rows.count) 条 · 直连 \(direct) · 自动策略 \(automatic) · 旧路径 \(stale) · 待识别 \(unclassified)"
   }
   static func read(_ path: String) throws -> Node {
+    guard ["configs", "connections", "proxies", "rules"].contains(path) else {
+      throw Problem("接口不可用")
+    }
+    return try exchange(path, "GET", nil)
+  }
+  static func setGroup(_ i: Int, _ value: String) throws {
+    guard names.indices.contains(i) else { throw Problem("未知分组") }
+    _ = try exchange("proxies/" + names[i], "PUT", ["name": value])
+  }
+  static func closeConnection(_ id: UUID) throws {
+    _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil)
+  }
+  private static func exchange(_ path: String, _ method: String, _ body: Node?) throws -> Node {
     let socket = "/tmp/verge/verge-mihomo.sock"
     let attributes = try fm.attributesOfItem(atPath: socket)
     guard attributes[.type] as? FileAttributeType == .typeSocket,
-      attributes[.ownerAccountID] as? Int == 0,
-      ["configs", "connections", "proxies", "rules"].contains(path)
+      attributes[.ownerAccountID] as? Int == 0
     else { throw Problem("本地接口不可用") }
     let task = Process()
     let stream = Pipe()
@@ -45,13 +76,23 @@ struct Observation {
     task.environment = ["PATH": "/usr/bin:/bin"]
     task.arguments = [
       "-q", "-fsS", "--max-filesize", "8388608", "--max-time", "2", "--unix-socket", socket,
-      "http://localhost/" + path,
+      "-X", method, "-H", "Content-Type: application/json", "http://localhost/" + path,
     ]
+    let input = Pipe()
+    if body != nil {
+      task.arguments! += ["--data-binary", "@-"]
+      task.standardInput = input
+    }
     task.standardOutput = stream
     task.standardError = FileHandle.nullDevice
     try task.run()
+    if let body {
+      try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: body))
+      try input.fileHandleForWriting.close()
+    }
     let bytes = stream.fileHandleForReading.readDataToEndOfFile()
     task.waitUntilExit()
+    if method != "GET", task.terminationStatus == 0, bytes.isEmpty { return [:] }
     guard task.terminationStatus == 0,
       let d = try JSONSerialization.jsonObject(with: bytes) as? Node
     else { throw Problem("读取失败") }
@@ -60,16 +101,31 @@ struct Observation {
   static func sample() throws -> Observation {
     let cfg = try read("configs")
     guard let proxies = try read("proxies")["proxies"] as? [String: Node],
-      let connections = try read("connections")["connections"] as? [Node],
+      let raw = try read("connections")["connections"],
       let tun = (cfg["tun"] as? Node)?["enable"] as? Bool
     else { throw Problem("不可用") }
     var view = Observation()
     view.tun = tun
     view.port = cfg["mixed-port"] as? Int ?? 0
-    view.checkGroups(proxies, try read("rules")["rules"] as? [Node] ?? [])
+    let rules = try read("rules")["rules"] as? [Node] ?? []
+    view.checkGroups(proxies, rules)
+    let spec = rules.map { r in ["type", "payload", "proxy"].map { r[$0] as? String ?? "" } }
+    let data = try JSONEncoder().encode([view.targets] + spec)
+    view.seal = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    if let device = (cfg["tun"] as? Node)?["device"] as? String, device.hasPrefix("utun"),
+      cfg["find-process-mode"] as? String == "always",
+      let settings = SCDynamicStoreCopyProxies(nil) as? Node
+    {
+      view.pathOK =
+        ![
+          "HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable",
+          "ProxyAutoDiscoveryEnable",
+        ].contains { settings[$0] as? Int == 1 } && systemRoutesMatch(device)
+    }
     view.mode =
       ["rule": "规则", "global": "全局", "direct": "直连"][cfg["mode"] as? String ?? ""] ?? "未知"
-    for connection in connections { view.inspect(connection, proxies) }
+    guard raw is NSNull || raw is [Node] else { throw Problem("连接不可用") }
+    for connection in raw as? [Node] ?? [] { view.inspect(connection, proxies) }
     return view
   }
   mutating func inspect(_ conn: Node, _ proxies: [String: Node]) {
@@ -89,11 +145,13 @@ struct Observation {
       target = "其他"
     }
     var app = "未归属"
-    if name.contains("codex") {
+    if name.contains("codex") || path.contains("/codex.app/") {
       app = "Codex"
     } else if path.contains("/chatgpt.app/") || name == "chatgpt" {
       app = "ChatGPT"
-    } else if path.contains("/antigravity.app/") || name.hasPrefix("antigravity") {
+    } else if path.contains("/antigravity.app/") || name.hasPrefix("antigravity")
+      || name == "language_server_macos_arm"
+    {
       app = "Antigravity"
     } else if name.hasPrefix("gemini") || path.contains("/gemini.app/") {
       app = "Gemini"

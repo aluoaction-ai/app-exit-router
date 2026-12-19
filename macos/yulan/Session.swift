@@ -80,6 +80,7 @@ final class Session {
         reason = "配置损坏 · 请从菜单栏恢复"
       }
     }
+    autoProbe = profile.periodicEnabled == true && profile.externalBaseline != nil
     monitor.pathUpdateHandler = { [weak self] next in
       guard let self else { return }
       if let old = self.path, old != next { self.invalidateExternal() }
@@ -105,7 +106,9 @@ final class Session {
       _ = try parsePeer(JSONEncoder().encode(value.expected), Set(value.expected.keys))
     }
     var copy = value
-    guard copy.pins.count == 4 else { throw Problem("配置无效") }
+    guard (copy.quarantine ?? []).allSatisfy(groups.indices.contains), copy.pins.count == 4 else {
+      throw Problem("配置无效")
+    }
     copy.pins = Array(repeating: nil, count: 4)
     _ = try copy.validate([:])
     return value
@@ -119,7 +122,9 @@ final class Session {
       try Data(contentsOf: file).write(to: backup, options: .atomic)
     }
     try JSONEncoder().encode(next).write(to: file, options: .atomic)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     profile = next
+    autoProbe = next.periodicEnabled == true && next.externalBaseline != nil
     damaged = false
   }
   func log(_ message: String) {
@@ -139,7 +144,13 @@ final class Session {
   }
   func tick() {
     observeClash()
-    if autoProbe, !externalChecking, ContinuousClock.now >= nextExternal { externalCheck() }
+    if autoProbe, !externalChecking, !switching, !sampling, ContinuousClock.now >= nextExternal {
+      externalCheck()
+    }
+    if !snapshot && (autoProbe || rounds > 0) && ContinuousClock.now >= nextHealth {
+      writeHealth()
+      nextHealth = ContinuousClock.now.advanced(by: .seconds(15))
+    }
     guard plan != nil else { return }
     if engine.child?.isRunning != true || !engine.relay.ready
       || (live && !pendingFirst && !engine.relay.flowing)
@@ -241,34 +252,132 @@ final class Session {
   var externalTime: String?
   var externalWarning: String?
   var sampleID = UUID()
+  var rounds = 0, switching = false
+  var nextHealth = ContinuousClock.now
+  var pending: Set<Int> { Set(profile.quarantine ?? []) }
+  var denied: Set<Int> { pending.union(observation?.rejected ?? []) }
+  var armed: Bool {
+    observation?.capable == true && profile.ruleSeal != nil && observation?.seal == profile.ruleSeal
+  }
+  var alert: String? {
+    if damaged { return "警告 · 配置损坏，请手动恢复" }
+    if switching { return "正在核对异常组的阻断状态" }
+    if !denied.isEmpty {
+      let names = denied.sorted().map { labels[$0] }.joined(separator: "、")
+      let done = denied.isSubset(of: observation?.rejected ?? [])
+      return "警告 · " + names + (done ? " 已拒绝新连接" : " 阻断未确认")
+        + (externalWarning.map { " · " + $0 } ?? "")
+    }
+    if autoProbe && observation == nil { return "警告 · 无法确认 Clash 状态" }
+    if profile.ruleSeal != nil && !armed { return "警告 · 系统路由、Clash 节点或规则变化，阻断能力未确认" }
+    if let view = observation, view.tun || autoProbe, let warning = view.warning { return warning }
+    return externalWarning
+  }
+  func writeHealth() {
+    guard !snapshot, !damaged, fm.fileExists(atPath: file.path) else { return }
+    let report: Node = [
+      "pid": ProcessInfo.processInfo.processIdentifier,
+      "heartbeat": Int(Date().timeIntervalSince1970),
+      "periodic": autoProbe, "armed": armed, "rounds": rounds, "sampling": externalChecking,
+      "verified": external.count == 4 && profile.externalBaseline == external && alert == nil,
+      "matched": groups.filter {
+        external[$0] != nil && external[$0] == profile.externalBaseline?[$0]
+      }.count,
+      "rejected": observation?.rejected.count ?? 0, "warning": alert != nil,
+      "active": observation?.rows.count ?? 0,
+      "last": externalTime ?? "",
+      "nextSeconds": max(0, ContinuousClock.now.duration(to: nextExternal).components.seconds),
+    ]
+    try? JSONSerialization.data(withJSONObject: report).write(
+      to: directory.appendingPathComponent("health.json"), options: .atomic)
+  }
   func externalCheck() {
-    guard !snapshot, !externalChecking, observation?.guarded == true else { return }
+    guard !snapshot, !externalChecking, !switching, let view = observation, view.guarded else {
+      return
+    }
     externalChecking = true
     let stamp = sampleID
+    let baseline = profile.externalBaseline
     DispatchQueue.global(qos: .utility).async { [weak self] in
-      let measured = try? RouteProbe.check()
+      let measured = try? Round.run(view, baseline)
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.externalChecking = false
-        self.nextExternal = ContinuousClock.now.advanced(by: .seconds(300))
-        guard stamp == self.sampleID, let measured, self.observation?.guarded == true else {
+        guard stamp == self.sampleID else {
+          self.nextExternal = .now
+          return
+        }
+        self.rounds += 1
+        self.nextExternal = ContinuousClock.now.advanced(by: .seconds(self.rounds == 1 ? 30 : 300))
+        defer { self.writeHealth() }
+        guard let measured, self.observation?.guarded == true else {
           self.external = [:]
           self.externalTime = nil
           self.externalWarning = "警告 · 出口探测失败或路径已改变"
           self.log(self.externalWarning!)
           return
         }
-        self.external = measured
+        self.external = measured.samples
         self.externalTime = Date().formatted(date: .omitted, time: .standard)
-        if let baseline = self.profile.externalBaseline, !matches(baseline, measured, Set(groups)) {
-          self.externalWarning = "警告 · 出口与确认基准不符，Clash 仍在运行"
-          self.log(self.externalWarning!)
+        self.externalWarning = nil
+        if !measured.incomplete.isEmpty {
+          self.externalWarning = "警告 · 部分探针失败，保留原节点"
+        } else if let baseline, measured.samples.contains(where: { baseline[$0.key] != $0.value }) {
+          self.externalWarning = "警告 · 出口数据变化，请核查"
+        }
+        if !measured.confirmed.isEmpty && self.armed {
+          self.latch(measured.confirmed)
         } else {
-          self.externalWarning = nil
-          self.log(self.profile.externalBaseline == nil ? "四组探针已完成 · 等待确认基准" : "四组出口符合确认基准")
+          self.log(self.alert ?? (baseline == nil ? "探针已完成 · 等待确认基准" : "四组双栈出口符合基准"))
         }
       }
     }
+  }
+  func latch(_ indices: Set<Int>) {
+    guard !indices.isEmpty, !switching, armed, let seal = profile.ruleSeal else { return }
+    switching = true
+    var next = profile
+    next.quarantine = pending.union(indices).sorted()
+    do { try persist(next) } catch { externalWarning = "警告 · 阻断标记保存失败" }
+    log("警告 · 正在阻断已确认异常的组")
+    DispatchQueue.global().async {
+      var ok = true
+      for i in indices.sorted() {
+        do { try GroupGuard.change(i, seal: seal, block: true) } catch { ok = false }
+      }
+      let result = try? Observation.sample()
+      let success = ok
+      DispatchQueue.main.async {
+        self.switching = false
+        self.observation = result
+        self.invalidateExternal()
+        self.nextSample = .now
+        if !success { self.externalWarning = "警告 · 阻断或旧连接清理未确认" }
+        self.log(self.alert ?? "警告 · 请复核分流")
+        self.writeHealth()
+      }
+    }
+  }
+  func recover(_ i: Int) throws {
+    guard armed, denied.contains(i), !switching, !externalChecking, let seal = profile.ruleSeal
+    else { throw Problem("暂时无法安全恢复") }
+    guard ask("手动恢复" + labels[i] + "？", "将重新放行原固定节点并立即复测。若公网地址仍然不同，核验完成前可能产生流量。请先退出该组应用。") else {
+      return
+    }
+    guard !switching, !externalChecking, armed, profile.ruleSeal == seal, denied.contains(i) else {
+      throw Problem("请稍后重新核实")
+    }
+    try GroupGuard.change(i, seal: seal, block: false)
+    var next = profile
+    next.quarantine = pending.subtracting([i]).sorted()
+    do { try persist(next) } catch {
+      try? GroupGuard.change(i, seal: seal, block: true)
+      throw error
+    }
+    invalidateExternal()
+    observation = try? Observation.sample()
+    externalCheck()
+    log("已恢复原固定节点 · 正在核验")
   }
   func invalidateExternal() {
     sampleID = UUID()
@@ -278,29 +387,41 @@ final class Session {
   }
   private var sampling = false
   private var nextSample = ContinuousClock.now
+  private var retryAfter = ContinuousClock.now
   func observeClash() {
-    guard !snapshot, !sampling, ContinuousClock.now >= nextSample else { return }
+    guard !snapshot, !sampling, !switching, ContinuousClock.now >= nextSample else { return }
     sampling = true
     nextSample = ContinuousClock.now.advanced(by: .seconds(5))
+    let stamp = sampleID
     DispatchQueue.global(qos: .utility).async { [weak self] in
       let result = try? Observation.sample()
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.sampling = false
+        guard !self.switching, stamp == self.sampleID else { return }
+        let prior = self.alert
         let last = self.observation
         self.observation = result
-        if last?.targets != result?.targets || last?.guarded != result?.guarded {
+        if last?.seal != result?.seal || last?.guarded != result?.guarded
+          || last?.rejected != result?.rejected || last?.port != result?.port
+        {
           self.invalidateExternal()
         }
-        if last?.guarded == true && result?.guarded != true {
-          self.log("警告 · Clash 固定策略或 TUN 失效")
-        } else if result?.guarded == true && last?.guarded != true {
-          self.log("Clash 四组手动策略生效 · 仅监控")
-        }
-        if let value = result, value.direct > 0 && last?.direct != value.direct {
-          self.log("警告 · Clash 检测到直连 · 请核查活跃连接")
-        }
         if self.plan != nil && result?.tun == true { self.stop("检测到外部 TUN · 已停止入口") }
+        if let view = result, self.armed, ContinuousClock.now >= self.retryAfter {
+          let missing = self.pending.subtracting(view.rejected)
+          if !missing.isEmpty {
+            self.retryAfter = ContinuousClock.now.advanced(by: .seconds(30))
+            self.latch(missing)
+            return
+          }
+        }
+        if self.alert != prior || last?.guarded != result?.guarded
+          || (last == nil && result == nil && self.events.isEmpty && self.autoProbe)
+        {
+          self.log(self.alert ?? (self.armed ? "固定策略已核实 · 等待双栈核验" : "请核查当前代理状态"))
+          self.writeHealth()
+        }
       }
     }
   }

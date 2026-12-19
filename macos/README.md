@@ -2,7 +2,13 @@
 
 适用 Apple Silicon，部署目标为 macOS 13 及以上。实测环境为 macOS 27.3 arm64 和 Mihomo 1.19.25。应用使用 Swift、AppKit 和 Network.framework，沿用 Windows 版的四组分流与手动固定节点策略。
 
-## 开始使用
+## 本地开发版 1.10.0-preview.5
+
+新版与 v1.9.0 并行安装，使用独立的包标识和用户目录。执行 `bash macos/preview.sh` 构建 Apple Silicon 版本。详细功能、四组策略前提、风险和恢复步骤见[开发版说明](../docs/MAC_PREVIEW.md)。
+
+此开发版可以核验已有 Clash TUN 的四组出口。只在识别出四个已批准的固定选择器、规则顺序与双栈路径后，才支持确认 IP 变化时阻断异常组。默认不会接管系统网络。不要用空白策略模板覆盖本机配置。
+
+## v1.9.0 开始使用
 
 1. 从 [v1.9.0 发布页](https://github.com/aluoaction-ai/app-exit-router/releases/tag/v1.9.0) 下载 Mac ZIP，核对 SHA-256 后解压。应用使用本地临时签名，尚无 Apple 开发者公证。系统可能阻止下载版运行，可审查本目录源码后在 Mac 上自行构建。
 2. 准备可信的 Mihomo 内核。Mac ZIP 不捆绑内核。默认查找 `/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo`，其他安装位置请点「选择 Mihomo」，用 ⌘⇧G 定位可执行文件。

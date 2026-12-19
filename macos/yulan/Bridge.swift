@@ -47,8 +47,10 @@ extension Session {
       "guard_counts": observation?.sessions ?? [], "observed_port": observation?.port ?? 0,
       "online": sourceURLs.map { $0?.scheme == "https" },
       "sampling": externalChecking, "periodic": autoProbe, "observed_at": externalTime ?? "",
-      "external_alert": externalWarning ?? "", "bound": profile.externalBaseline != nil,
-      "version": "1.10.0-preview.4", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
+      "external_alert": alert ?? "", "armed": armed, "denied": denied.sorted(), "rounds": rounds,
+      "next_check": max(0, ContinuousClock.now.duration(to: nextExternal).components.seconds),
+      "bound": profile.externalBaseline != nil,
+      "version": "1.10.0-preview.5", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
       "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
       "route_lines": lines, "app_rules": rows, "running_processes": running,
@@ -92,7 +94,14 @@ extension Session {
     case "/api/toggle":
       if plan == nil { try start() } else { stop("手动停止 · 不改变系统路由") }
       return ok
+    case "/api/external/recover":
+      guard let i = Int(q("index")) else { throw Problem("未知分组") }
+      try recover(i)
+      return ok
     case "/api/external/confirm":
+      guard denied.isEmpty, !switching, let before = observation, before.warning == nil else {
+        throw Problem("请先核实已有告警与阻断状态")
+      }
       guard !externalChecking, observation?.guarded == true, external.count == 4 else {
         throw Problem("请先完成四组检测")
       }
@@ -100,25 +109,37 @@ extension Session {
       let text = groups.indices.compactMap { i in
         sample[groups[i]].map { labels[i] + "\n" + $0.display }
       }.joined(separator: "\n")
-      guard ask("确认替换 Clash 出口比对基准？", text + "\n仅用于告警，不阻断现网。"), sample == external,
+      guard
+        ask(
+          "确认替换 Clash 出口比对基准？",
+          text + (before.capable ? "\n连续两次测到同一新 IP 时仅阻断异常组，超时仅告警。" : "\n当前策略仅支持告警。")),
+        sample == external, before.seal == observation?.seal,
         !externalChecking
       else { return ok }
       var next = profile
       next.externalBaseline = sample
+      next.ruleSeal = before.capable ? before.seal : nil
       try persist(next)
       externalWarning = nil
-      log("已保存四组出口基准 · 仅告警")
+      log(armed ? "已保存基准 · 已启用分组阻断" : "已保存基准 · 仅告警")
       return ok
     case "/api/external/periodic":
       if !autoProbe {
         guard profile.externalBaseline != nil, observation?.guarded == true else {
           throw Problem("请核验并确认基准后启用")
         }
-        guard ask("本次运行每五分钟核验出口？", "通过 Clash 发起八次 IPinfo 请求。检测失败或出口变化时告警，不调整代理。退出后停止。") else {
+        guard
+          ask(
+            "保存并启用定期核验？",
+            "启动时复核两次，此后每五分钟通过 Clash 检查八个地址。超时告警。启用分组阻断时，确认 IP 改变将拒绝该组连接。退出后停止，下次启动自动恢复。")
+        else {
           return ok
         }
       }
-      autoProbe.toggle()
+      var next = profile
+      next.periodicEnabled = !autoProbe
+      try persist(next)
+      log(autoProbe ? "定期核验已启用" : "定期核验已暂停")
       nextExternal = .now
       return ok
     case "/api/probe":
@@ -189,7 +210,8 @@ extension Session {
       }
       measured = [:]
     case "/api/peer":
-      guard !enabled.isEmpty else { throw Problem("请先选择固定节点") }
+      let watching = observation?.tun == true
+      guard watching || !enabled.isEmpty else { throw Problem("请先选择固定节点") }
       let panel = NSAlert()
       panel.messageText = "多设备共用预期出口"
       panel.informativeText = "仅在可信设备之间人工比对。下方是当前基准，可粘贴另一台设备已确认的双栈 JSON。不会自动联网同步。"
@@ -197,14 +219,26 @@ extension Session {
       let view = NSTextView(frame: scroll.bounds)
       view.isRichText = false
       view.isAutomaticQuoteSubstitutionEnabled = false
-      view.string = String(decoding: try JSONEncoder().encode(next.expected), as: UTF8.self)
+      view.string = String(
+        decoding: try JSONEncoder().encode(watching ? next.externalBaseline ?? [:] : next.expected),
+        as: UTF8.self)
       scroll.documentView = view
       scroll.hasVerticalScroller = true
       panel.accessoryView = scroll
       panel.addButton(withTitle: "取消")
       panel.addButton(withTitle: "核对")
       guard panel.runModal() == .alertSecondButtonReturn else { return ok }
-      let imported = try parsePeer(Data(view.string.utf8), enabled)
+      let imported = try parsePeer(Data(view.string.utf8), watching ? Set(groups) : enabled)
+      if watching {
+        guard external.count == 4 else { throw Problem("请先核验本机四组出口") }
+        let differences = groups.indices.filter { imported[groups[$0]] != external[groups[$0]] }.map
+        { labels[$0] }
+        let result = NSAlert()
+        result.messageText = differences.isEmpty ? "与本机四组实测一致" : "与本机实测不同"
+        result.informativeText = differences.joined(separator: "、") + "\n本机基准保持不变。"
+        result.runModal()
+        return ok
+      }
       let details = groups.indices.compactMap { i in
         imported[groups[i]].map { labels[i] + "\n" + $0.display }
       }.joined(separator: "\n")

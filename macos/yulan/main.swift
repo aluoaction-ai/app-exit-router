@@ -34,7 +34,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     session.changed = { [weak self] in
       guard let self else { return }
       self.item.button?.title =
-        self.session.reason.contains("警告")
+        self.session.alert != nil || self.session.reason.contains("警告")
         ? "出口 · 警告"
         : self.session.observation?.guarded == true
           ? "出口 · 监控" : self.session.engine.relay.flowing ? "出口 · TCP" : "出口 · 停"
@@ -66,7 +66,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       session.observation = try? Observation.sample()
       session.reason = "Clash 只读快照 · 独立入口关闭"
     }
-    if !snapshot { show() }
+    if !snapshot && !CommandLine.arguments.contains("--background") { show() }
     web.loadHTMLString(
       try! String(
         contentsOf: Bundle.main.url(forResource: "index", withExtension: "html")!, encoding: .utf8),
@@ -79,9 +79,14 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   @objc func halt() { session.stop("已从菜单栏停止") }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func restore() {
-    guard !snapshot, session.plan == nil, ask("恢复上一份本机配置？", "不包含订阅内容。恢复后需重新验证。") else { return }
+    guard !snapshot, session.denied.isEmpty, !session.switching, !session.externalChecking,
+      session.plan == nil, ask("恢复上一份本机配置？", "不包含订阅内容。恢复后需重新验证。")
+    else { return }
     do {
-      try session.persist(session.decode(session.backup), restore: true)
+      let saved = try session.decode(session.backup)
+      guard (saved.quarantine ?? []).isEmpty else { throw Problem("该备份存在未解除的阻断") }
+      try session.persist(saved, restore: true)
+      session.invalidateExternal()
       session.measured = [:]
       session.log("已恢复 · 入口关闭")
     } catch { session.log("备份不可用 · 入口关闭") }
@@ -180,6 +185,30 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
       }
     }
+  }
+}
+if CommandLine.arguments.contains("--enroll") {
+  do {
+    let session = Session(observe: false)
+    let baseline = try parsePeer(FileHandle.standardInput.readDataToEndOfFile(), Set(groups))
+    let start = try Observation.sample()
+    guard start.capable, start.warning == nil, !fm.fileExists(atPath: session.file.path),
+      try RouteProbe.check() == baseline
+    else { throw Problem("未通过基准比对") }
+    let end = try Observation.sample()
+    guard end.capable, end.warning == nil, start.seal == end.seal,
+      !fm.fileExists(atPath: session.file.path)
+    else { throw Problem("现有配置或网络已变化") }
+    var initial = Profile()
+    initial.periodicEnabled = true
+    initial.externalBaseline = baseline
+    initial.ruleSeal = end.seal
+    try session.persist(initial)
+    print("已核验并绑定四组出口，启用定期核验与异常分组阻断")
+    exit(0)
+  } catch {
+    print("未完成初始化", error.localizedDescription)
+    exit(1)
   }
 }
 if CommandLine.arguments.contains("--routes") {

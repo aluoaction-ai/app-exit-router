@@ -48,7 +48,7 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             precondition((try? Online.validate(bad))==nil)
         }
         var guarded=Observation()
-        guarded.tun=true;guarded.mode="规则"
+        guarded.tun=true;guarded.pathOK=true;guarded.mode="规则"
         var map=[String:Node]()
         map["leaf"]=["type":"AnyTLS"]
         let rulesForGuard:[Node]=Observation.names.map {id in
@@ -57,6 +57,24 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         }
         guarded.checkGroups(map,rulesForGuard)
         precondition(guarded.guarded)
+        guarded.seal="mock"
+        precondition(!guarded.capable)
+        for name in Observation.names {map[name]!["all"]=["leaf","REJECT"]}
+        map[Observation.names[1]]!["now"]="REJECT"
+        guarded.checkGroups(map,rulesForGuard)
+        precondition(guarded.capable && guarded.rejected==[1])
+        precondition(GroupGuard.eligible(guarded,"mock",1) && !GroupGuard.eligible(guarded,"changed",1))
+        guarded.pathOK=false
+        precondition(!guarded.capable)
+        guarded.pathOK=true
+        let id=UUID(), other=UUID()
+        let rows:[Node]=[["id":id.uuidString,"chains":["leaf","Guard-Google"]],["id":other.uuidString,"chains":["leaf","Guard-Browser"]]]
+        precondition(GroupGuard.ids(rows,1)==[id] && GroupGuard.ids(rows,0).isEmpty)
+        precondition(!RouteProbe.matchesRoute(3,chain:["B","other"],targets:targetNames))
+        map[Observation.names[1]]!["all"]=["leaf","DIRECT"]
+        guarded.checkGroups(map,rulesForGuard)
+        precondition(!guarded.guarded)
+        map[Observation.names[1]]!["all"]=["leaf","REJECT"]
         map["leaf"]=["type":"Direct"]
         guarded.checkGroups(map,rulesForGuard)
         precondition(!guarded.guarded)
@@ -103,6 +121,44 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let a=ExitPair(v4:four,v6:six)
         let b=try ExitPair(v4:sampleIP("192.0.2.2",AF_INET),v6:six)
         let c=try ExitPair(v4:four,v6:sampleIP("2001:db8::2",AF_INET6))
+        precondition(Round.changed(a.v4,b.v4,b.v4) && Round.changed(a.v6,c.v6,c.v6))
+        precondition(!Round.changed(a.v4,b.v4,nil) && !Round.changed(a.v4,b.v4,a.v4))
+        precondition(!Round.changed(a.v6,b.v6,b.v6))
+        print("PASS two readings, timeout, rule seal, wrong path, reject-only and scoped connection selection")
+        let watcher=Session(observe:false)
+        let sampleFile=dir.appendingPathComponent("sample.json")
+        var sampleProfile=Profile()
+        let allPairs=Dictionary(uniqueKeysWithValues:groups.map {($0,a)})
+        sampleProfile.externalBaseline=allPairs
+        sampleProfile.ruleSeal="mock"
+        sampleProfile.periodicEnabled=true
+        sampleProfile.quarantine=[1]
+        try JSONEncoder().encode(sampleProfile).write(to:sampleFile)
+        watcher.profile=try watcher.decode(sampleFile)
+        watcher.autoProbe=watcher.profile.periodicEnabled==true
+        precondition(watcher.profile.externalBaseline==allPairs && watcher.denied==[1])
+        map["leaf"]=["type":"AnyTLS"]
+        guarded.checkGroups(map,rulesForGuard)
+        watcher.observation=guarded
+        precondition(watcher.armed && watcher.alert?.contains("已拒绝")==true)
+        watcher.observation?.rejected=[]
+        precondition(watcher.alert?.contains("未确认")==true)
+        watcher.observation?.seal="different"
+        precondition(!watcher.armed)
+        watcher.external=allPairs
+        watcher.externalTime="old"
+        let previousSample=watcher.sampleID
+        watcher.invalidateExternal()
+        precondition(watcher.external.isEmpty && watcher.externalTime==nil && previousSample != watcher.sampleID)
+        precondition(watcher.profile.externalBaseline==allPairs && watcher.pending==[1])
+        sampleProfile.quarantine=[4]
+        try JSONEncoder().encode(sampleProfile).write(to:sampleFile)
+        precondition((try? watcher.decode(sampleFile))==nil)
+        sampleProfile.quarantine=[]
+        sampleProfile.externalBaseline=[groups[0]:a]
+        try JSONEncoder().encode(sampleProfile).write(to:sampleFile)
+        precondition((try? watcher.decode(sampleFile))==nil)
+        print("PASS monitor profile round trip, quarantine, invalidation, incomplete baseline and invalid index")
         let expected=["group":a]
         let peer=try JSONEncoder().encode(expected)
         let parsed=try parsePeer(peer,["group"])
