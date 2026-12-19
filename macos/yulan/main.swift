@@ -129,6 +129,20 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     }
   }
 }
+if CommandLine.arguments.contains("--audit") {
+  do {
+    let report = try Observation.sample()
+    print(report.status)
+    for (label, rows) in Dictionary(grouping: report.rows, by: { $0["proc"] ?? "" }) {
+      print(label, rows.count)
+    }
+    print("本地 YAML 候选", LocalSource.discover().count)
+    exit(0)
+  } catch {
+    print("无法读取 Clash 本地状态")
+    exit(1)
+  }
+}
 let app = NSApplication.shared
 let host = Host()
 app.setActivationPolicy(snapshot ? .accessory : .regular)

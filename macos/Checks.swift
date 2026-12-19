@@ -32,6 +32,19 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let file=dir.appendingPathComponent("mock.yaml")
         let sample="proxies:\n  - {name: JP, type: http, server: 127.0.0.1, port: 36782}\n  - {name: US, type: http, server: 127.0.0.1, port: 36783}\n"
         try sample.write(to:file,atomically:true,encoding:.utf8)
+        let vendor=dir.appendingPathComponent("com.qianmoltd.qianmo")
+        try fm.createDirectory(at:vendor,withIntermediateDirectories:true)
+        try fm.copyItem(at:file,to:vendor.appendingPathComponent("mock.yaml"))
+        try fm.createSymbolicLink(at:vendor.appendingPathComponent("link.yaml"),withDestinationURL:file)
+        precondition(LocalSource.discover(in:dir).count==1)
+        var audit=Observation()
+        let testMap:[String:Node]=["pin":["type":"AnyTLS"],"group":["type":"Selector","now":"pin"],"old":["type":"Vless"],"auto":["type":"URLTest","now":"pin"],"direct":["type":"Direct"]]
+        for route in [["pin","group"],["old","group"],["pin","auto"],["direct"],["unknown"]] {
+            audit.inspect(["metadata":["process":"codex","host":"private.invalid"],"chains":route],testMap)
+        }
+        precondition(audit.rows.count==5 && audit.stale==1 && audit.automatic==1 && audit.direct==1 && audit.unclassified==1)
+        precondition(!String(describing:audit.rows).contains("private.invalid"))
+        print("PASS source discovery, symlink exclusion, route classification and privacy")
         let nodes=try readNodes(file)
         precondition(nodes.count==2)
         let p=36791, pins=[blocked,blocked,"JP","US"]

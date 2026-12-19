@@ -54,6 +54,7 @@ func checkEnvironment(_ core: String, verifySignature: Bool = true) throws {
 final class Session {
   let engine = Engine(), monitor = NWPathMonitor()
   var profile = Profile(), catalogs = [[String: Node](), [String: Node]()]
+  var sourceURLs = [URL?](repeating: nil, count: 2)
   var nodes: [String: Node] { catalogs[0].merging(catalogs[1]) { first, _ in first } }
   var plan: Plan?
   var epoch = UUID(), checking = false, live = false
@@ -132,6 +133,7 @@ final class Session {
     log(why)
   }
   func tick() {
+    observeClash()
     guard plan != nil else { return }
     if engine.child?.isRunning != true || !engine.relay.ready
       || (live && !pendingFirst && !engine.relay.flowing)
@@ -226,4 +228,25 @@ final class Session {
     self.log("本地 TCP · 出口比对通过")
   }
   var pendingFirst = false
+  var observation: Observation?
+  private var sampling = false
+  private var nextSample = ContinuousClock.now
+  func observeClash() {
+    guard !snapshot, !sampling, ContinuousClock.now >= nextSample else { return }
+    sampling = true
+    nextSample = ContinuousClock.now.advanced(by: .seconds(5))
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let result = try? Observation.sample()
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.sampling = false
+        let last = self.observation
+        self.observation = result
+        if let value = result, value.direct > 0 && last?.direct != value.direct {
+          self.log("Clash 检测到直连 · 请核查活跃连接")
+        }
+        if self.plan != nil && result?.tun == true { self.stop("检测到外部 TUN · 已停止入口") }
+      }
+    }
+  }
 }

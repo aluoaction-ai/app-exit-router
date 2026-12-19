@@ -44,14 +44,25 @@ function installMacAdapter() {
     button.className='btn btn-sm';button.textContent=label;
     button.onclick=()=>action(url);bar.lastElementChild.append(button);
   }
-  el('channelRow1').textContent='只读取本地 YAML / JSON 中的独立节点。未设置的组拒绝连接。路径变化或出口异常时停止入口。';
-  el('channelRow1').className='sec-hint';
+  const slots=[1,2].map(slot=>{
+    const box=document.createElement('div');
+    box.className='parent-pickers';
+    const label=document.createElement('span');label.className='parent-step-label';
+    box.append(label);
+    for(const [text,url] of [['发现本地订阅','discover'],['刷新文件','sources/refresh']]){
+      const b=document.createElement('button');b.className='btn btn-sm';b.textContent=text;
+      b.onclick=()=>action(url+'?slot='+slot);box.append(b);
+    }
+    return box;
+  });
+  el('channelRow1').replaceChildren(...slots);
+  el('channelRow1').className='parent-row';
   el('channelRow1').style.paddingTop='10px';
   const title = el('routeSummary').parentElement;
   title.querySelector('h2').textContent='出口线路 · 固定节点与双栈验证';
   title.nextElementSibling.textContent='仅本地 TCP · 无系统级阻断 · 不接管 TUN';
   title.nextElementSibling.className='sec-hint';
-  for (const id of ['btnUpdate','seg-whitelist','seg-conns','cnGameDirectBanner']) el(id).style.setProperty('display','none','important');
+  for (const id of ['btnUpdate','seg-whitelist','cnGameDirectBanner']) el(id).style.setProperty('display','none','important');
   document.querySelectorAll('#settingsModal .setting-row, #settingsModal button[onclick="restartCore()"]').forEach(n=>n.hidden=true);
   document.querySelectorAll('#settingsModal .setting-row').forEach(n=>n.style.display='none');
   const note=document.createElement('div');
@@ -65,14 +76,29 @@ function installMacAdapter() {
   el('kpiSource').parentElement.removeAttribute('title');
   el('kpiSource').parentElement.classList.remove('clickable');
   document.querySelectorAll('.metric-k').forEach((n,i)=>n.lastChild.textContent=['本地 TCP 入口','节点来源','出口锁','入口连接'][i]);
+  el('connFilter').placeholder='筛选应用、服务类别或路由状态';
+  document.querySelectorAll('#pane-conns th').forEach((n,i)=>n.textContent=['应用归属','服务类别与协议','实际策略链'][i]);
+  const audit=document.createElement('button');
+  audit.className='btn btn-sm';
+  audit.style.cssText='margin-top:12px;max-width:100%;white-space:normal;height:auto;text-align:left';
+  audit.onclick=()=>{switchTab('conns');el('bottomRulePanel').scrollIntoView({block:'nearest'});};
+  el('channelRow1').after(audit);
   const render=refresh;
   refresh=async () => {
     await render();
     const d=latestStatus;
     if (!d || el('statusText').textContent.includes('中断')) return;
+    slots.forEach((box,i)=>{
+      box.firstElementChild.textContent='通道 '+(i+1)+' · '+d.counts[i]+' 个节点';
+      box.lastElementChild.disabled=!d.sources_loaded[i] || d.active;
+    });
+    audit.textContent=d.clash+'　查看连接 ›';
     set('statusText',d.reason);
-    set('btnToggle',d.active?'停止入口':'验证并启动');
-    set('kpiSysProxy','系统代理与 TUN 未接管');
+    set('connSummary','只读采样 · 不显示目标地址或节点名');
+    el('btnToggle').disabled=d.clash_tun && !d.active;
+    el('btnToggle').title=d.clash_tun?'已有 Clash TUN，禁止重复接管':'仅控制本地入口';
+    set('btnToggle',d.active?'停止入口':d.clash_tun?'Clash 接管中':'验证并启动');
+    set('kpiSysProxy','本程序未接管系统网络');
     set('kpiSource',d.counts.reduce((a,b)=>a+b) ? '本地导入' : '等待导入');
     set('kpiCountryCount',`通道 1 · ${d.counts[0]} 节点　通道 2 · ${d.counts[1]} 节点`);
     set('kpiHijack',!d.valid?'身份待核实':d.paused?'未放行':'比对通过');

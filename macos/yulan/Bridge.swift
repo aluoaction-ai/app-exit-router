@@ -39,9 +39,11 @@ extension Session {
       ]
     }
     return [
-      "version": "1.10.0-preview.1", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
+      "clash": observation?.status ?? "Clash · 无可用快照",
+      "clash_tun": observation?.tun ?? false, "conns": observation?.rows ?? [],
+      "version": "1.10.0-preview.2", "proxy_addr": "127.0.0.1:\(previewPort)", "reason": reason,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
-      "counts": catalogs.map { $0.count },
+      "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
       "route_lines": lines, "app_rules": rows, "running_processes": running,
       "all_nodes": nodes.keys.sorted(),
       "settings": ["theme": profile.theme, "auto_start": SMAppService.mainApp.status == .enabled]
@@ -96,11 +98,21 @@ extension Session {
     guard plan == nil else { throw Problem("请先停止本地入口再编辑，避免热切换") }
     var next = profile
     switch parts.path {
-    case "/api/import":
+    case "/api/import", "/api/discover", "/api/sources/refresh":
       let i = q("slot") == "2" ? 1 : 0
-      let panel = NSOpenPanel()
-      panel.message = "仅选择可信的 Clash YAML 或 JSON，凭据仅用于本次会话"
-      guard panel.runModal() == .OK, let url = panel.url else { return ok }
+      let url: URL
+      if parts.path == "/api/discover" {
+        guard let selected = try LocalSource.choose(i) else { return ok }
+        url = selected
+      } else if parts.path == "/api/sources/refresh" {
+        guard let previous = sourceURLs[i] else { throw Problem("请先选择本地文件") }
+        url = previous
+      } else {
+        let panel = NSOpenPanel()
+        panel.message = "仅选择可信的 Clash YAML 或 JSON，凭据仅用于本次会话"
+        guard panel.runModal() == .OK, let selected = panel.url else { return ok }
+        url = selected
+      }
       let imported = try readNodes(url, strict: true)
       var fresh = [String: Node]()
       for (key, node) in imported {
@@ -109,6 +121,7 @@ extension Session {
         fresh[name] = node
       }
       guard !fresh.isEmpty else { throw Problem("没有合规节点，保留原通道") }
+      sourceURLs[i] = url
       catalogs[i] = fresh
       measured = [:]
       log((try? next.validate(nodes)) == nil ? "节点缺失或身份变化 · 禁止启动" : "本地通道已载入 · 等待验证")

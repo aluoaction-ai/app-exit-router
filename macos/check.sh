@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p out
-swiftc -target arm64-apple-macos13.0 -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift yulan/Protection.swift yulan/Session.swift Checks.swift -o out/Quark
+swiftc -target arm64-apple-macos13.0 -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift yulan/Protection.swift yulan/Discovery.swift yulan/Observe.swift yulan/Session.swift Checks.swift -o out/Quark
 /usr/bin/ruby -rsocket -e '
 servers=[36782,36783].map{|port| TCPServer.new("127.0.0.1",port)}
 servers.each_with_index.map{|server,i| Thread.new {
