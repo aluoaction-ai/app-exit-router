@@ -9,6 +9,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   var downloading = false
   var offered: MacUpdate?
+  var offeredProxy: VerifiedProxy?
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()
@@ -178,10 +179,21 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if session.installing { return .terminateCancel }
     if session.takeover.pending {
+      if session.takeover.isLegacyPending {
+        session.engine.stop()
+        session.audit.record(
+          source: .quit, action: .legacyRestorePrompt,
+          fromState: .recovery, toState: .recovery, errorCode: .legacyReceiptHeld)
+        let info = NSAlert()
+        info.messageText = "检测到旧版接管收据，已跳过自动恢复第三方 VPN"
+        info.informativeText = "为避免干扰第三方软件，退出时不会自动修改 Clash 或系统 VPN。如需恢复，请下次启动后点击「历史收据恢复」。"
+        info.runModal()
+        return .terminateNow
+      }
       session.releaseNetwork(source: .quit)
       if session.takeover.pending { return .terminateCancel }
     } else if session.plan != nil {
-      session.stop("程序退出 · 已停止本地代理", source: .quit, errorCode: "app_quit")
+      session.stop("程序退出 · 已停止本地代理", source: .quit, errorCode: .appQuit)
     }
     return .terminateNow
   }
@@ -221,49 +233,104 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
       let release = endpoint?.path == "/api/update/check"
       if !snapshot && (release || endpoint?.path == "/api/update/install") {
-        let independent = session.independentVerified
-        guard !downloading, !session.switching, !session.starting,
-          independent || (session.plan == nil && !session.takeoverInUse) else {
-          throw Problem("请等待线路核验完成")
+        // Unified check & install eligibility: use the currently verified local proxy
+        // (stabilizer relay line 2, selected upstream port, or current system proxy).
+        // Never requires legacy Clash ruleSeal/armed, never switches VPN, never falls back direct.
+        guard !downloading, !session.switching, !session.starting else {
+          throw Problem("请等待当前网络操作完成")
         }
+        let body = payload["body"] as? [String: String] ?? [:]
+        let allowPreview = body["allow_preview"] == "1"
         let item = release ? nil : offered
-        if !release {
-          guard let item, item.available, (independent || session.armed), session.alert == nil else {
-            throw Problem("请重新检查更新及网络状态")
+        let pinnedProxy: VerifiedProxy
+        if release {
+          pinnedProxy = try session.resolveUpdateProxy()
+        } else {
+          guard let item, item.available, let oldProxy = offeredProxy else {
+            throw Problem("请先点击「重试检查」确认可用更新与代理入口")
           }
+          try Online.verifyProxyUnchanged(oldProxy)
+          pinnedProxy = oldProxy
           guard
             ask(
               "安装 macOS " + item.version + "？",
-              "将通过当前固定通道下载，并验证发布签名与文件摘要。并行安装，保留现有版本。启用登录守护时下次登录切换。")
+              "将通过已核实的 \(pinnedProxy.sourceLabel)（\(pinnedProxy.scheme.uppercased())）下载，验证 SHA-256、Ed25519 签名及应用标识。并行安装并保留当前版本；若启用登录守护，失败将自动回滚。")
           else {
             replyHandler(["ok": true, "cancelled": true], nil)
             return
           }
         }
-        offered = nil
+        if release {
+          offered = nil
+          offeredProxy = nil
+        }
         downloading = true
+        let stateDir = session.directory
         DispatchQueue.global(qos: .utility).async {
-          let result = Result { () throws -> MacUpdate? in
+          let result = Result { () throws -> (MacUpdate?, PendingUpdateRecord?) in
             if let item {
-              _ = try item.install(independent: independent)
-              return nil
+              let record = try item.install(proxy: pinnedProxy, stateDir: stateDir)
+              return (nil, record)
             }
-            return try MacUpdate.latest(independent: independent)
+            let found = try MacUpdate.latest(proxy: pinnedProxy, allowPreviewChannel: allowPreview)
+            return (found, nil)
           }
           DispatchQueue.main.async {
             self.downloading = false
             do {
-              let found = try result.get()
-              self.offered = found
+              let (found, installedRecord) = try result.get()
+              if let found {
+                self.offered = found
+                self.offeredProxy = pinnedProxy
+                self.session.audit.record(
+                  source: .update, action: .updateCheck,
+                  fromState: self.session.auditState, toState: self.session.auditState)
+                replyHandler(
+                  [
+                    "ok": true,
+                    "tag": found.version,
+                    "version": found.version,
+                    "signed": found.signed,
+                    "available": found.available,
+                    "prerelease": found.prerelease,
+                    "proxy_label": pinnedProxy.sourceLabel,
+                    "proxy_scheme": pinnedProxy.scheme.uppercased(),
+                    "pending_update": self.session.pendingUpdate.map {
+                      ["version": $0.version, "previous_version": $0.previousVersion] as Node
+                    } ?? NSNull(),
+                  ], nil)
+              } else if let installedRecord {
+                self.offered = nil
+                self.offeredProxy = nil
+                self.session.pendingUpdate = installedRecord
+                self.session.audit.record(
+                  source: .update, action: .updateInstall,
+                  fromState: self.session.auditState, toState: .pendingSwitch)
+                replyHandler(
+                  [
+                    "ok": true,
+                    "installed": true,
+                    "version": installedRecord.version,
+                    "proxy_label": pinnedProxy.sourceLabel,
+                    "proxy_scheme": pinnedProxy.scheme.uppercased(),
+                    "pending_update": ["version": installedRecord.version, "previous_version": installedRecord.previousVersion] as Node,
+                  ], nil)
+              } else {
+                replyHandler(["ok": false, "error": "未收到更新结果", "can_retry": true], nil)
+              }
+            } catch {
+              self.session.audit.record(
+                source: .update, action: release ? .updateCheck : .updateInstall,
+                fromState: self.session.auditState, toState: self.session.auditState,
+                errorCode: release ? .updateVerifyFailed : .updateInstallFailed)
               replyHandler(
                 [
-                  "ok": true, "tag": found?.version ?? "", "signed": found?.signed ?? false,
-                  "available": found?.available ?? false,
+                  "ok": false,
+                  "error": (error as? Problem)?.errorDescription ?? "更新失败，现有版本继续运行",
+                  "proxy_label": pinnedProxy.sourceLabel,
+                  "proxy_scheme": pinnedProxy.scheme.uppercased(),
+                  "can_retry": true,
                 ], nil)
-            } catch {
-              replyHandler(
-                ["ok": false, "error": (error as? Problem)?.errorDescription ?? "更新失败，现有版本继续运行"],
-                nil)
             }
           }
         }
@@ -271,6 +338,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       }
       if !snapshot && (refreshing || endpoint?.path == "/api/online") {
         guard !downloading, session.plan == nil else { throw Problem("请等待操作完成或停止本地入口") }
+        let proxy = try session.resolveUpdateProxy()
         let remote = refreshing ? session.sourceURLs[i] : try Online.prompt()
         guard let source = remote else {
           replyHandler(["ok": true], nil)
@@ -278,7 +346,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
         downloading = true
         DispatchQueue.global(qos: .utility).async {
-          let result = Result { try parseNodes(Online.fetch(source), strict: true) }
+          let result = Result { try parseNodes(Online.fetch(source, proxy: proxy), strict: true) }
           DispatchQueue.main.async {
             self.downloading = false
             do {
@@ -318,13 +386,18 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           "exampleActive":CommandLine.arguments.contains("--example-active"),
           "exampleDark":CommandLine.arguments.contains("--example-dark"),
           "examplePort":CommandLine.arguments.contains("--example-port") || CommandLine.arguments.contains("--example-port-multi"),
-          "exampleBlocked":CommandLine.arguments.contains("--example-blocked")
+          "exampleBlocked":CommandLine.arguments.contains("--example-blocked"),
+          "exampleUpdateOK":CommandLine.arguments.contains("--example-update-ok"),
+          "exampleUpdateErr":CommandLine.arguments.contains("--example-update-err")
         ], in: nil, in: .page) {
           outcome in
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
-            let portMode = CommandLine.arguments.contains("--example-port") || CommandLine.arguments.contains("--example-port-multi")
-            if !portMode {
+            let skipPersistCheck = CommandLine.arguments.contains("--example-port")
+              || CommandLine.arguments.contains("--example-port-multi")
+              || CommandLine.arguments.contains("--example-update-ok")
+              || CommandLine.arguments.contains("--example-update-err")
+            if !skipPersistCheck {
               let saved = try self.session.decode(self.session.file)
               guard saved.pins[3] == nil, saved.pins.prefix(3).allSatisfy({ $0 != nil }),
                 saved.countries?[groups[0]] == "JP"
@@ -335,7 +408,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
                 "PASS WKWebView country, channel, node, refresh, persisted",
                 saved.dual == true ? "dual" : "single")
             } else {
-              print("PASS WKWebView upstream port mode, capability limits, zero third-party TUN toggle")
+              print("PASS WKWebView modal/port fixture verified")
             }
             try? fm.removeItem(at: self.session.directory)
             self.capture()
@@ -367,6 +440,42 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(cards0.length===3,'must have exactly 3 cards');
     assert(!cards0.some(c=>c.textContent.includes('夸克')),'browser card must not mention quark');
     assert(!cards0.some(c=>c.textContent.includes('其他应用')),'no other-apps card');
+    if(exampleUpdateOK||exampleUpdateErr){
+      const origReq=request;
+      let installCalls=0;
+      request=async(url,opts={})=>{
+        if(url==='/api/update/check'){
+          return exampleUpdateOK
+            ? {ok:true,json:async()=>({ok:true,tag:'1.10.6',version:'1.10.6',signed:true,available:true,prerelease:false,proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',pending_update:null})}
+            : {ok:false,json:async()=>({ok:false,error:'代理端口 :7890 监听进程已更换，已中止操作（未回退直连）',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',can_retry:true})};
+        }
+        if(url==='/api/update/install'){
+          installCalls++;
+          return {ok:true,json:async()=>({ok:true,installed:true,version:'1.10.6',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',pending_update:{version:'1.10.6',previous_version:'1.10.6-preview.2'}})};
+        }
+        if(url==='/api/update/rollback'){
+          return {ok:true,json:async()=>({ok:true})};
+        }
+        return origReq(url,opts);
+      };
+      await openUpdateModal();
+      await wait(120);
+      const modal=document.getElementById('updateModal');
+      assert(modal.classList.contains('open'),'update modal open');
+      const bodyText=document.getElementById('updateBody').textContent;
+      if(exampleUpdateOK){
+        assert(bodyText.includes('1.10.6')&&bodyText.includes('HTTP'),'update check displays version and proxy');
+        const installBtn=document.getElementById('updateInstallBtn');
+        assert(installBtn&&!installBtn.disabled,'install button enabled');
+        installBtn.click();
+        await until(()=>installCalls===1&&document.getElementById('updateBody').textContent.includes('待切换'));
+        assert(document.getElementById('updateBody').textContent.includes('撤销待切换'),'rollback button rendered');
+      }else{
+        assert(bodyText.includes('监听进程已更换')&&bodyText.includes('未回退直连'),'update error visible');
+        assert(document.getElementById('updateRetryBtn'),'retry button rendered');
+      }
+      return true;
+    }
     if(examplePort){
       const upPanel=document.querySelector('.mac-upstream-panel');
       assert(upPanel&&!upPanel.hidden,'upstream panel visible in port mode');
@@ -800,8 +909,9 @@ if CommandLine.arguments.contains("--routes") {
 }
 if CommandLine.arguments.contains("--check-release") {
   do {
-    let release = try MacUpdate.latest()
-    print("macOS arm64", release.version, "available", release.available, "signed", release.signed)
+    let proxy = try Online.resolveProxy()
+    let release = try MacUpdate.latest(proxy: proxy)
+    print("macOS arm64", release.version, "available", release.available, "signed", release.signed, "proxy", proxy.scheme)
     exit(0)
   } catch {
     print("官方版本不可用")

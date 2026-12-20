@@ -88,11 +88,26 @@ function installMacAdapter() {
     .mac-upstream-panel {display:grid;gap:8px;margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,var(--surface))}
     .mac-upstream-panel[hidden] {display:none!important}
     .mac-upstream-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px}
-    .mac-upstream-item {border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;display:grid;gap:3px;background:var(--surface)}
+    .mac-upstream-item {border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;display:grid;gap:4px;background:var(--surface)}
     .mac-upstream-item.usable {cursor:pointer}
     .mac-upstream-item.selected {border-color:var(--blue);background:var(--blue-tint)}
     .mac-upstream-item.disabled {opacity:.72}
     .mac-upstream-item small {color:var(--text-3);font-size:11px;overflow-wrap:anywhere}
+    .mac-up-tags {display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+    .mac-up-tag {display:inline-flex;align-items:center;white-space:nowrap;font-size:10.5px;padding:1px 6px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2,var(--surface));color:var(--text-2)}
+    .mac-up-tag.blue {color:var(--blue-text,var(--blue));border-color:var(--blue);background:var(--blue-tint)}
+    .mac-audit-btn[hidden], .mac-legacy-bar[hidden], .mac-pending-update[hidden] {display:none!important}
+    .mac-legacy-bar, .mac-pending-update {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;padding:8px 12px;border-radius:9px;font-size:12px;border:1px solid var(--border)}
+    .mac-legacy-bar {border-color:var(--amber,#d97706);background:rgba(217,119,6,.08);color:var(--amber-text,#b45309)}
+    .mac-pending-update {border-color:var(--blue);background:var(--blue-tint);color:var(--text)}
+    .mac-update-card {display:grid;gap:10px;font-size:13px;line-height:1.55}
+    .mac-update-kv {display:grid;grid-template-columns:110px 1fr;gap:4px 10px;font-size:12.5px}
+    .mac-update-kv dt {color:var(--text-3);margin:0}
+    .mac-update-kv dd {margin:0;color:var(--text);overflow-wrap:anywhere}
+    .mac-update-err {padding:9px 11px;border-radius:8px;border:1px solid var(--red,#dc2626);background:rgba(220,38,38,.08);color:var(--red,#dc2626);font-size:12.5px;overflow-wrap:anywhere}
+    .mac-update-ok {padding:9px 11px;border-radius:8px;border:1px solid var(--green,#16a34a);background:rgba(22,163,74,.08);color:var(--green,#15803d);font-size:12.5px;overflow-wrap:anywhere}
+    .mac-update-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+    .mac-update-note {font-size:11.5px;color:var(--text-3);line-height:1.5}
     .mac-upstream-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
     .mac-report {font-size:12px;color:var(--text-2);overflow-wrap:anywhere;white-space:pre-line}
     .mac-report:empty,.mac-tun-bar [hidden]{display:none!important}
@@ -138,27 +153,129 @@ function installMacAdapter() {
   };
   el('updateModal').querySelector('h2 span').textContent='GitHub 更新 · macOS arm64';
   el('shareRepoBox').style.display='none';
+  let lastOfferedUpdate=null;
+  function renderUpdateBox(state){
+    const box=el('updateBody');
+    box.style.whiteSpace='normal';
+    const card=document.createElement('div');
+    card.className='mac-update-card';
+    const curVer=latestStatus?.version||'—';
+    const isPreview=curVer.includes('-preview.');
+    const pending=state.pendingUpdate||latestStatus?.pending_update||null;
+    const dl=document.createElement('dl');
+    dl.className='mac-update-kv';
+    const rows=[
+      ['当前版本','v'+curVer+(isPreview?'（预览版 · 可升正式版，不降级）':'（正式版 · 不接收预览版）')],
+      ['核实代理',state.proxyLabel?(state.proxyLabel+(state.proxyScheme?' · '+state.proxyScheme:'')):(latestStatus?.update_proxy_hint||'未确认可用本机代理')],
+      ['发布隔离','仅检查 macos-v*（与 Windows 发布完全隔离）'],
+    ];
+    if(state.tag){
+      rows.push(['GitHub 最新','macOS arm64 v'+state.tag+(state.prerelease?'（预览）':'（正式）')]);
+      rows.push(['签名状态',state.signed?'Ed25519 + SHA-256 已就绪':'缺少独立 Mac 发布签名']);
+    }
+    for(const [k,v] of rows){
+      const dt=document.createElement('dt');dt.textContent=k;
+      const dd=document.createElement('dd');dd.textContent=v;
+      dl.append(dt,dd);
+    }
+    card.append(dl);
+    if(pending){
+      const pBanner=document.createElement('div');
+      pBanner.className='mac-update-ok';
+      pBanner.textContent='已并行安装 v'+pending.version+'（待切换）。当前仍运行 v'+(pending.previous_version||curVer)+'，启用登录守护时下次登录切换；也可撤销。';
+      card.append(pBanner);
+    }
+    if(state.phase==='checking'){
+      const p=document.createElement('div');p.textContent='正在通过已核实的本机代理核对 macOS 发布列表（不会回退直连或切换 VPN）…';
+      card.append(p);
+    }else if(state.phase==='installing'){
+      const p=document.createElement('div');p.textContent='正在校验并下载安装包（保持同一个代理进程与协议），当前代理与监控继续运行…';
+      card.append(p);
+    }else if(state.phase==='error'){
+      const err=document.createElement('div');err.className='mac-update-err';
+      err.textContent=state.error||'更新失败，现有版本继续运行（未回退直连）';
+      card.append(err);
+    }else if(state.phase==='installed'){
+      // Pending banner above already clearly describes the staged version and next-login switch.
+    }else if(state.phase==='checked'){
+      const msg=document.createElement('div');
+      msg.className=state.available?'mac-update-ok':'';
+      msg.textContent=state.available
+        ?'发现可用更新，可并行下载安装并保留旧版。安装前会再次核验代理进程未变、SHA-256 与 Ed25519 签名。'
+        :(state.signed?'当前版本已是最新或无需升级。':'该版本缺少独立 Mac 发布签名，已保留当前版本。');
+      card.append(msg);
+    }else if(state.phase==='cancelled'){
+      const msg=document.createElement('div');msg.textContent='已取消本次安装，当前版本继续运行。';
+      card.append(msg);
+    }
+    const actions=document.createElement('div');actions.className='mac-update-actions';
+    if(state.phase!=='checking'&&state.phase!=='installing'){
+      const retryCheck=button('重试检查',()=>runUpdateCheck());
+      retryCheck.id='updateRetryBtn';
+      actions.append(retryCheck);
+    }
+    if((state.phase==='checked'&&state.available)||(state.phase==='error'&&lastOfferedUpdate)){
+      const installBtn=button(state.phase==='error'?'重试下载':'下载并安装 Mac 版',()=>runUpdateInstall());
+      installBtn.id='updateInstallBtn';
+      installBtn.className='btn btn-primary btn-sm';
+      actions.append(installBtn);
+    }
+    if(pending){
+      const undoBtn=button('撤销待切换',async()=>{
+        const r=await (await request('/api/update/rollback')).json();
+        showToast(r.ok?'已撤销待切换更新，保留当前版本':(r.error||'撤销失败'));
+        await refresh();
+        renderUpdateBox({...state,pendingUpdate:r.ok?null:pending});
+      });
+      undoBtn.id='updateRollbackBtn';
+      actions.append(undoBtn);
+    }
+    card.append(actions);
+    const note=document.createElement('div');note.className='mac-update-note';
+    note.textContent='安全约束：检查、下载签名、下载 ZIP 及重定向均使用同一次确认的代理端口与协议（HTTP 或 SOCKS5H），严禁直连回退与自动更换 VPN。';
+    card.append(note);
+    box.replaceChildren(card);
+  }
+  async function runUpdateCheck(){
+    renderUpdateBox({phase:'checking'});
+    try{
+      const data=await (await request('/api/update/check')).json();
+      if(!data.ok){
+        renderUpdateBox({phase:'error',error:data.error,proxyLabel:data.proxy_label,proxyScheme:data.proxy_scheme,pendingUpdate:data.pending_update});
+        return;
+      }
+      lastOfferedUpdate=data.available?data:null;
+      renderUpdateBox({
+        phase:'checked',tag:data.tag||data.version,signed:!!data.signed,available:!!data.available,
+        prerelease:!!data.prerelease,proxyLabel:data.proxy_label,proxyScheme:data.proxy_scheme,
+        pendingUpdate:data.pending_update
+      });
+    }catch{
+      renderUpdateBox({phase:'error',error:'无法连接本地守护服务'});
+    }
+  }
+  async function runUpdateInstall(){
+    renderUpdateBox({phase:'installing',tag:lastOfferedUpdate?.tag||lastOfferedUpdate?.version,signed:lastOfferedUpdate?.signed,proxyLabel:lastOfferedUpdate?.proxy_label,proxyScheme:lastOfferedUpdate?.proxy_scheme});
+    try{
+      const res=await (await request('/api/update/install')).json();
+      if(res.cancelled){
+        renderUpdateBox({phase:'cancelled',tag:lastOfferedUpdate?.tag,signed:lastOfferedUpdate?.signed,available:!!lastOfferedUpdate,proxyLabel:lastOfferedUpdate?.proxy_label,proxyScheme:lastOfferedUpdate?.proxy_scheme});
+        return;
+      }
+      if(!res.ok){
+        renderUpdateBox({phase:'error',error:res.error,proxyLabel:res.proxy_label||lastOfferedUpdate?.proxy_label,proxyScheme:res.proxy_scheme||lastOfferedUpdate?.proxy_scheme});
+        return;
+      }
+      lastOfferedUpdate=null;
+      await refresh();
+      renderUpdateBox({phase:'installed',tag:res.version,signed:true,available:false,proxyLabel:res.proxy_label,proxyScheme:res.proxy_scheme,pendingUpdate:res.pending_update});
+    }catch{
+      renderUpdateBox({phase:'error',error:'下载期间未收到本地守护响应，请重试检查'});
+    }
+  }
   openUpdateModal=async()=>{
     el('updateModal').classList.add('open');
-    set('updateBody','正在通过固定通道核对 Mac 正式版…');
-    const data=await (await request('/api/update/check')).json();
-    if(!data.ok){set('updateBody',data.error);return;}
-    const box=el('updateBody');
-    box.style.whiteSpace='pre-line';
-    set('updateBody','已安装　v'+latestStatus.version+'\nGitHub　macOS arm64 v'+data.tag+'\n\n'+(data.available?
-      '有可用更新。自动核对 SHA-256、独立发布签名及应用标识。':
-      data.signed?'当前版本已是最新。':'该版本没有独立 Mac 发布签名，保留当前版本。'));
-    if(!data.available)return;
-    const button=document.createElement('button');
-    button.className='btn btn-primary';
-    button.style.cssText='display:flex;margin-top:16px';
-    button.textContent='下载并安装 Mac 版';
-    button.onclick=async()=>{
-      set('updateBody','正在验证安装包，当前监控将继续运行…');
-      const res=await (await request('/api/update/install')).json();
-      set('updateBody',res.cancelled?'已取消更新':res.ok?'已并行安装。启用登录守护时下次登录使用新版。':res.error);
-    };
-    box.append(button);
+    await runUpdateCheck();
   };
   const bar = document.querySelector('.parent-top-line');
   const mode=bar.querySelector('.layer-pill');
@@ -232,12 +349,17 @@ function installMacAdapter() {
       card.className='mac-upstream-item'+(item.usable?' usable':' disabled')+(selected?' selected':'');
       const top=document.createElement('strong');
       top.textContent=item.label;
-      const tags=[selected?'默认上游':'',item.system_proxy_target?'系统代理':''].filter(Boolean).join(' · ');
       const cap=document.createElement('span');
-      cap.textContent=item.capability_text+(tags?' · '+tags:'');
+      cap.textContent=item.capability_text;
+      const tagRow=document.createElement('div');
+      tagRow.className='mac-up-tags';
+      if(selected){const t=document.createElement('span');t.className='mac-up-tag blue';t.textContent='默认上游';tagRow.append(t);}
+      if(item.system_proxy_target){const t=document.createElement('span');t.className='mac-up-tag';t.textContent='系统代理';tagRow.append(t);}
       const meta=document.createElement('small');
       meta.textContent=item.note||(item.owner_name?'进程: '+item.owner_name:'');
-      card.append(top,cap,meta);
+      card.append(top,cap);
+      if(tagRow.childElementCount)card.append(tagRow);
+      card.append(meta);
       if(item.usable&&!d.active){
         card.onclick=async()=>{
           const res=await (await request('/api/upstreams/bind',{body:JSON.stringify({port:String(item.port)})})).json();
@@ -479,10 +601,19 @@ function installMacAdapter() {
   el('connFilter').placeholder='筛选应用、服务类别或路由状态';
   document.querySelectorAll('#pane-conns th').forEach((n,i)=>n.textContent=['应用归属','服务类别与协议','实际策略链'][i]);
   const audit=document.createElement('button');
-  audit.className='btn btn-sm';
+  audit.className='btn btn-sm mac-audit-btn';
   audit.style.cssText='margin-top:12px;max-width:100%;white-space:normal;height:auto;text-align:left';
   audit.onclick=()=>{switchTab('conns');el('bottomRulePanel').scrollIntoView({block:'nearest'});};
   el('channelRow2').after(audit);
+  const legacyBar=document.createElement('div');legacyBar.className='mac-legacy-bar';legacyBar.hidden=true;
+  const legacyText=document.createElement('span');legacyText.textContent='检测到旧版接管收据（handoff.json），已阻止自动修改第三方 VPN。';
+  const legacyBtn=button('历史收据恢复…',()=>action('legacy/restore'));
+  legacyBar.append(legacyText,legacyBtn);
+  const pendingBar=document.createElement('div');pendingBar.className='mac-pending-update';pendingBar.hidden=true;
+  const pendingText=document.createElement('span');
+  const pendingUndo=button('撤销待切换',()=>action('update/rollback'));
+  pendingBar.append(pendingText,pendingUndo);
+  audit.before(legacyBar,pendingBar);
   const monitor=document.createElement('div');
   monitor.className='parent-pickers';
   const baseline=document.createElement('button'),periodic=document.createElement('button');
@@ -526,6 +657,13 @@ function installMacAdapter() {
       (d.countries.filter(c=>c.count).length+' 个地区 · '+total+' 个可选节点');
     audit.textContent=d.clash+'　查看连接 ›';
     audit.hidden=isPort&&d.clash.includes('无可用快照');
+    legacyBar.hidden=!d.legacy_receipt;
+    if(d.pending_update){
+      pendingBar.hidden=false;
+      pendingText.textContent='已安装新版 v'+d.pending_update.version+'（待切换，当前运行 v'+d.version+'）。';
+    }else{
+      pendingBar.hidden=true;
+    }
     renderToggle(d);
     localButton.disabled=d.active||d.recovery||d.starting||d.busy;
     set('connSummary','只读采样 · 不显示目标地址或节点名');
@@ -652,23 +790,34 @@ function installMacAdapter() {
       }
       const occ=(line.occupied_procs||[]);
       if(isBlockedGroup){
+        inlineNote.style.color='';
         inlineNote.className='mac-inline-note bad';
         inlineNote.textContent=line.blocked_reason||'本组已阻断（其余正常组继续运行）';
       }else if(line.probe_warning){
+        inlineNote.style.color='';
         inlineNote.className='mac-inline-note';
         inlineNote.textContent=line.probe_warning;
       }else if(d.active&&!line.can_country&&occ.length&&!isPort){
+        inlineNote.style.color='';
         inlineNote.className='mac-inline-note';
         inlineNote.textContent='退出 '+occ.slice(0,3).join('、')+' 后可更换国家（当前仍可手选同国节点）';
       }else if(pending){
+        inlineNote.style.color='';
         inlineNote.className='mac-inline-note';
         inlineNote.textContent='预设草稿中：选择新国家节点后生效，原绑定暂保留';
       }else if(isPort){
+        inlineNote.style.color='';
         inlineNote.className='mac-inline-note';
         inlineNote.textContent=line.upstream_port?
           (line.port_independent?'独立端口 · 仍跟随该端口上游节点':'共享端口 · 跟随上游策略（无法单独锁国）'):
           '未绑定可用上游端口';
+      }else if(d.active&&!d.paused&&line.ok&&line.last_verified_ts>0){
+        const ageSec=Math.max(0,Math.floor(Date.now()/1000)-line.last_verified_ts);
+        inlineNote.className='mac-inline-note';
+        inlineNote.style.color='var(--text-3)';
+        inlineNote.textContent='上次核验 '+ageSec+' 秒前 · 仅本组独立续租';
       }else{
+        inlineNote.style.color='';
         inlineNote.textContent='';
       }
       const key=JSON.stringify([line.id,line.country,d.source_ids]);

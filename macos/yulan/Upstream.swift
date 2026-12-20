@@ -11,6 +11,7 @@ enum PortCapability: String, Codable {
   case controlAPI = "control_api"
   case selfPort = "self_port"
   case tunOnly = "tun_only"
+  case plainHTTP = "plain_http"
   case unreachable = "unreachable"
 
   var usable: Bool {
@@ -26,12 +27,42 @@ enum PortCapability: String, Codable {
     case .controlAPI: return "控制接口（已排除，禁止作为上游）"
     case .selfPort: return "稳定器自身端口（已排除，防止回环）"
     case .tunOnly: return "仅系统隧道（未提供可用本机代理端口）"
+    case .plainHTTP: return "普通 HTTP 服务（非代理端口，已排除）"
     case .unreachable: return "未监听或无响应"
     }
   }
 
   var preferredScheme: String {
     self == .socks5 ? "socks5" : "http"
+  }
+}
+
+struct PortOwner: Codable, Equatable {
+  let status: String  // "verified_user" | "privileged_or_unknown" | "not_listening" | "tunnel_only"
+  let name: String
+  let pid: Int32
+
+  static func matches(old: PortOwner, now: PortOwner) -> Bool {
+    guard now.status != "not_listening" else { return false }
+    if old.status == "verified_user" {
+      // Losing visibility from verified_user -> privileged_or_unknown MUST be treated as owner change.
+      return now.status == "verified_user" && now.pid == old.pid && now.name == old.name
+    }
+    if old.status == "privileged_or_unknown" && now.status == "verified_user" {
+      return false
+    }
+    return old.status == now.status
+  }
+}
+
+struct VerifiedProxy: Equatable {
+  let port: Int
+  let scheme: String  // "http" | "socks5"
+  let owner: PortOwner
+  let sourceLabel: String
+
+  var curlProxyURL: String {
+    (scheme == "socks5" ? "socks5h://127.0.0.1:" : "http://127.0.0.1:") + String(port)
   }
 }
 
@@ -49,7 +80,7 @@ struct UpstreamEntry: Codable, Equatable {
   let capability: PortCapability
   let manual: Bool
   let running: Bool
-  let ownerStatus: String  // "verified_user" | "privileged_or_unknown" | "not_listening" | "tunnel_only"
+  let ownerStatus: String
   let ownerName: String
   let ownerPID: Int32
   let systemProxyTarget: Bool
@@ -58,6 +89,7 @@ struct UpstreamEntry: Codable, Equatable {
 
   var usable: Bool { capability.usable }
   var scheme: String { capability.preferredScheme }
+  var owner: PortOwner { PortOwner(status: ownerStatus, name: ownerName, pid: ownerPID) }
 
   var dict: Node {
     [
@@ -184,6 +216,18 @@ enum UpstreamDiscovery {
     return fd
   }
 
+  private static func exchangeLoopback(_ port: Int, request: String) -> String? {
+    let fd = connectLoopback(port, timeoutMs: 350)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    let sent = request.withCString { send(fd, $0, strlen($0), 0) }
+    guard sent > 0 else { return nil }
+    var bytes = [UInt8](repeating: 0, count: 1024)
+    let n = recv(fd, &bytes, bytes.count, 0)
+    guard n > 0 else { return nil }
+    return String(decoding: bytes.prefix(n), as: UTF8.self)
+  }
+
   private static func probeSOCKS5(_ port: Int) -> (ok: Bool, authRequired: Bool) {
     let fd = connectLoopback(port, timeoutMs: 350)
     guard fd >= 0 else { return (false, false) }
@@ -200,36 +244,46 @@ enum UpstreamDiscovery {
     return (false, false)
   }
 
-  // Sends only a local loopback request that never traverses the internet.
-  // Detects Clash/Mihomo external-controller JSON responses so control ports are rejected.
-  private static func probeHTTP(_ port: Int) -> (ok: Bool, authRequired: Bool, isControlAPI: Bool) {
-    let fd = connectLoopback(port, timeoutMs: 350)
-    guard fd >= 0 else { return (false, false, false) }
-    defer { close(fd) }
-    let req = "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
-    let sent = req.withCString { send(fd, $0, strlen($0), 0) }
-    guard sent > 0 else { return (false, false, false) }
-    var bytes = [UInt8](repeating: 0, count: 1024)
-    let n = recv(fd, &bytes, bytes.count, 0)
-    guard n > 0 else { return (false, false, false) }
-    let text = String(decoding: bytes.prefix(n), as: UTF8.self)
-    guard text.hasPrefix("HTTP/1.") else { return (false, false, false) }
-    let lower = text.lowercased()
-    if lower.contains("\"hello\":\"mihomo\"") || lower.contains("\"hello\": \"mihomo\"")
-      || lower.contains("\"hello\":\"clash\"") || lower.contains("\"hello\": \"clash\"")
-      || (lower.contains("application/json") && lower.contains("unauthorized"))
+  // Strictly distinguishes real HTTP proxies from Clash/Mihomo control APIs and ordinary HTTP servers.
+  // Uses CONNECT example.invalid:0 (non-routable port 0) so no outbound connection is ever opened.
+  private static func probeHTTPProxy(_ port: Int) -> (isProxy: Bool, authRequired: Bool, isControlAPI: Bool, isPlainHTTP: Bool) {
+    if let rootReply = exchangeLoopback(
+      port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n")
     {
-      return (false, false, true)
+      let lower = rootReply.lowercased()
+      if lower.contains("\"hello\":\"mihomo\"") || lower.contains("\"hello\": \"mihomo\"")
+        || lower.contains("\"hello\":\"clash\"") || lower.contains("\"hello\": \"clash\"")
+        || (lower.contains("application/json") && lower.contains("unauthorized"))
+      {
+        return (false, false, true, false)
+      }
+      if lower.contains("proxy-authenticate:") || lower.contains(" 407 ") {
+        return (false, true, false, false)
+      }
     }
-    let firstLine = text.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
-    if firstLine.contains(" 407 ") { return (false, true, false) }
-    // Proxy listeners return 400/403/405/502/503/200 to a plain non-proxy GET / (never JSON controller banners).
-    if firstLine.contains(" 400 ") || firstLine.contains(" 403 ") || firstLine.contains(" 405 ")
-      || firstLine.contains(" 502 ") || firstLine.contains(" 503 ") || firstLine.contains(" 200 ")
-    {
-      return (true, false, false)
+    guard let connectReply = exchangeLoopback(
+      port, request: "CONNECT example.invalid:0 HTTP/1.1\r\nHost: example.invalid:0\r\nConnection: close\r\n\r\n"),
+      connectReply.hasPrefix("HTTP/1.")
+    else { return (false, false, false, false) }
+    let lower = connectReply.lowercased()
+    let firstLine = connectReply.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
+    if firstLine.contains(" 407 ") || lower.contains("proxy-authenticate:") {
+      return (false, true, false, false)
     }
-    return (false, false, false)
+    // Ordinary web servers reject CONNECT with 404/405/501 or serve an HTML page on GET /.
+    if firstLine.contains(" 404 ") || firstLine.contains(" 405 ") || firstLine.contains(" 501 ") {
+      return (false, false, false, true)
+    }
+    // Real HTTP proxies reply 400/403/502/503 (never 200 to port 0, never HTML dev-server responses).
+    let statusOKForProxy = firstLine.contains(" 400 ") || firstLine.contains(" 403 ")
+      || firstLine.contains(" 502 ") || firstLine.contains(" 503 ")
+    if statusOKForProxy && !lower.contains("content-type: text/html") {
+      return (true, false, false, false)
+    }
+    if firstLine.contains(" 200 ") {
+      return (false, false, false, true)
+    }
+    return (false, false, false, false)
   }
 
   static func classify(
@@ -241,18 +295,18 @@ enum UpstreamDiscovery {
     if knownControllers.contains(port) { return .controlAPI }
     guard listening(port) else { return .unreachable }
     let socks = probeSOCKS5(port)
-    let http = probeHTTP(port)
+    let http = probeHTTPProxy(port)
     if http.isControlAPI { return .controlAPI }
     if socks.authRequired || http.authRequired { return .authRequired }
-    if socks.ok && http.ok { return .mixed }
+    if socks.ok && http.isProxy { return .mixed }
     if socks.ok { return .socks5 }
-    if http.ok { return .http }
+    if http.isProxy { return .http }
+    if http.isPlainHTTP { return .plainHTTP }
     return .unreachable
   }
 
-  // Only inspects current-user listener ownership via lsof. Never sends signals or reads secrets.
-  static func owner(of port: Int) -> (status: String, name: String, pid: Int32) {
-    guard listening(port) else { return ("not_listening", "", 0) }
+  static func owner(of port: Int) -> PortOwner {
+    guard listening(port) else { return PortOwner(status: "not_listening", name: "", pid: 0) }
     let raw = (try? Resident.output("/usr/sbin/lsof", ["-nP", "-Fpc", "-iTCP:\(port)", "-sTCP:LISTEN"])) ?? ""
     var pid: Int32 = 0
     var name = ""
@@ -260,8 +314,23 @@ enum UpstreamDiscovery {
       if line.hasPrefix("p"), let parsed = Int32(line.dropFirst()) { pid = parsed }
       if line.hasPrefix("c") { name = String(line.dropFirst()) }
     }
-    if pid > 0 { return ("verified_user", name, pid) }
-    return ("privileged_or_unknown", "", 0)
+    if pid > 0 { return PortOwner(status: "verified_user", name: name, pid: pid) }
+    return PortOwner(status: "privileged_or_unknown", name: "", pid: 0)
+  }
+
+  // Never infer VPN vendor strictly from a port number. Require matching verified process name.
+  static func attributedVendor(owner: PortOwner) -> String? {
+    guard owner.status == "verified_user", !owner.name.isEmpty else { return nil }
+    let lower = owner.name.lowercased()
+    if lower.contains("verge-mihomo") || lower.contains("clash-verge") { return "Clash Verge Rev" }
+    if lower.contains("qianmo") || lower.contains("flclash") { return "阡陌星云 / FlClash" }
+    if lower.contains("clashx") { return "ClashX" }
+    if lower.contains("mihomo") { return "Mihomo" }
+    if lower.contains("sing-box") { return "sing-box" }
+    if lower.contains("surge") { return "Surge" }
+    if lower.contains("karing") { return "Karing" }
+    if lower.contains("nekoray") { return "Nekoray" }
+    return owner.name
   }
 
   static func validateManualPort(
@@ -277,6 +346,8 @@ enum UpstreamDiscovery {
     let cap = classify(port: port, selfPorts: selfPorts, knownControllers: knownControllers)
     if cap == .controlAPI { throw Problem("检测到该端口是控制接口，已拒绝添加") }
     if cap == .selfPort { throw Problem("检测到该端口为稳定器自身端口，已拒绝添加") }
+    if cap == .plainHTTP { throw Problem("检测到该端口是普通 HTTP 服务（非代理），已拒绝添加") }
+    if cap == .authRequired { throw Problem("检测到该端口需要认证，暂不支持无密调用") }
     return cap
   }
 
@@ -347,6 +418,9 @@ enum UpstreamDiscovery {
     let installedApps = probeLoopback ? runningVPNApps() : []
     var vendorsWithUsablePort = Set<String>()
 
+    // Only collect candidate ports + known controller ports; never attribute vendor solely by port number.
+    var candidatePorts = Set<Int>([7890, 7897, 7898, 7899, 10808, 10809, 2080, 6152, 6153])
+    var configHintVendorByPort = [Int: String]()
     for spec in vendorConfigs {
       let cfgFile = root.appendingPathComponent(spec.folder).appendingPathComponent(spec.file)
       let exists = fm.fileExists(atPath: cfgFile.path)
@@ -354,30 +428,51 @@ enum UpstreamDiscovery {
       guard exists || appInfo != nil else { continue }
       let parsed = readSafeConfigPorts(cfgFile)
       knownControllers.formUnion(parsed.controllerPorts)
-      let candidatePorts = Array(Set(parsed.proxyPorts + (appInfo?.running == true || exists ? spec.defaultPorts : []))).sorted()
-      guard probeLoopback else { continue }
-      for port in candidatePorts where !seenPorts.contains(port) {
+      for p in parsed.proxyPorts {
+        candidatePorts.insert(p)
+        if configHintVendorByPort[p] == nil {
+          configHintVendorByPort[p] = spec.vendor
+        }
+      }
+      if appInfo?.running == true || exists {
+        candidatePorts.formUnion(spec.defaultPorts)
+      }
+    }
+
+    if probeLoopback {
+      for port in candidatePorts.sorted() where !seenPorts.contains(port) {
         let cap = classify(port: port, selfPorts: selfPorts, knownControllers: knownControllers)
-        guard cap != .unreachable else { continue }
+        guard cap != .unreachable && cap != .plainHTTP else { continue }
         seenPorts.insert(port)
         let own = owner(of: port)
         let sysMatch = sysProxy.ports.contains(port)
+        let verifiedVendor = attributedVendor(owner: own)
+        let displayVendor: String
+        let label: String
         let note: String
-        if cap == .controlAPI {
-          note = "控制接口已排除"
-        } else if cap == .authRequired {
-          note = "需认证，暂不支持调用"
-        } else if sysMatch {
-          note = "当前系统代理指向此端口"
+        if let verifiedVendor {
+          displayVendor = verifiedVendor
+          label = "\(verifiedVendor) · 127.0.0.1:\(port)"
+          note = sysMatch ? "已核实进程归属（当前系统代理指向此端口）" : "已核实进程监听"
+          if cap.usable { vendorsWithUsablePort.insert(verifiedVendor) }
         } else {
-          note = own.status == "verified_user" ? "已核实进程监听" : "本机回环可用（系统/特权进程，无法读取 PID）"
+          // Do NOT claim a vendor name without verified process ownership.
+          let hint = configHintVendorByPort[port].map { "配置提示可能是 \($0)，" } ?? ""
+          displayVendor = "未核实归属"
+          label = "本机端口 · 127.0.0.1:\(port)"
+          if cap == .controlAPI {
+            note = "控制接口已排除"
+          } else if cap == .authRequired {
+            note = "需认证，暂不支持调用"
+          } else {
+            note = "\(hint)特权或不可见进程，无法核实归属" + (sysMatch ? "（当前系统代理指向此端口）" : "")
+          }
         }
-        if cap.usable { vendorsWithUsablePort.insert(spec.vendor) }
         entries.append(
           UpstreamEntry(
             id: "port:\(port)",
-            vendor: spec.vendor,
-            label: "\(spec.vendor) · 127.0.0.1:\(port)",
+            vendor: displayVendor,
+            label: label,
             port: port,
             capability: cap,
             manual: false,
@@ -392,50 +487,11 @@ enum UpstreamDiscovery {
       }
     }
 
-    if probeLoopback {
-      // Check other well-known loopback proxy ports not tied to the folders above.
-      let genericPorts: [(Int, String)] = [
-        (7890, "通用代理端口"),
-        (7897, "通用混合端口"),
-        (10808, "SOCKS5/混合端口"),
-        (10809, "HTTP 代理端口"),
-        (2080, "Nekoray/sing-box 端口"),
-        (6152, "Surge HTTP 端口"),
-        (6153, "Surge SOCKS5 端口"),
-      ]
-      for (port, hint) in genericPorts where !seenPorts.contains(port) {
-        let cap = classify(port: port, selfPorts: selfPorts, knownControllers: knownControllers)
-        guard cap.usable || cap == .authRequired else { continue }
-        seenPorts.insert(port)
-        let own = owner(of: port)
-        let sysMatch = sysProxy.ports.contains(port)
-        entries.append(
-          UpstreamEntry(
-            id: "port:\(port)",
-            vendor: own.name.isEmpty ? hint : own.name,
-            label: "\(own.name.isEmpty ? hint : own.name) · 127.0.0.1:\(port)",
-            port: port,
-            capability: cap,
-            manual: false,
-            running: true,
-            ownerStatus: own.status,
-            ownerName: own.name,
-            ownerPID: own.pid,
-            systemProxyTarget: sysMatch,
-            controllerExcluded: false,
-            note: sysMatch ? "当前系统代理指向此端口" : "自动发现的本机兼容端口"
-          ))
-      }
-    }
-
-    // Include manually added loopback ports (even if temporarily offline, so user can see status & remove).
     for item in manual {
       let cap = probeLoopback
         ? classify(port: item.port, selfPorts: selfPorts, knownControllers: knownControllers)
         : .unreachable
-      let own: (status: String, name: String, pid: Int32) = probeLoopback
-        ? owner(of: item.port)
-        : (status: "not_listening", name: "", pid: 0)
+      let own = probeLoopback ? owner(of: item.port) : PortOwner(status: "not_listening", name: "", pid: 0)
       seenPorts.insert(item.port)
       entries.removeAll { $0.port == item.port }
       let title = item.label.trimmingCharacters(in: .whitespaces).isEmpty ? "手动端口" : item.label
@@ -453,17 +509,16 @@ enum UpstreamDiscovery {
           ownerPID: own.pid,
           systemProxyTarget: sysProxy.ports.contains(item.port),
           controllerExcluded: cap == .controlAPI,
-          note: cap == .unreachable ? "当前未监听" : (cap.usable ? "手动添加并已核验" : cap.display)
+          note: cap == .unreachable ? "当前未监听" : (cap.usable ? (own.status == "verified_user" ? "手动添加并已核验进程" : "手动添加（无法核实进程归属）") : cap.display)
         ))
     }
 
-    // Surface installed/running VPN apps that only expose a system tunnel (no usable local proxy port).
     for app in installedApps where app.running && !vendorsWithUsablePort.contains(app.vendor) {
       entries.append(
         UpstreamEntry(
           id: "tun:\(app.bundleID)",
           vendor: app.vendor,
-          label: "\(app.vendor) · 仅系统隧道",
+          label: "\(app.vendor) · 仅系统隧道或归属未核实",
           port: 0,
           capability: .tunOnly,
           manual: false,
@@ -473,7 +528,7 @@ enum UpstreamDiscovery {
           ownerPID: 0,
           systemProxyTarget: false,
           controllerExcluded: false,
-          note: "已发现但未提供可用本机代理端口，无法直接借用"
+          note: "未核实到该客户端拥有的可用本机代理端口"
         ))
     }
 
@@ -535,12 +590,14 @@ enum UpstreamDiscovery {
     if hasTun {
       return NetworkControllerStatus(
         kind: "clash_tun", label: "Clash TUN 接管", port: clashObservation?.port ?? 0,
-        detail: "只读监控外部 Clash TUN，不会改动其配置或节点", externalConflict: true)
+        detail: localActive ? "仅本地入口 127.0.0.1:\(previewPort) 并行运行中，未改动外部 TUN" : "只读监控外部 Clash TUN，不会改动其配置或节点",
+        externalConflict: true)
     }
     if activeSysVPN || utunRoute {
       return NetworkControllerStatus(
         kind: "system_vpn", label: "系统 VPN 隧道接管", port: 0,
-        detail: "检测到活跃系统隧道（不会自动断开第三方 VPN）", externalConflict: true)
+        detail: localActive ? "仅本地入口并行运行中，未改动系统 VPN" : "检测到活跃系统隧道（不会自动断开第三方 VPN）",
+        externalConflict: true)
     }
     if let s = sysProxySettings {
       let pac = (s["ProxyAutoConfigEnable"] as? Int == 1) || (s["ProxyAutoDiscoveryEnable"] as? Int == 1)
@@ -573,8 +630,8 @@ enum UpstreamDiscovery {
             kind: "stabilizer_owned", label: "稳定器已接管系统代理", port: p,
             detail: "系统代理指向 127.0.0.1:\(p)", externalConflict: false)
         }
-        if let hit = upstreams.first(where: { $0.port == p }) {
-          let kind = hit.vendor == "阡陌星云" ? "qianmo_proxy"
+        if let hit = upstreams.first(where: { $0.port == p }), hit.ownerStatus == "verified_user" {
+          let kind = hit.vendor.contains("阡陌") ? "qianmo_proxy"
             : hit.vendor == "Clash Verge Rev" ? "clash_proxy" : "other_local_proxy"
           return NetworkControllerStatus(
             kind: kind, label: "系统代理由 \(hit.vendor) 提供", port: p,
@@ -582,8 +639,8 @@ enum UpstreamDiscovery {
             externalConflict: false)
         }
         return NetworkControllerStatus(
-          kind: "other_local_proxy", label: "系统代理指向本机端口 \(p)", port: p,
-          detail: localActive ? "稳定器仅本地入口 127.0.0.1:\(previewPort) 运行中" : "未识别该端口所属客户端",
+          kind: "other_local_proxy", label: "系统代理指向本机端口 \(p)（归属待核实）", port: p,
+          detail: localActive ? "稳定器仅本地入口 127.0.0.1:\(previewPort) 运行中" : "无法从当前用户核实监听进程归属",
           externalConflict: false)
       }
       if !anyEnabled {

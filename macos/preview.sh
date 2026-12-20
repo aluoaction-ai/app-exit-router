@@ -2,12 +2,12 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.6-preview.1"
+version="1.10.6-preview.2"
 short="1.10.6"
-build=11019
-app="out/RouterPreview13.app"
+build=11020
+app="out/RouterPreview14.app"
 if [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
-  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11019 ]] || exit 2
+  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11020 ]] || exit 2
   version="$MAC_RELEASE_VERSION"
   short="$version"
   build="$MAC_BUILD"
@@ -63,5 +63,10 @@ cp yulan/adapter.js "$resources/"
 plutil -lint "$app/Contents/Info.plist"
 codesign --force -s - "$app"
 codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" "out/IPExitStabilizer-macOS-arm64-v$version.zip"
+rm -rf out/stage_zip
+mkdir -p out/stage_zip
+ditto "$app" "out/stage_zip/IPExitStabilizer.app"
+rm -f "out/IPExitStabilizer-macOS-arm64-v$version.zip"
+ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "out/IPExitStabilizer-macOS-arm64-v$version.zip"
+rm -rf out/stage_zip
 shasum -a 256 "out/IPExitStabilizer-macOS-arm64-v$version.zip"

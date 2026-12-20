@@ -12,11 +12,15 @@ final class Relay {
     private var lines=[UUID:Int]()
     private var manualDirect = Set<Int>()
     private var blockedLines = Set<Int>()
+    private var lineDeadlines = [Int: ContinuousClock.Instant]()
+    private var perLineMode = false
     func setBlocked(_ value:Bool, line:Int) -> Int {
         queue.sync {
             guard (0..<3).contains(line) else { return 0 }
             if value {
                 blockedLines.insert(line)
+                lineDeadlines.removeValue(forKey: line)
+                lineGenerations.removeValue(forKey: line)
                 return dropLine(line)
             } else {
                 blockedLines.remove(line)
@@ -25,9 +29,42 @@ final class Relay {
         }
     }
     func blockedSnapshot() -> Set<Int> { queue.sync { blockedLines } }
+    func renewLine(_ line: Int, for seconds: Int) -> Bool {
+        queue.sync {
+            guard active, (0..<3).contains(line), !blockedLines.contains(line), seconds > 0 else { return false }
+            perLineMode = true
+            let next = ContinuousClock.now.advanced(by: .seconds(seconds))
+            lineDeadlines[line] = next
+            if let existing = deadline {
+                if next > existing { deadline = next }
+            } else {
+                deadline = next
+            }
+            let stamp = UUID()
+            lineGenerations[line] = stamp
+            queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
+                guard let self, self.lineGenerations[line] == stamp else { return }
+                self.lineDeadlines.removeValue(forKey: line)
+                _ = self.dropLine(line)
+            }
+            return true
+        }
+    }
+    func linePermitted(_ line: Int) -> Bool {
+        queue.sync { lineAllowedLocked(line) }
+    }
+    private func lineAllowedLocked(_ line: Int) -> Bool {
+        guard active, !blockedLines.contains(line) else { return false }
+        if perLineMode {
+            guard let dl = lineDeadlines[line] else { return line >= 3 && permitted }
+            return ContinuousClock.now < dl
+        }
+        return permitted
+    }
+    private var lineGenerations = [Int: UUID]()
     func setDirect(_ value:Bool, line:Int) throws {
         try queue.sync {
-            guard permitted, !blockedLines.contains(line), (0..<3).contains(line), routes[3] != nil, routes[line] != nil
+            guard lineAllowedLocked(line), (0..<3).contains(line), routes[3] != nil, routes[line] != nil
             else { throw Problem("本机入口不可用或本组已阻断") }
             if value { manualDirect.insert(line) } else { manualDirect.remove(line) }
             _ = dropLine(line)
@@ -42,7 +79,7 @@ final class Relay {
     // Resolve queued clients only after the transaction. An error leaves old clients intact.
     func replace(line:Int, with plan:Plan, commit:() throws -> Void) throws {
         try queue.sync {
-            guard permitted, (0..<3).contains(line), plan.ports.indices.contains(line),
+            guard active, (0..<3).contains(line), plan.ports.indices.contains(line),
                   routes[line] != nil else { throw Problem("入口已关闭，未切换") }
             try commit()
             routes[line]=(plan.ports[line], plan.password)
@@ -53,22 +90,51 @@ final class Relay {
     private var deadline: ContinuousClock.Instant?
     private var generation = UUID()
     private var permitted: Bool { active && (deadline.map { ContinuousClock.now < $0 } ?? true) }
-    var flowing: Bool { queue.sync { permitted } }
+    var flowing: Bool {
+        queue.sync {
+            guard active else { return false }
+            if perLineMode {
+                return lineDeadlines.contains { !blockedLines.contains($0.key) && ContinuousClock.now < $0.value }
+            }
+            return permitted
+        }
+    }
     var count: Int { queue.sync { clients.count } }
     private func closeGate() {
         deadline = .now
+        perLineMode = false
+        lineDeadlines.removeAll()
+        lineGenerations.removeAll()
         for id in Array(clients.keys) { finish(id) }
     }
     func suspend() { queue.sync { closeGate() } }
     func renew(for seconds: Int, initial: Bool) -> Bool {
         queue.sync {
             guard active, seconds > 0, initial || permitted else { closeGate(); return false }
-            deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+            let next = ContinuousClock.now.advanced(by: .seconds(seconds))
+            deadline = next
+            if initial {
+                perLineMode = true
+                lineDeadlines.removeAll()
+                lineGenerations.removeAll()
+                for line in 0..<3 where routes[line] != nil && !blockedLines.contains(line) {
+                    lineDeadlines[line] = next
+                    let lStamp = UUID()
+                    lineGenerations[line] = lStamp
+                    queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
+                        guard let self, self.lineGenerations[line] == lStamp else { return }
+                        self.lineDeadlines.removeValue(forKey: line)
+                        _ = self.dropLine(line)
+                    }
+                }
+            }
             let stamp = UUID()
             generation = stamp
             queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
                 guard let self, self.generation == stamp else { return }
-                self.closeGate()
+                if !self.lineDeadlines.values.contains(where: { ContinuousClock.now < $0 }) {
+                    self.closeGate()
+                }
             }
             return true
         }
@@ -109,7 +175,7 @@ final class Relay {
                 let line=resolvedLine(String(cString:path),pid,names,bypass)
                 self?.queue.async { [weak self] in
                     guard let self=self,self.clients[id] != nil else {return}
-                    guard self.permitted,ok,!self.blockedLines.contains(line),let route=self.routes[self.manualDirect.contains(line) ? 3 : line] else {self.finish(id);return}
+                    guard ok, self.lineAllowedLocked(line), let route=self.routes[self.manualDirect.contains(line) ? 3 : line] else {self.finish(id);return}
                     self.lines[id]=line
                     let target=route.port
                     let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
@@ -133,6 +199,7 @@ final class Relay {
     private var started=Set<UUID>(), ended=Set<UUID>()
     func begin(_ id:UUID,_ a:NWConnection,_ b:NWConnection,http:Bool=false,complete:Bool=false){
         guard permitted, clients[id] != nil else {finish(id);return}
+        if let line = lines[id], !lineAllowedLocked(line) { finish(id); return }
         started.insert(id)
         if complete { ended.insert(id); queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)} }
         else {pump(id,a,b,http)}
@@ -143,7 +210,7 @@ final class Relay {
         a.receive(minimumIncompleteLength:1,maximumLength:65536){ [weak self] data,_,end,error in
             guard let self=self,self.clients[id] != nil else {return}
             guard self.permitted,error==nil,end || data?.isEmpty==false else {self.finish(id);return}
-            if let line=self.lines[id], self.blockedLines.contains(line) {self.finish(id);return}
+            if let line=self.lines[id], !self.lineAllowedLocked(line) {self.finish(id);return}
             if end && http {
                 // HTTP requests already carry framing. Let the core finish the response.
                 self.ended.insert(id)
@@ -162,7 +229,7 @@ final class Relay {
         }
     }
     func stop(){queue.sync {
-        generation=UUID();server?.cancel();server=nil;active=false;routes.removeAll();manualDirect.removeAll();blockedLines.removeAll()
+        generation=UUID();perLineMode=false;lineGenerations.removeAll();lineDeadlines.removeAll();server?.cancel();server=nil;active=false;routes.removeAll();manualDirect.removeAll();blockedLines.removeAll()
         for id in Array(clients.keys){finish(id)}
     }}
 }

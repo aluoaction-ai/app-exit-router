@@ -1,7 +1,8 @@
+import Darwin
 import Foundation
 
-// Bounded, rotating, strictly redacted audit trail.
-// Never records IPs, URLs, domains, node names, credentials, file paths, or config bodies.
+// Bounded, rotating, strictly allowlisted audit trail.
+// Every field is a closed enum or bounded integer/boolean; free-form strings cannot be recorded.
 enum AuditSource: String {
   case uiButton = "ui_button"
   case menu = "menu"
@@ -10,6 +11,7 @@ enum AuditSource: String {
   case startup = "startup"
   case systemEvent = "system_event"
   case probe = "probe"
+  case update = "update"
   case `internal` = "internal"
 }
 
@@ -25,6 +27,7 @@ enum AuditAction: String {
   case probeTimeout = "probe_timeout"
   case probeRetry = "probe_retry"
   case ipDrift = "ip_drift"
+  case countryDrift = "country_drift"
   case pathChange = "path_change"
   case sleepWake = "sleep_wake"
   case proxyHijack = "proxy_hijack"
@@ -38,6 +41,75 @@ enum AuditAction: String {
   case promote = "promote"
   case modeSwitch = "mode_switch"
   case thirdPartyWriteBlocked = "third_party_write_blocked"
+  case legacyRestorePrompt = "legacy_restore_prompt"
+  case updateCheck = "update_check"
+  case updateInstall = "update_install"
+  case updateRollback = "update_rollback"
+}
+
+enum AuditState: String {
+  case idle = "idle"
+  case starting = "starting"
+  case startingLocal = "starting_local"
+  case startingOwned = "starting_owned"
+  case owned = "owned"
+  case ownedDegraded = "owned_degraded"
+  case localActive = "local_active"
+  case localDegraded = "local_degraded"
+  case externalTun = "external_tun"
+  case externalAlert = "external_alert"
+  case recovery = "recovery"
+  case flowing = "flowing"
+  case warning = "warning"
+  case blocked = "blocked"
+  case proxied = "proxied"
+  case direct = "direct"
+  case draft = "draft"
+  case cancelled = "cancelled"
+  case portMode = "port"
+  case subscriptionMode = "subscription"
+  case pendingSwitch = "pending_switch"
+}
+
+enum AuditErrorCode: String {
+  case none = "none"
+  case stopped = "stopped"
+  case userStop = "user_stop"
+  case userCancel = "user_cancel"
+  case appQuit = "app_quit"
+  case startFailed = "start_failed"
+  case installFailed = "install_failed"
+  case restoreFailed = "restore_failed"
+  case legacyReceiptHeld = "legacy_receipt_held"
+  case pathChange = "path_change"
+  case sleepWake = "sleep_wake"
+  case proxyHijack = "proxy_hijack"
+  case coreOrLeaseLost = "core_or_lease_lost"
+  case probeFailed = "probe_failed"
+  case incompleteProbe = "incomplete_probe"
+  case timeout1 = "timeout_1"
+  case timeout2 = "timeout_2"
+  case timeoutLimit = "timeout_limit"
+  case drift = "drift"
+  case ipDrift = "ip_drift"
+  case countryDrift = "country_drift"
+  case driftTimeout = "drift_timeout"
+  case handoffDrift = "handoff_drift"
+  case baselineMismatch = "baseline_mismatch"
+  case countryMismatch = "country_mismatch"
+  case persistFailed = "persist_failed"
+  case leaseExpired = "lease_expired"
+  case upstreamDown = "upstream_down"
+  case upstreamReplaced = "upstream_replaced"
+  case upstreamOwnerUnknown = "upstream_owner_unknown"
+  case readonlyAlert = "readonly_alert"
+  case thirdPartyBlocked = "third_party_blocked"
+  case updateProxyMissing = "update_proxy_missing"
+  case updateProxyChanged = "update_proxy_changed"
+  case updateVerifyFailed = "update_verify_failed"
+  case updateInstallFailed = "update_install_failed"
+  case updateDaemonRollback = "update_daemon_rollback"
+  case unknown = "unknown"
 }
 
 final class AuditLog {
@@ -59,18 +131,15 @@ final class AuditLog {
   func record(
     source: AuditSource,
     action: AuditAction,
-    fromState: String,
-    toState: String,
+    fromState: AuditState,
+    toState: AuditState,
     rollbackEligible: Bool = false,
-    errorCode: String = "none",
+    errorCode: AuditErrorCode = .none,
     sampleAgeSec: Int? = nil,
     sameBaseline: Bool? = nil,
     lineIndex: Int? = nil,
     port: Int? = nil
   ) {
-    let safeError = sanitizeToken(errorCode)
-    let safeFrom = sanitizeToken(fromState)
-    let safeTo = sanitizeToken(toState)
     let ts = ISO8601DateFormatter().string(from: Date())
     queue.sync {
       seq += 1
@@ -79,14 +148,14 @@ final class AuditLog {
         "seq": seq,
         "source": source.rawValue,
         "action": action.rawValue,
-        "from_state": safeFrom,
-        "to_state": safeTo,
+        "from_state": fromState.rawValue,
+        "to_state": toState.rawValue,
         "rollback_eligible": rollbackEligible,
-        "error_code": safeError,
+        "error_code": errorCode.rawValue,
       ]
       if let sampleAgeSec { entry["sample_age_sec"] = max(0, sampleAgeSec) }
       if let sameBaseline { entry["same_baseline"] = sameBaseline }
-      if let lineIndex { entry["line_index"] = lineIndex }
+      if let lineIndex, (0..<3).contains(lineIndex) { entry["line_index"] = lineIndex }
       if let port, (1...65535).contains(port) { entry["port"] = port }
       recent.insert(entry, at: 0)
       if recent.count > 60 { recent.removeLast(recent.count - 60) }
@@ -103,36 +172,29 @@ final class AuditLog {
     queue.sync { Array(recent.prefix(max(1, min(limit, 60)))) }
   }
 
-  private func sanitizeToken(_ raw: String) -> String {
-    let allowed = raw.unicodeScalars.filter {
-      ($0.value >= 97 && $0.value <= 122)
-        || ($0.value >= 65 && $0.value <= 90)
-        || ($0.value >= 48 && $0.value <= 57)
-        || $0 == "_" || $0 == "-"
-    }
-    let text = String(String.UnicodeScalarView(allowed)).prefix(40)
-    return text.isEmpty ? "unknown" : String(text)
-  }
-
   private func writeLineLocked(_ line: Data) {
     do {
       try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      if let attrs = try? fm.attributesOfItem(atPath: file.path),
-        let size = (attrs[.size] as? NSNumber)?.intValue,
-        size + line.count > maxBytes
-      {
-        try? fm.removeItem(at: rotated)
-        try? fm.moveItem(at: file, to: rotated)
+      if let attrs = try? fm.attributesOfItem(atPath: file.path) {
+        if attrs[.type] as? FileAttributeType == .typeSymbolicLink { return }
+        if let size = (attrs[.size] as? NSNumber)?.intValue, size + line.count > maxBytes {
+          try? fm.removeItem(at: rotated)
+          try? fm.moveItem(at: file, to: rotated)
+        }
       }
-      if !fm.fileExists(atPath: file.path) {
-        try line.write(to: file, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        return
+      let fd = open(file.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+      guard fd >= 0 else { return }
+      defer { close(fd) }
+      line.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var written = 0
+        while written < raw.count {
+          let n = write(fd, base.advanced(by: written), raw.count - written)
+          if n <= 0 { break }
+          written += n
+        }
       }
-      let handle = try FileHandle(forWritingTo: file)
-      defer { try? handle.close() }
-      try handle.seekToEnd()
-      try handle.write(contentsOf: line)
+      fchmod(fd, 0o600)
     } catch {
       // Audit logging must never disrupt fail-closed proxy operations.
     }

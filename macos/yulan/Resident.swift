@@ -44,11 +44,54 @@ enum Resident {
     return resolved
   }
   static func register(_ candidate: URL) throws {
+    try register(candidate, to: target)
+  }
+  static func writePlistAtomically(_ data: Data, to destination: URL = target) throws {
+    let dir = destination.deletingLastPathComponent()
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let tmp = dir.appendingPathComponent(".\(label).\(UUID().uuidString).tmp")
+    defer { try? fm.removeItem(at: tmp) }
+    let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { throw Problem("无法写入登录守护配置") }
+    var ok = true
+    data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { ok = false; return }
+      var offset = 0
+      while offset < raw.count {
+        let n = write(fd, base.advanced(by: offset), raw.count - offset)
+        if n <= 0 { ok = false; break }
+        offset += n
+      }
+    }
+    if ok { ok = (fsync(fd) == 0) }
+    close(fd)
+    guard ok else { throw Problem("登录守护配置写入不完整") }
+    if rename(tmp.path, destination.path) != 0 {
+      throw Problem("无法更新登录守护配置")
+    }
+  }
+  static func readRegisteredData(at destination: URL = target) -> Data? {
+    guard let attrs = try? fm.attributesOfItem(atPath: destination.path),
+      attrs[.type] as? FileAttributeType == .typeRegular
+    else { return nil }
+    return try? Data(contentsOf: destination)
+  }
+  static func registeredAppPath(at destination: URL = target) -> String? {
+    guard let data = readRegisteredData(at: destination),
+      let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? Node,
+      info["Label"] as? String == label,
+      let args = info["ProgramArguments"] as? [String], args.count >= 5
+    else { return nil }
+    return args[4]
+  }
+  static func register(_ candidate: URL, to destination: URL) throws {
     let parent = try installDirectory(candidate.deletingLastPathComponent())
     let app = parent.appendingPathComponent(candidate.lastPathComponent)
     let external = parent.path != "/Applications"
     guard app.resolvingSymlinksInPath().path == app.path,
-      !fm.fileExists(atPath: target.path) || registered
+      !fm.fileExists(atPath: destination.path) || (try? Data(contentsOf: destination)).flatMap({
+        try? PropertyListSerialization.propertyList(from: $0, format: nil) as? Node
+      })?["Label"] as? String == label
     else { throw Problem("请从受信任的安装目录启用登录守护") }
     var uuid = ""
     if external {
@@ -80,10 +123,10 @@ enum Resident {
       "StandardOutPath": "/dev/null",
     ]
     let data = try PropertyListSerialization.data(fromPropertyList: spec, format: .xml, options: 0)
-    try fm.createDirectory(
-      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: target, options: .atomic)
-    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+    try writePlistAtomically(data, to: destination)
+    guard registeredAppPath(at: destination) == app.path else {
+      throw Problem("登录守护写后校验失败")
+    }
   }
   static func disable() throws {
     guard registered else { return }

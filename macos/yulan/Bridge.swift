@@ -79,6 +79,7 @@ extension Session {
         "blocked_reason": blockedReasons[i] ?? "",
         "probe_warning": probeWarnings[i] ?? "",
         "probe_timeouts": probeTimeouts[i] ?? 0,
+        "last_verified_ts": Int(groupLastVerified[i]?.timeIntervalSince1970 ?? 0),
         "occupied_procs": occupiedMap[i] ?? [],
         "tun_scoped": false,
         "measured_country": flowing && !isBlocked ? measured[id]?.v4.country ?? "" : "",
@@ -134,6 +135,25 @@ extension Session {
     } else {
       sharedWarning = ""
     }
+    let updateProxyHint: String = {
+      if plan != nil && live && !pendingFirst && engine.child?.isRunning == true
+        && engine.relay.linePermitted(2) && !directGroups.contains(2) && !blockedGroups.contains(2)
+      {
+        return "稳定器入口 :\(previewPort) (HTTP)"
+      }
+      if isPortMode, let p = profile.primaryUpstreamPort,
+        let hit = upstreams.first(where: { $0.port == p && $0.usable })
+      {
+        return "\(hit.vendor) :\(p) (\(hit.scheme.uppercased()))"
+      }
+      if let hit = upstreams.first(where: { $0.systemProxyTarget && $0.usable }) {
+        return "\(hit.vendor) :\(hit.port) (\(hit.scheme.uppercased()))"
+      }
+      if let obs = observation, obs.guarded, (1024...65535).contains(obs.port) {
+        return "Clash :\(obs.port)"
+      }
+      return ""
+    }()
     return [
       "operating_mode": isPortMode ? "port" : "subscription",
       "controller": controller.dict,
@@ -142,6 +162,11 @@ extension Session {
       "primary_upstream_port": profile.primaryUpstreamPort ?? 0,
       "shared_upstream_warning": sharedWarning,
       "blocked_groups": blockedGroups.sorted(),
+      "legacy_receipt": takeover.isLegacyPending,
+      "pending_update": pendingUpdate.map {
+        ["version": $0.version, "build": $0.build, "previous_version": $0.previousVersion, "installed_at": $0.installedAt] as Node
+      } ?? NSNull(),
+      "update_proxy_hint": updateProxyHint,
       "audit_events": audit.snapshot(limit: 40),
       "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
       "scanning": scanning, "app_scan": scanningDomestic,
@@ -256,11 +281,13 @@ extension Session {
       guard plan == nil, !starting else { throw Problem("请先停止代理再切换工作模式") }
       guard let mode = body["mode"] ?? (q("mode").isEmpty ? nil : q("mode")),
         ["subscription", "port"].contains(mode) else { throw Problem("未知工作模式") }
+      let prevMode: AuditState = isPortMode ? .portMode : .subscriptionMode
+      let nextMode: AuditState = mode == "port" ? .portMode : .subscriptionMode
       var next = profile
       next.operatingMode = mode
       try persist(next)
       countryDraft.removeAll()
-      audit.record(source: .uiButton, action: .modeSwitch, fromState: isPortMode ? "subscription" : "port", toState: mode)
+      audit.record(source: .uiButton, action: .modeSwitch, fromState: prevMode, toState: nextMode)
       if mode == "port" && !snapshot { scanUpstreams() }
       log(mode == "port" ? "已切换至上游本机代理端口模式 · 不改动第三方 VPN" : "已切换至私有订阅引擎模式")
       return ok
@@ -319,15 +346,40 @@ extension Session {
         next.primaryUpstreamPort = (port == 0) ? nil : port
       }
       try persist(next)
-      audit.record(source: .uiButton, action: .upstreamChange, fromState: "idle", toState: "idle", port: port > 0 ? port : nil)
+      audit.record(source: .uiButton, action: .upstreamChange, fromState: .idle, toState: .idle, port: port > 0 ? port : nil)
       log(port == 0 ? "已清除上游端口绑定" : "已绑定上游端口 127.0.0.1:\(port)")
       return ok
     case "/api/draft/cancel":
       guard let id = body["id"] ?? (q("id").isEmpty ? nil : q("id")),
         let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("未知分组") }
       countryDraft[i] = nil
-      audit.record(source: .uiButton, action: .presetDraft, fromState: "draft", toState: "cancelled", lineIndex: i)
+      audit.record(source: .uiButton, action: .presetDraft, fromState: .draft, toState: .cancelled, lineIndex: i)
       log("已取消国家更改，保留原固定节点与基准")
+      return ok
+    case "/api/legacy/restore":
+      guard takeover.pending, takeover.isLegacyPending else {
+        throw Problem("当前没有待处理的旧版接管收据")
+      }
+      guard ask(
+        "恢复旧版接管收据？",
+        "检测到旧版 handoff.json 收据，可能涉及第三方 VPN 隧道。仅在确认你本人要尝试恢复时继续；否则请在原 VPN 客户端中手动检查。")
+      else { return ok }
+      try takeover.restoreLegacyReceipt(userAuthorized: true)
+      audit.record(source: .uiButton, action: .legacyRestorePrompt, fromState: .recovery, toState: .idle)
+      log("已按用户授权处理旧版收据，请核对原 VPN 客户端状态")
+      return ok
+    case "/api/update/rollback":
+      guard MacUpdate.loadPending(in: directory) != nil else {
+        throw Problem("没有待切换的新版更新记录")
+      }
+      guard ask(
+        "撤销待切换的更新？",
+        "将恢复登录守护到更新前配置，当前运行版本不受影响。")
+      else { return ok }
+      try MacUpdate.rollbackPending(in: directory)
+      pendingUpdate = nil
+      audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .idle)
+      log("已撤销待切换更新，保留当前版本")
       return ok
     case "/api/group/recover":
       guard let id = body["id"] ?? (q("id").isEmpty ? nil : q("id")),
@@ -364,7 +416,7 @@ extension Session {
       try setEnabled(value == "1", localOnly: body["mode"] == "local")
       return ok
     case "/api/tun":
-      audit.record(source: .uiButton, action: .thirdPartyWriteBlocked, fromState: stateToken, toState: stateToken)
+      audit.record(source: .uiButton, action: .thirdPartyWriteBlocked, fromState: auditState, toState: auditState, errorCode: .thirdPartyBlocked)
       throw Problem("已禁用修改第三方 VPN 的 TUN 开关，请在原客户端自行操作")
     case "/api/external/recover":
       guard let i = Int(q("index")) else { throw Problem("未知分组") }
@@ -415,6 +467,10 @@ extension Session {
       nextExternal = .now
       return ok
     case "/api/probe":
+      if plan != nil && live && !pendingFirst {
+        verifyLivePerGroup()
+        return ok
+      }
       if observation?.guarded == true {
         guard !externalChecking else { throw Problem("正在核验") }
         externalCheck()
@@ -439,12 +495,18 @@ extension Session {
       sourceIDs.swapAt(0,1)
       sourceIssue.swapAt(0,1)
       catalogs = Self.swappedCatalogs(catalogs)
+      countryDraft.removeAll()
+      audit.record(source: .uiButton, action: .promote, fromState: auditState, toState: auditState)
       log("已交换主备订阅，原固定节点和出口基准保持不变")
       return ok
     case "/api/settings/set":
       if snapshot && q("dual_vpn_channels").isEmpty { throw Problem("只读预览") }
       if ["0", "1"].contains(q("dual_vpn_channels")) {
         guard !starting, !hotBusy, !scanning else { throw Problem("请等待操作完成") }
+        let oldSourceIDs = sourceIDs
+        let oldCatalogs = catalogs
+        let oldSourceURLs = sourceURLs
+        let oldDraft = countryDraft
         var next = profile
         next.dual = q("dual_vpn_channels") == "1"
         if next.dual == true && catalogs[1].isEmpty && sourceIDs[1].isEmpty && next.sources?["1"] == nil,
@@ -453,31 +515,46 @@ extension Session {
           refs["1"] = item.id
           next.sources = refs
         }
+        var clearDuplicateSlot1 = false
         if next.dual == true && !sourceIDs[0].isEmpty && sourceIDs[0] == sourceIDs[1] {
           next.sources?.removeValue(forKey: "1")
-          sourceIDs[1] = ""
-          catalogs[1] = [:]
-          sourceURLs[1] = nil
+          clearDuplicateSlot1 = true
         }
+        var affectedLines = [Int]()
         if next.dual != true {
-          let affected = (0..<3).filter { next.pins[$0]?.name.hasPrefix("2 · ") == true }
-          if !affected.isEmpty {
+          affectedLines = (0..<3).filter { next.pins[$0]?.name.hasPrefix("2 · ") == true }
+          if !affectedLines.isEmpty {
             guard plan == nil else { throw Problem("请先将使用备用订阅的组手动切到主通道，再关闭双通道") }
-            let names = affected.map { labels[$0] }.joined(separator: "、")
-            guard ask("只保留主通道？", names + "仍在使用备用订阅。将清除这些组的节点选择，保留国家和基准。请在主通道重新选节点，期间禁止启动。") else {
+            let names = affectedLines.map { labels[$0] }.joined(separator: "、")
+            guard confirmPrompt("只保留主通道？", names + "仍在使用备用订阅。将清除这些组的节点选择，保留国家和基准。请在主通道重新选节点，期间禁止启动。") else {
               throw Problem("已保留双通道")
             }
           }
-          for i in affected {
+          for i in affectedLines {
             next.pins[i] = nil
             next.manualRebind?[groups[i]] = nil
           }
         }
-        try persist(next)
+        do {
+          try persist(next)
+        } catch {
+          sourceIDs = oldSourceIDs
+          catalogs = oldCatalogs
+          sourceURLs = oldSourceURLs
+          countryDraft = oldDraft
+          throw error
+        }
+        if clearDuplicateSlot1 {
+          sourceIDs[1] = ""
+          catalogs[1] = [:]
+          sourceURLs[1] = nil
+        }
+        for i in affectedLines { countryDraft[i] = nil }
         if next.dual == true, catalogs[1].isEmpty, let id = next.sources?["1"],
           let spare = sources.first(where:{ $0.id == id }), plan == nil {
           load(spare,1)
         }
+        audit.record(source: .uiButton, action: .dualToggle, fromState: auditState, toState: auditState)
         log(next.dual == true ? "双通道已开启 · 不自动切换" : "单通道已开启")
       } else if ["dark", "light"].contains(q("theme")) {
         var next = profile
@@ -505,6 +582,9 @@ extension Session {
     }
     guard plan == nil, !starting else { throw Problem("请先停止本地入口再编辑") }
     startError = nil
+    let oldMeasured = measured
+    let oldDraft = countryDraft
+    let oldTrials = trials
     var next = profile
     switch parts.path {
     case "/api/domestic/scan":
@@ -590,13 +670,13 @@ extension Session {
       // Store as a draft until a valid same-country node is chosen, preserving the original pin & baseline.
       if let previous = lock(i), previous == country {
         countryDraft[i] = nil
-        audit.record(source: .uiButton, action: .presetDraft, fromState: "draft", toState: "idle", lineIndex: i)
+        audit.record(source: .uiButton, action: .presetDraft, fromState: .draft, toState: .idle, lineIndex: i)
         log("已取消国家更改，保留原预设")
         return ok
       }
       if profile.pins[i] != nil {
         countryDraft[i] = country
-        audit.record(source: .uiButton, action: .presetDraft, fromState: "idle", toState: "draft", lineIndex: i)
+        audit.record(source: .uiButton, action: .presetDraft, fromState: .idle, toState: .draft, lineIndex: i)
         log("已选择预设国家「" + Market.label(country) + "」草稿 · 请选择同国节点后生效（原绑定暂保留）")
         return ok
       }
@@ -604,8 +684,8 @@ extension Session {
       locks[id] = country
       next.countries = locks
       countryDraft[i] = nil
-      try persist(next)
-      audit.record(source: .uiButton, action: .presetSave, fromState: "idle", toState: "idle", lineIndex: i)
+      do { try persist(next) } catch { countryDraft = oldDraft; throw error }
+      audit.record(source: .uiButton, action: .presetSave, fromState: .idle, toState: .idle, lineIndex: i)
       log("已锁定" + Market.label(country) + " · 请手动选择同地区节点，现网未变")
       return ok
     case "/api/clear-pin":
@@ -613,8 +693,8 @@ extension Session {
       countryDraft[i] = nil
       next.pins[i] = nil
       next.countries?.removeValue(forKey: groups[i])
-      try persist(next)
-      audit.record(source: .uiButton, action: .presetSave, fromState: "idle", toState: "idle", lineIndex: i)
+      do { try persist(next) } catch { countryDraft = oldDraft; throw error }
+      audit.record(source: .uiButton, action: .presetSave, fromState: .idle, toState: .idle, lineIndex: i)
       log("已清除独立预设 · 当前分流未变")
       return ok
     case "/api/import", "/api/discover", "/api/sources/refresh":
@@ -655,13 +735,16 @@ extension Session {
         locks[groups[i]] = country
         next.countries = locks
         let pin = try Binding(name, node)
-        if let old = next.pins[i], old.name == name, old != pin,
-          !ask(
+        if let old = next.pins[i], old.name == name, old != pin {
+          guard confirmPrompt(
             "同名节点的地址或身份已改变，确认重新绑定？",
             labels[i] + "\n" + name + "\n身份摘要 " + String(pin.identity.prefix(16))
               + "\n不会修改第三方 VPN 正在使用的节点。独立入口将核验 IPv4 地区及原出口基准。")
-        {
-          throw Problem("已取消，保留原绑定")
+          else {
+            throw Problem("已取消，保留原绑定")
+          }
+          // Invalidate cached trial result when node identity changes under the same name.
+          trials[name] = nil
         }
         if next.pins[i] != pin && !next.expected.isEmpty {
           var pending = next.manualRebind ?? [:]
@@ -678,17 +761,35 @@ extension Session {
       }
       measured = [:]
     case "/api/peer":
-      let watching = observation?.tun == true
-      guard watching || !enabled.isEmpty else { throw Problem("请先选择固定节点") }
+      let externalMode = (!isPortMode && plan == nil && observation?.tun == true)
+      let upstreamMode = isPortMode
+      let requiredKeys: Set<String>
+      let titleText: String
+      let currentMap: [String: ExitPair]
+      if externalMode {
+        requiredKeys = Set(groups)
+        titleText = "多设备核对 · 外部 Clash 只读基准"
+        currentMap = next.externalBaseline ?? [:]
+      } else if upstreamMode {
+        guard !enabled.isEmpty else { throw Problem("请先绑定可用的本机上游端口") }
+        requiredKeys = enabled
+        titleText = "多设备核对 · 上游端口基准"
+        currentMap = (next.upstreamBaseline ?? [:]).filter { requiredKeys.contains($0.key) }
+      } else {
+        guard !enabled.isEmpty else { throw Problem("请先选择固定节点") }
+        requiredKeys = enabled
+        titleText = "多设备核对 · 私有订阅独立基准"
+        currentMap = next.independent.expected
+      }
       let panel = NSAlert()
-      panel.messageText = "多设备共用预期出口"
-      panel.informativeText = "仅在可信设备之间人工比对。下方是当前基准，可粘贴另一台设备已确认的 IPv4  JSON。不会自动联网同步。"
+      panel.messageText = titleText
+      panel.informativeText = "三类基准（独立订阅 / 上游端口 / 外部只读）严格隔离，互不混用。可粘贴另一台设备已确认的 IPv4 JSON 进行核对，不会自动联网同步。"
       let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 430, height: 168))
       let view = NSTextView(frame: scroll.bounds)
       view.isRichText = false
       view.isAutomaticQuoteSubstitutionEnabled = false
       view.string = String(
-        decoding: try JSONEncoder().encode(watching ? next.externalBaseline ?? [:] : next.expected),
+        decoding: try JSONEncoder().encode(currentMap),
         as: UTF8.self)
       scroll.documentView = view
       scroll.hasVerticalScroller = true
@@ -696,23 +797,30 @@ extension Session {
       panel.addButton(withTitle: "取消")
       panel.addButton(withTitle: "核对")
       guard panel.runModal() == .alertSecondButtonReturn else { return ok }
-      let imported = try parsePeer(Data(view.string.utf8), watching ? Set(groups) : enabled)
-      if watching {
+      let imported = try parsePeer(Data(view.string.utf8), requiredKeys)
+      if externalMode {
         guard external.count == 4 else { throw Problem("请先核验本机四组出口") }
         let differences = groups.indices.filter { imported[groups[$0]] != external[groups[$0]] }.map
         { labels[$0] }
         let result = NSAlert()
         result.messageText = differences.isEmpty ? "与本机四组实测一致" : "与本机实测不同"
-        result.informativeText = differences.joined(separator: "、") + "\n本机基准保持不变。"
+        result.informativeText = differences.joined(separator: "、") + "\n仅比对外部只读基准，不会修改第三方 VPN 或其他模式基准。"
         result.runModal()
         return ok
       }
       let details = groups.indices.compactMap { i in
         imported[groups[i]].map { labels[i] + "\n" + $0.display }
       }.joined(separator: "\n")
-      guard ask("替换本机预期出口？", details) else { return ok }
-      next.manualRebind = nil
-      next.expected = imported
+      if upstreamMode {
+        guard confirmPrompt("替换上游端口模式的预期出口基准？", details + "\n仅影响上游端口模式。") else { return ok }
+        var map = next.upstreamBaseline ?? [:]
+        for (k, v) in imported { map[k] = v }
+        next.upstreamBaseline = map
+      } else {
+        guard confirmPrompt("替换私有订阅模式的预期出口基准？", details + "\n仅影响私有订阅模式。") else { return ok }
+        next.manualRebind = nil
+        next.expected = imported
+      }
       measured = [:]
     case "/api/unlock":
       guard ask("清除全部预期出口？", "仅清除锁定基准。下次需重新确认全部通道，不会自动放行。") else { return ok }
@@ -744,7 +852,14 @@ extension Session {
       }
     default: throw Problem("当前 Mac 预览版不支持此操作")
     }
-    try persist(next)
+    do {
+      try persist(next)
+    } catch {
+      measured = oldMeasured
+      countryDraft = oldDraft
+      trials = oldTrials
+      throw error
+    }
     log("独立入口预设已保存 · 当前网络未变")
     return ok
   }

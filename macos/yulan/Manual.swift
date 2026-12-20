@@ -92,15 +92,15 @@ extension Session {
       } else {
         guard !blockedGroups.contains(i) else { throw Problem("本组因出口异常已阻断，请先点击「恢复本组」核验") }
         guard activeBaseline(id) == measured[id], measured[id] != nil,
-          Date().timeIntervalSince(updated) < 90 else { throw Problem("原固定出口尚未复核") }
+          Date().timeIntervalSince(groupLastVerified[i] ?? updated) < 90 else { throw Problem("原固定出口尚未复核") }
       }
       guard stamp == epoch, maySwitch, !hotBusy else { throw Problem("网络状态已改变") }
-      try checkEnvironment(previewCore,verifySignature:false,owned:true)
+      try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
       try engine.relay.setDirect(value,line:i)
       if value { directGroups.insert(i) } else { directGroups.remove(i) }
       audit.record(
         source: .uiButton, action: .manualDirect,
-        fromState: value ? "proxied" : "direct", toState: value ? "direct" : "proxied",
+        fromState: value ? .proxied : .direct, toState: value ? .direct : .proxied,
         lineIndex: i)
       writeHealth()
       log(labels[i] + (value ? " · 已手动直连" : " · 已恢复固定代理"))
@@ -142,7 +142,7 @@ extension Session {
     DispatchQueue.global(qos:.userInitiated).async {
       let spare = Engine()
       let result = Result { () throws -> (Plan, ExitPair) in
-        try checkEnvironment(previewCore, owned:own)
+        try checkEnvironment(previewCore, owned: own, allowLocalOnly: !own)
         var endpoint = raw
         if !Observation.publicEndpoint(host) {
           endpoint["server"] = try Observation.upstreamIPv4(host)
@@ -176,7 +176,7 @@ extension Session {
                   self.takeover.pending == own, self.hotBusy,
                   let original = self.nodes[name], try Binding(name,original) == binding
                 else { throw Problem("复核不一致或入口已关闭") }
-                try checkEnvironment(previewCore,verifySignature:false,owned:own)
+                try checkEnvironment(previewCore, verifySignature: false, owned: own, allowLocalOnly: !own)
                 if changingCountry { try self.requireClosed(i) }
                 var next = self.profile
                 next.pins[i] = binding
@@ -195,18 +195,25 @@ extension Session {
                 let retired = self.replacements.updateValue((spare,candidate),forKey:i)
                 self.epoch = UUID()
                 self.checking = false
+                self.probeTokens.removeValue(forKey: i)
                 self.countryDraft[i] = nil
                 self.blockedGroups.remove(i)
+                self.blockedReasons.removeValue(forKey: i)
+                self.driftCandidates.removeValue(forKey: i)
                 self.probeTimeouts[i] = nil
                 self.probeWarnings[i] = nil
                 _ = self.engine.relay.setBlocked(false, line: i)
+                _ = self.engine.relay.renewLine(i, for: 90)
+                self.groupLastVerified[i] = Date()
+                self.updated = Date()
                 self.measured[id] = sample
                 self.hotBusy = false
+                let activeState: AuditState = self.takeover.pending ? .owned : .localActive
                 self.audit.record(
                   source: .uiButton, action: .presetSave,
-                  fromState: "active", toState: "active", lineIndex: i)
+                  fromState: activeState, toState: activeState, lineIndex: i)
                 self.log(labels[i] + " · 已切换并锁定新 IPv4，仅本组重连")
-                self.verify()
+                self.verifyLivePerGroup(targets: [i])
                 if let retired { DispatchQueue.global().async { retired.0.stop() } }
               } catch { self.cancelSwitch(error, spare) }
             }

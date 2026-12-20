@@ -14,6 +14,10 @@ servers.each_with_index.map{|server,i| Thread.new {
        break if line.strip.empty?
      end
      if first.to_s.start_with?("CONNECT ")
+       if first.to_s.include?("example.invalid:0 ")
+         client.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+         next
+       end
        client.write("HTTP/1.1 200 Connection established\r\n\r\n")
        while line=client.gets
          break if line.strip.empty?
