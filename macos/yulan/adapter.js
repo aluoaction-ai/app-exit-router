@@ -74,10 +74,36 @@ function installMacAdapter() {
     .mac-report:empty,.mac-tun-bar [hidden]{display:none!important}
     .mac-tun-bar,.mac-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
     .mac-tun-bar {font-size:12px;color:var(--text-2)}
-    .mac-actions {margin-top:2px}
+    .mac-actions[hidden] {display:none!important}
+    .route-card {container-type:inline-size}
+    .mac-node-tools {
+      display:flex;flex:none;align-items:stretch;height:32px;overflow:hidden;
+      background:var(--surface);border:1px solid var(--border-strong);
+      border-radius:8.5px;box-shadow:var(--shadow-btn)
+    }
+    .mac-node-tools .btn {
+      display:inline-flex!important;height:100%;padding:0 8px;gap:4px;
+      font-size:12px;border:0;border-radius:0;box-shadow:none;background:transparent;
+      color:var(--text);transition:background-color .14s ease
+    }
+    .mac-node-tools .btn+.btn {border-left:1px solid var(--border)}
+    .mac-node-tools .btn:enabled:hover {color:var(--blue-text);background:var(--blue-tint)}
+    .mac-node-tools .btn:enabled:active {background:var(--blue-tint-hover);transform:none}
+    .mac-node-tools .btn:focus-visible {outline:2px solid var(--blue);outline-offset:-2px}
+    @container (max-width:330px) {
+      .rc-top {min-height:58px}
+      .rc-top-right {flex-direction:column;align-items:stretch;gap:4px}
+      .rc-top-right .latency-pill {justify-content:center}
+      .mac-node-tools .btn {padding:0 6px}
+      .mac-node-tools .btn svg {display:none}
+    }
     .mac-actions button:not([hidden]) {display:inline-flex!important}
     .mac-actions .mac-reset {margin-left:auto;color:var(--text-2)}
-    .mac-actions .mac-reset:hover {color:var(--blue)}
+    .inline-field-label .mac-reset:not([hidden]) {
+      display:inline-flex!important;margin-left:auto;height:18px;padding:0 1px;
+      background:transparent;border:0;box-shadow:none;color:var(--text-2);font-weight:500
+    }
+    .route-card .mac-reset:enabled:hover {color:var(--blue)}
     .route-card .country-row .flag svg {display:block}
     .route-card .country-row .flag:empty {display:none}
   `;
@@ -230,8 +256,12 @@ function installMacAdapter() {
   }
   function fieldLabel(field,text,mark){
     const label=field.querySelector('.inline-field-label');
-    const tag=document.createElement('span');tag.className='mac-mark';tag.textContent=mark;
-    label.replaceChildren(text,tag);
+    let tag=label.querySelector('.mac-mark');
+    if(!tag){
+      tag=document.createElement('span');tag.className='mac-mark';
+      label.replaceChildren(text,tag);
+    }else if(label.firstChild.nodeValue!==text)label.firstChild.nodeValue=text;
+    tag.textContent=mark;
   }
   const title = el('routeSummary').parentElement;
   title.querySelector('h2').textContent='出口线路';
@@ -485,7 +515,7 @@ function installMacAdapter() {
       control.textContent=line.tun_enabled?'阻断本组 TUN':'恢复本组 TUN';
       control.title=line.tun_hint||'';
       control.onclick=()=>saveLine(line.id,'tun',{id:line.id,enable:line.tun_enabled?'0':'1'},'已更新本组 TUN');
-      const clear=card.querySelector('.rc-controls button');
+      const clear=card.querySelector('.rc-controls button:not(.mac-country-test)');
       if(clear){
         clear.style.setProperty('display',d.active?'inline-flex':'none','important');
         clear.disabled=busy||!d.active||!line.can_clear;
@@ -537,11 +567,18 @@ function installMacAdapter() {
       let test=card.querySelector('.mac-country-test');
       if(!test){
         test=button('',null);test.classList.add('mac-country-test');
-        test.style.setProperty('display','inline-flex','important');
-        tun.prepend(test);
+        const tools=document.createElement('div');
+        tools.className='mac-node-tools';
+        tools.setAttribute('role','group');
+        tools.setAttribute('aria-label',line.name+'节点工具');
+        test.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span></span>';
+        test.setAttribute('aria-label',line.name+'测试同国节点');
+        sel.after(tools);
+        tools.append(test);
+        if(clear)tools.append(clear);
       }
       test.disabled=!!(busy||d.testing_country||!options.length||d.recovery);
-      test.textContent=d.testing_country?'检测中…':'测同国';
+      test.querySelector('span').textContent=d.testing_country?'检测中':'测同国';
       test.title='通过所选通道逐个核验 IPv4。耗时包含 HTTPS 请求，结果保留 5 分钟。不会切换固定节点。';
       test.onclick=()=>action('test-country?'+new URLSearchParams({id:line.id,slot:d.dual?slot:1}));
       const tested=n=>d.trial_results?.[n]?' · '+d.trial_results[n].replace('两次一致 · ',''):'';
@@ -573,9 +610,12 @@ function installMacAdapter() {
       report.textContent=showIP&&!direct?(
         live?'Clash · '+line.clash_sample+'\n基准 · '+line.clash_expected:
         (d.active?'实测 · '+line.actual+'\n':'')+'基准 · '+line.expected):'';
-      let reset=tun.querySelector('.mac-reset');
-      if(!reset){reset=button('',null);reset.classList.add('mac-reset');tun.append(reset);}
+      let reset=card.querySelector('.mac-reset');
+      if(!reset){reset=button('',null);reset.classList.add('mac-reset');}
+      const resetRow=blocked||!control.hidden?tun:fields[1].querySelector('.inline-field-label');
+      if(reset.parentElement!==resetRow)resetRow.append(reset);
       reset.hidden=!!d.active||(!blocked&&!line.preset&&!line.country);
+      tun.hidden=control.hidden&&(reset.hidden||resetRow!==tun);
       reset.textContent=blocked?'恢复固定节点':'清除预设';
       reset.disabled=busy||(blocked&&(!d.armed||d.sampling));
       reset.onclick=()=>action(blocked?'external/recover?index='+i:'clear-pin?group='+encodeURIComponent(line.id));

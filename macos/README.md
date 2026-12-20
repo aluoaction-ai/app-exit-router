@@ -2,6 +2,16 @@
 
 适用 Apple Silicon，部署目标为 macOS 13 及以上。实测环境为 macOS 27.3 arm64 和 Mihomo 1.19.25。应用使用 Swift、AppKit 和 Network.framework，独立入口采用三组固定节点。未单列的应用跟随浏览器，旧版第四组仅用于兼容配置和监控现有 Clash 策略。
 
+## macOS 1.10.5-preview.2
+
+- 三组线路的节点框、「测同国」和「清卡顿」排在同一行。窄窗口保留文字，收起按钮图标。待启动时可在节点标题右侧清除预设。
+- 使用模拟数据预览单通道卡片。双通道深色窄窗口可在输出路径前追加 `--dual --narrow --example-dark`。
+
+```bash
+bash macos/preview.sh
+macos/out/RouterPreview12.app/Contents/MacOS/IPExitStabilizer --snapshot --fixture --interaction-check --example-active --cards-only "$PWD/macos/out/cards.png"
+```
+
 ## macOS 1.10.5-preview.1
 
 - 线路卡片显示当前实测地区。Clash 接管时，国家菜单标为「预设国家」。IP 和 ASN 默认收起，点「查看地址」展开。

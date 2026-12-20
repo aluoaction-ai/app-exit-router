@@ -5,7 +5,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
 {
   let session = Session()
   let window = NSWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 1320, height: 950),
+    contentRect: NSRect(x: 0, y: 0, width: snapshot && CommandLine.arguments.contains("--narrow") ? 980 : 1320, height: 950),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   var downloading = false
   var offered: MacUpdate?
@@ -268,7 +268,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           guard !self.window.isVisible, self.item.button?.toolTip == warning else { exit(7) }
         }
         print("PASS background warnings leave the window hidden")
-        self.web.callAsyncJavaScript(Self.interaction, arguments: ["exampleClash":CommandLine.arguments.contains("--example-clash")], in: nil, in: .page) {
+        self.web.callAsyncJavaScript(Self.interaction, arguments: [
+          "exampleClash":CommandLine.arguments.contains("--example-clash"),
+          "exampleActive":CommandLine.arguments.contains("--example-active"),
+          "exampleDark":CommandLine.arguments.contains("--example-dark")
+        ], in: nil, in: .page) {
           outcome in
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
@@ -407,9 +411,14 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     const loaded=await (await request('/api/fixture/reopen')).json();
     await refresh();
     assert(loaded.ok&&!latestStatus.local_apps[0].enabled&&latestStatus.route_lines.every((l,i)=>l.preset&&l.country==='JP'&&cards[i].querySelector('.card-node-sel').value===l.node),'reload');
-    const sent=[];
+    assert(cards.every(card=>card.querySelector('.mac-reset').offsetWidth&&!card.querySelector('.mac-actions').offsetHeight),'compact presets');
+    const sent=[],countryTests=[];
     let blockedCountry=true;
     request=async(url,opts={})=>{
+      if(url.startsWith('/api/test-country?')){
+        countryTests.push(new URLSearchParams(url.split('?')[1]));
+        return {ok:true,json:async()=>({ok:true})};
+      }
       if(['/api/select','/api/clear-stall','/api/route-lines'].includes(url)){
         sent.push([url,JSON.parse(opts.body)]);
         return {ok:true,json:async()=>({ok:true})};
@@ -423,11 +432,22 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     };
     await refresh();
     const first=cards[0],menu=first.querySelector('.card-node-sel'),large=first.querySelector('.card-country-sel');
-    const clear=first.querySelector('.rc-controls button');
+    const clear=first.querySelector('.rc-controls button:not(.mac-country-test)');
+    for(const card of cards){
+      const row=card.querySelector('.rc-controls'),tools=row.querySelector('.mac-node-tools');
+      const buttons=tools.querySelectorAll('button');
+      assert(buttons.length===2&&[...buttons,tools].every(b=>b.offsetWidth&&b.scrollWidth<=b.clientWidth+1),'tool clipping');
+      assert(row.scrollWidth<=row.clientWidth+1&&card.querySelector('.mac-actions').offsetHeight===0,'empty tool row');
+      const sel=row.querySelector('select').getBoundingClientRect(),pair=tools.getBoundingClientRect();
+      assert(sel.top===pair.top&&sel.height===pair.height&&sel.right<pair.left,'node layout');
+    }
     const bypass=first.querySelector('.rc-top-right button');
     assert(first.querySelector('.mac-country-test')?.offsetWidth&&!first.querySelector('.mac-country-test').disabled,'country test button');
     assert(bypass&&!bypass.disabled&&bypass.offsetWidth&&bypass.textContent==='断开代理','independent switch');
     assert(clear&&clear.offsetWidth&&!clear.disabled&&large.disabled&&!menu.disabled,'live controls');
+    first.querySelector('.mac-country-test').click();
+    await until(()=>countryTests.length===1);
+    assert(countryTests[0].get('id')===latestStatus.route_lines[0].id&&sent.length===0,'scoped country test');
     clear.click();await until(()=>sent.length===1&&!menu.disabled);
     assert(sent[0][0]==='/api/clear-stall'&&sent[0][1].id===latestStatus.route_lines[0].id,'scoped clear');
     const alt=[...menu.options].find(o=>o.value&&o.value!==menu.value);
@@ -441,7 +461,33 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     bypass.click();await until(()=>sent.length===4);
     assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
     request=original;await refresh();
-    if(exampleClash){
+    if(exampleActive){
+      request=async(url,opts={})=>{
+        const response=await original(url,opts);
+        if(url!=='/api/status')return response;
+        const data=await response.json();
+        if(exampleDark)data.settings.theme='dark';
+        Object.assign(data,{active:true,owned:true,paused:false,clash_tun:false,watching:true,supervised:true,
+          reason:'稳定器接管中 · 模拟数据',port_alive:true});
+        data.route_lines.forEach(l=>{
+          const node=l.node.slice(0,4)+'日本 03 · 东京专线';
+          Object.assign(l,{can_switch:true,can_clear:true,can_country:false,measured_country:'JP',ok:true,
+            options:[node,...l.options],node});
+        });
+        return {ok:true,json:async()=>data};
+      };
+      await refresh();
+      // The hidden snapshot window may suspend CSS transitions mid-theme.
+      document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();});
+      if(exampleDark)assert(document.documentElement.dataset.theme==='dark','dark mode');
+      for(const card of cards){
+        const test=card.querySelector('.mac-country-test'),clear=card.querySelector('.mac-node-tools .btn:last-child');
+        assert(getComputedStyle(test).color===getComputedStyle(clear).color&&getComputedStyle(test).opacity==='1','tool contrast');
+      }
+      const rows=cards.map(card=>card.querySelector('.rc-controls').getBoundingClientRect());
+      assert(rows.every(r=>Math.abs(r.top-rows[0].top)<1),'uneven node rows');
+      assert(cards.every(card=>!card.querySelector('.mac-country-test').disabled),'inactive test');
+    }else if(exampleClash){
       request=async(url,opts={})=>{
         const response=await original(url,opts);
         if(url!=='/api/status')return response;
@@ -461,10 +507,16 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     """
   func capture() {
     self.web.evaluateJavaScript(
-      "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length]"
+      "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length, document.getElementById('routesGrid').getBoundingClientRect().top, document.getElementById('routesGrid').getBoundingClientRect().bottom]"
     ) { result, error in
       print(result ?? "UI error")
-      self.web.takeSnapshot(with: nil) { image, _ in
+      let config = WKSnapshotConfiguration()
+      if CommandLine.arguments.contains("--cards-only"), let values = result as? [Any],
+        values.count == 10, let top = values[8] as? CGFloat, let bottom = values[9] as? CGFloat {
+        config.rect = CGRect(x: 0, y: floor(top)-7, width: self.web.bounds.width,
+          height: ceil(bottom)-floor(top)+18).intersection(self.web.bounds)
+      }
+      self.web.takeSnapshot(with: config) { image, _ in
         guard let data = image?.tiffRepresentation,
           let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
         else { exit(2) }
