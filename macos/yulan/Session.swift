@@ -69,6 +69,15 @@ final class Session {
     args == ["--takeover-japan-once"]
       || args == ["--background", "--supervised", "--takeover-japan-once"]
   }
+  var savedOnce = false
+  var acceptanceUntil: ContinuousClock.Instant?
+  var priorMatches: Bool {
+    guard let baseline=profile.externalBaseline else {return false}
+    return groups.prefix(3).allSatisfy { profile.expected[$0] != nil && profile.expected[$0] == baseline[$0] }
+  }
+  static func canRollback(transition:Bool,acceptance:ContinuousClock.Instant?,sameExit:Bool) -> Bool {
+    transition || (acceptance.map { ContinuousClock.now < $0 } ?? false) || sameExit
+  }
   var japanDeadline: ContinuousClock.Instant?
   var independentVerified: Bool {
     takeover.pending && directGroups.isEmpty && live && !pendingFirst && engine.relay.flowing
@@ -99,7 +108,12 @@ final class Session {
       failStart("原线路 IPv4 核验未通过，未切换网络")
       return
     }
-    do { _ = try handle("/api/toggle", ["mode": "japan", "enable": "1"]) }
+    do {
+      if savedOnce {
+        try validateSelectedJapan()
+        try setEnabled(true)
+      } else { _ = try handle("/api/toggle", ["mode": "japan", "enable": "1"]) }
+    }
     catch { failStart((error as? Problem)?.errorDescription ?? "日本接管未完成") }
   }
   var startRequested = false, startLocal = false
@@ -215,10 +229,14 @@ final class Session {
   }
   func stop(_ why: String) {
     defer { writeHealth() }
-    if starting { startError = why }
+    if starting || takeover.pending { startError = why }
     startRequested = false
     firstSample = [:]
-    let rollback = handoff != nil && takeover.pending && (!live || pendingFirst)
+    // Revert a failed handoff. Once accepted, never silently send a protected
+    // group back to an old tunnel in a different country.
+    let rollback = handoff != nil && takeover.pending &&
+      Self.canRollback(transition:!live || pendingFirst, acceptance:acceptanceUntil, sameExit:priorMatches)
+    acceptanceUntil = nil
     handoff = nil
     epoch = UUID()
     live = false
@@ -245,6 +263,11 @@ final class Session {
   }
   func tick() {
     if installing { return }
+    if savedOnce && takeover.pending && fm.fileExists(atPath:directory.appendingPathComponent("jp3.rollback").path) {
+      releaseNetwork()
+      savedOnce=false
+      return
+    }
     if startRequested {
       resumeStart()
       return
@@ -371,11 +394,12 @@ final class Session {
     let overrides = replacements.mapValues { $0.1 }
     let own = takeover.pending
     let staging = handoff != nil && !own
+    let retry = live && !pendingFirst
     if !live { log("正在启动 · 自动检查已选线路") }
     DispatchQueue.global().async { [weak self] in
       let result = Result {
         if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
-        let sample = try probe(plan, ids, overrides: overrides)
+        let sample = try probe(plan, ids, overrides: overrides, retryTransport:retry)
         if staging {
           let repeatSample = try probe(plan,ids,overrides:overrides)
           guard matches(sample,repeatSample,ids) else {
@@ -489,6 +513,7 @@ final class Session {
       self.stop("验证已过期 · 入口已停止")
       return
     }
+    if pendingFirst && takeover.pending { acceptanceUntil = ContinuousClock.now.advanced(by:.seconds(90)) }
     self.pendingFirst = false
     self.updated = Date()
     self.checking = false
@@ -531,12 +556,12 @@ final class Session {
   func writeHealth() {
     guard watcher != nil, !snapshot, !damaged, fm.fileExists(atPath: file.path) else { return }
     let report: Node = [
-      "pid": ProcessInfo.processInfo.processIdentifier, "supervised": Resident.managed,
+      "discovery":scanning,"apps":scanningDomestic,"pathReady":path != nil,"observing":sampling,"savedOnce":savedOnce, "activating":starting, "pid": ProcessInfo.processInfo.processIdentifier, "supervised": Resident.managed,
       "watching": watcher?.watching == true, "version": MacUpdate.current,
       "heartbeat": Int(Date().timeIntervalSince1970),
       "owned": takeover.pending, "independentVerified": independentVerified,
       "independentCheck": independentVerified ? Int(updated.timeIntervalSince1970) : 0,
-      "startFailed": startError != nil, "waitingJapan": japanDeadline != nil,
+      "startFailed": startError != nil, "failedClosed": takeover.pending && plan == nil, "waitingJapan": japanDeadline != nil,
       "periodic": autoProbe, "armed": armed, "rounds": rounds, "sampling": externalChecking,
       "verified": external.count == 4 && profile.externalBaseline == external && alert == nil,
       "matched": groups.filter {
@@ -686,5 +711,50 @@ final class Session {
         }
       }
     }
+  }
+}
+
+extension Session {
+  static let ticketName = "once.jp3"
+  var ticket: URL { directory.appendingPathComponent(Self.ticketName) }
+  func validateSelectedJapan() throws {
+    let pool = nodes
+    let ids = Set(groups.prefix(3))
+    guard profile.dual == false, !damaged, !takeover.pending,
+      sources.contains(where:{ $0.id == sourceIDs[0] }),
+      sourceIDs[0] == profile.sources?["0"], let binding = profile.pins[0],
+      Market.code(binding.name) == "JP",
+      profile.pins.prefix(3).allSatisfy({ $0 == binding }),
+      let expected = profile.expected[groups[0]], expected.v4.country == "JP",
+      ids.allSatisfy({ profile.countries?[$0] == "JP" && profile.expected[$0] == expected }),
+      profile.manualRebind?.isEmpty != false, enabled == ids,
+      case .verge = try validatedVPN(VPNInventory.read(), VPNInventory.routes())
+    else { throw Problem("订阅、线路或原网络有变化，取消接管") }
+    _ = try profile.independent.validate(pool)
+    guard let prefs = SCPreferencesCreate(nil,"Proxy read-only check" as CFString,nil),
+      let set = SCNetworkSetCopyCurrent(prefs), let services = SCNetworkSetCopyServices(set) as? [SCNetworkService] else {throw Problem("无法检查服务")}
+    var count=0
+    for svc in services where SCNetworkServiceGetEnabled(svc) {
+      guard let iface=SCNetworkServiceGetInterface(svc),
+        let name=SCNetworkInterfaceGetBSDName(iface) as String?,name.hasPrefix("en") else {continue}
+      guard let proto=SCNetworkServiceCopyProtocol(svc,kSCNetworkProtocolTypeProxies),
+        SCNetworkProtocolGetEnabled(proto) else { throw Problem("系统代理不可用") }
+      let original=SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
+      let owned=try ProxyReceipt.pointingHere(original,vergePort:observation?.port)
+      let old=original.filter {ProxyReceipt.keys.contains($0.key)}
+      let restored=try ProxyReceipt.restoring(owned,old,vergePort:observation?.port)
+      guard NSDictionary(dictionary:original).isEqual(to:restored) else {throw Problem("还原模拟失败")}
+      count+=1
+    }
+    guard count>0 else {throw Problem("无可用网络服务")}
+  }
+  func claimSavedOnce() -> Bool {
+    guard CommandLine.arguments.dropFirst().elementsEqual(["--background","--supervised","--saved-jp-once"]),
+      let attrs=try? fm.attributesOfItem(atPath:ticket.path),
+      attrs[.type] as? FileAttributeType == .typeRegular,attrs[.ownerAccountID] as? Int == Int(getuid()),
+      attrs[.posixPermissions] as? Int == 384, let date=attrs[.modificationDate] as? Date,
+      (0..<120).contains(-date.timeIntervalSinceNow), let candidate=try? Data(contentsOf:ticket),
+      candidate == (try? Data(contentsOf:file)) else {return false}
+    do {try fm.removeItem(at:ticket); return true} catch {return false}
   }
 }

@@ -2,12 +2,12 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.3-preview.1"
-short="1.10.3"
-build=11013
-app="out/RouterPreview10.app"
+version="1.10.5-preview.1"
+short="1.10.5"
+build=11017
+app="out/RouterPreview11.app"
 if [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
-  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11013 ]] || exit 2
+  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11017 ]] || exit 2
   version="$MAC_RELEASE_VERSION"
   short="$version"
   build="$MAC_BUILD"

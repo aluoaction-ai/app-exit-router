@@ -117,12 +117,14 @@ func matches(
 private final class LineResult: @unchecked Sendable {
   var result: Result<ExitPair, Error>?
 }
-func probe(_ plan: Plan, _ enabled: Set<String>, overrides: [Int:Plan] = [:]) throws -> [String: ExitPair] {
+// Only retry a failed transport on the same listener. Never retry a measured
+// mismatch, malformed exit or a change of route. This does not extend the relay lease.
+func probe(_ plan: Plan, _ enabled: Set<String>, overrides: [Int:Plan] = [:], retryTransport:Bool=false) throws -> [String: ExitPair] {
   let indices = groups.indices.filter { enabled.contains(groups[$0]) }
   guard indices.allSatisfy(plan.ports.indices.contains) else { throw Problem("缺少线路端口") }
   let slots = indices.map { _ in LineResult() }
   DispatchQueue.concurrentPerform(iterations: indices.count) { idx in
-    slots[idx].result = Result { try probeLine(overrides[indices[idx]] ?? plan, indices[idx]) }
+    slots[idx].result = Result { try probeLine(overrides[indices[idx]] ?? plan, indices[idx],retryTransport) }
   }
   var results = [String: ExitPair]()
   for (j, i) in indices.enumerated() {
@@ -131,8 +133,8 @@ func probe(_ plan: Plan, _ enabled: Set<String>, overrides: [Int:Plan] = [:]) th
   }
   return results
 }
-private func probeLine(_ plan: Plan, _ i: Int) throws -> ExitPair {
-  func fetch(_ host: String, _ family: Int32) throws -> Address {
+private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws -> ExitPair {
+  func fetch(_ host: String, _ family: Int32, attempts:Int) throws -> Address {
     let p = Process()
     let output = Pipe()
     let input = Pipe()
@@ -153,6 +155,10 @@ private func probeLine(_ plan: Plan, _ i: Int) throws -> ExitPair {
     let data = output.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     guard p.terminationStatus == 0 else {
+      if attempts>0 && [7,22,28,35,52,55,56].contains(p.terminationStatus) {
+        Thread.sleep(forTimeInterval:attempts==2 ? 1 : 3)
+        return try fetch(host,family,attempts:attempts-1)
+      }
       throw Problem(
         labels[i] + " IPv4"
           + " 无法连接，已保留固定节点（网络代码 \(p.terminationStatus)）")
@@ -161,7 +167,7 @@ private func probeLine(_ plan: Plan, _ i: Int) throws -> ExitPair {
     return addr
   }
   return try ExitPair(
-    v4: fetch("ipinfo.io", AF_INET))
+    v4: fetch("ipinfo.io", AF_INET,attempts:retryTransport ? 2 : 0))
 }
 
 func parsePeer(_ data: Data, _ ids: Set<String>) throws -> [String: ExitPair] {

@@ -63,6 +63,8 @@ extension Session {
       return [
         "id": id, "name": labels[i], "builtin": true,
         "bypass_direct": directGroups.contains(i),
+        "tun_scoped": observation?.tunChoices[i] != nil,
+        "measured_country": flowing ? measured[id]?.v4.country ?? "" : "",
         "tun_enabled": observation?.tun == true && (observation?.tunChoices[i] ?? true),
         "can_tun": armed && plan == nil && observation?.tunChoices[i] != nil && !externalChecking && denied.isEmpty,
         "tun_hint": tunHint(i),
@@ -97,7 +99,7 @@ extension Session {
       },
       "countries": regions, "dual": profile.dual == true,
       "clash": observation?.status ?? "Clash · 无可用快照",
-      "clash_tun": observation?.tun ?? false, "conns": observation?.rows ?? [],
+      "tun_known": observation != nil, "clash_tun": observation?.tun ?? false, "conns": observation?.rows ?? [],
       "guarded": observation?.guarded ?? false, "guard_groups": observation?.manual ?? [],
       "guard_counts": observation?.sessions ?? [], "observed_port": observation?.port ?? 0,
       "online": sourceURLs.map { $0?.scheme == "https" },

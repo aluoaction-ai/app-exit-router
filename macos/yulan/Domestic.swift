@@ -50,7 +50,7 @@ struct DomesticApp {
   static var placeholders: [DomesticApp] {
     defaults.map { DomesticApp(name: $0.0, id: $0.1, team: $0.2, url: nil, preset: true) }
   }
-  static func scan(_ running: [URL]) -> [DomesticApp] {
+  static func scan(_ running: [URL], approved: Set<String>? = nil) -> [DomesticApp] {
     var items = placeholders
     var paths = running
     let roots = [
@@ -58,7 +58,7 @@ struct DomesticApp {
       fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
       URL(fileURLWithPath: Resident.mounted),
     ]
-    for root in roots {
+    for root in roots where approved == nil {
       let entries =
         (try? fm.contentsOfDirectory(
           at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
@@ -68,7 +68,7 @@ struct DomesticApp {
     for raw in paths {
       let file = raw.resolvingSymlinksInPath()
       guard file.pathExtension == "app", !file.path.contains(".app/Contents/"),
-        let b = Bundle(url: file), let id = b.bundleIdentifier, !seen.contains(id),
+        let b = Bundle(url: file), let id = b.bundleIdentifier, approved?.contains(id) != false, !seen.contains(id),
         id.range(of: "^[a-zA-Z0-9._-]{1,180}$", options: .regularExpression) != nil
       else { continue }
       let index = defaults.firstIndex { $0.1 == id }
@@ -133,7 +133,34 @@ struct DomesticApp {
 }
 
 extension Session {
-  func scanDomestic() {
+  static func approvedIDs(_ profile:Profile) -> Set<String> {
+    let enabled = DomesticApp.placeholders.filter { $0.enabled(profile) }.map { $0.id }
+    let extra = (profile.localApps ?? [:]).compactMap { key,value in value ? key.split(separator:"@").first.map(String.init) : nil }
+    return Set(enabled + extra)
+  }
+  static func approvedURLs(_ ids:Set<String>) -> [URL] {
+    let running=NSWorkspace.shared.runningApplications.compactMap { app -> URL? in
+      guard let id=app.bundleIdentifier, ids.contains(id) else {return nil}
+      return app.bundleURL
+    }
+    return running + ids.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier:$0) }
+  }
+  func scanDomestic(approvedOnly:Bool = false) {
+    if approvedOnly && !snapshot && plan == nil {
+      guard !scanningDomestic else {return}
+      scanningDomestic=true
+      let ids=Self.approvedIDs(profile)
+      let paths=Self.approvedURLs(ids)
+      DispatchQueue.global(qos:.userInitiated).async {
+        let found=DomesticApp.scan(paths,approved:ids)
+        DispatchQueue.main.async {
+          self.scanningDomestic=false
+          if self.plan==nil { self.localApps=found }
+          self.changed?()
+        }
+      }
+      return
+    }
     guard !snapshot, !scanningDomestic, plan == nil else { return }
     scanningDomestic = true
     let paths =

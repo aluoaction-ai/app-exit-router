@@ -20,19 +20,25 @@ function installMacAdapter() {
   const monitorText='Clash 后台 TUN · 稳定器仅监控';
   const recoveryText='原网络尚未恢复，请点击「恢复原网络」';
   function renderToggle(d){
-    const error=d.recovery?recoveryText:requestFailure||d.start_error;
+    const error=d.recovery?(d.start_error||recoveryText):requestFailure||d.start_error;
     const progress=intent==='off'||(d.recovery&&d.busy)?'正在恢复网络…':d.busy?'正在接管…':intent||d.starting?'正在启动…':'';
     toggle.disabled=!!progress;
+    closeTun.hidden=!d.clash_tun||!!d.recovery||!!d.active;
+    closeTun.disabled=!!progress||!!d.scanning;
+    closeTun.textContent=progress||'关闭 TUN 并接管';
+    tunLabel.textContent=d.recovery?'待恢复':d.clash_tun?'Clash TUN 已开启':
+      d.owned&&!d.starting?'TUN 已关闭':d.tun_known?'Clash TUN 已关闭':'';
+
     toggle.setAttribute('aria-busy',String(!!progress));
     toggle.className=d.active?'btn btn-warn':'btn btn-success';
     toggle.title=d.active?'关闭代理并恢复原网络':'使用已保存的固定节点。接管时将自动断开已识别的 VPN。';
     toggle.textContent=progress||(d.recovery?'恢复原网络':d.active?'关闭代理':'接管代理');
     if(d.recovery)toggle.title=recoveryText;
-    set('statusText',progress||(d.recovery?recoveryText:d.clash_tun&&!d.owned?monitorText:error||d.external_alert||d.reason));
+    set('statusText',progress||(d.recovery?'入口已阻断':d.clash_tun&&!d.owned?monitorText:error||d.external_alert||d.reason));
     el('statusDot').className='status-dot'+(progress?' paused':error||d.external_alert?' err':d.active&&!d.paused||d.guarded?'':' paused');
     if(error||d.external_alert){
       el('healthAlert').className='health-alert warn show';
-      set('healthAlertText',d.recovery?recoveryText:[error,d.external_alert].filter(Boolean).join(' · '));
+      set('healthAlertText',d.recovery?error:[error,d.external_alert].filter(Boolean).join(' · '));
     }
   }
   toggleProxy=async(mode='system')=>{
@@ -64,8 +70,14 @@ function installMacAdapter() {
     .route-card .mac-select:enabled {cursor:pointer}
     .route-card .mac-select:focus {outline:2px solid var(--blue)}
     .mac-mark {color:var(--blue);font-weight:600}
-    .mac-report {border-top:1px solid var(--border);padding-top:8px}
-    .mac-report button {margin-top:5px}
+    .mac-report {font-size:12px;color:var(--text-2);overflow-wrap:anywhere;white-space:pre-line}
+    .mac-report:empty,.mac-tun-bar [hidden]{display:none!important}
+    .mac-tun-bar,.mac-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .mac-tun-bar {font-size:12px;color:var(--text-2)}
+    .mac-actions {margin-top:2px}
+    .mac-actions button:not([hidden]) {display:inline-flex!important}
+    .mac-actions .mac-reset {margin-left:auto;color:var(--text-2)}
+    .mac-actions .mac-reset:hover {color:var(--blue)}
     .route-card .country-row .flag svg {display:block}
     .route-card .country-row .flag:empty {display:none}
   `;
@@ -222,9 +234,19 @@ function installMacAdapter() {
     label.replaceChildren(text,tag);
   }
   const title = el('routeSummary').parentElement;
-  title.querySelector('h2').textContent='出口线路 · 锁定国家与同国切换';
-  title.nextElementSibling.textContent='各组线路和 TUN 状态以本机检测结果为准';
-  title.nextElementSibling.className='sec-hint';
+  title.querySelector('h2').textContent='出口线路';
+  const tunBar=title.nextElementSibling;
+  const tunLabel=document.createElement('span');
+  const closeTun=button('关闭 TUN 并接管',()=>{
+    const d=latestStatus;
+    if(!d?.clash_tun||d.active||d.recovery||closeTun.disabled)return;
+    toggleProxy('system');
+  });
+  closeTun.id='macCloseTun';
+  closeTun.className='btn btn-primary btn-sm';
+  closeTun.title='先验证三组已保存线路，再关闭 Clash TUN。失败保留原网络。';
+  tunBar.className='mac-tun-bar';
+  tunBar.replaceChildren(tunLabel,closeTun);
   const directTab=el('seg-whitelist');
   directTab.addEventListener('click',()=>{
     if(latestStatus&&!latestStatus.app_scan&&!latestStatus.active)action('domestic/scan');
@@ -347,7 +369,7 @@ function installMacAdapter() {
     scan.disabled=d.scanning||d.active;
     japan.style.display=d.japan_available&&!d.active?'':'none';
     japan.disabled=d.busy||d.starting||d.scanning||!!intent;
-    useCurrent.style.display=d.clash_tun?"":"none";
+    useCurrent.style.display=d.clash_tun&&d.route_lines.every(l=>l.current_node)?"":"none";
     useCurrent.disabled=!d.armed||d.sampling||!d.observed_at||!!d.external_alert||!d.route_lines.every(l=>l.current_node);
     useCurrent.title='将当前已核验出口保存为独立入口的三组预设，不更改现网';
     mode.textContent=(d.dual?'双通道':'单通道')+' · '+(d.scanning?'正在识别订阅':d.subscriptions.length+' 份本地订阅');
@@ -367,9 +389,10 @@ function installMacAdapter() {
     set('kpiConns',d.connections+' 条');
     set('kpiUptime','不记录目标地址');
     const pins=d.route_lines.filter(l=>l.preset&&!l.missing).length;
-    set('routeSummary',d.paused?pins+'/3 组已保存':d.owned?'系统代理已接管':'本地入口已开启');
+    set('routeSummary',d.starting?'接管中':d.active&&d.paused?'入口已暂停':!d.active?pins+'/3 组已保存':d.owned?'稳定器接管中':'本地入口已开启');
+    el('routeSummary').className='layer-pill '+(d.active&&!d.paused?'green':'warn');
     if(d.clash_tun)el('kpiHijack').className='metric-v '+(d.external_alert?'signal-warn':'');
-    set('probeHint',d.clash_tun?'进程编辑仅作用于独立模式 · 不写入 Clash':'独立模式 · 每 3 秒同步界面');
+    set('probeHint',d.clash_tun?'Clash 接管中':d.owned?'稳定器接管中':'');
     if(d.clash_tun) {
       set('kpiPort','127.0.0.1:'+d.observed_port);
       set('kpiSysProxy',d.owned?'已接管系统代理':monitorText);
@@ -390,12 +413,12 @@ function installMacAdapter() {
     monitor.style.display=d.guarded||d.periodic||d.active||d.denied.includes(3)?'flex':'none';
     baseline.hidden=periodic.hidden=!d.clash_tun;
     baseline.style.display=d.clash_tun&&!d.bound?'':'none';periodic.style.display=d.clash_tun?'':'none';
-    if(d.owned||d.active&&!d.clash_tun) audit.textContent='独立内核 · 仅代理 TCP，验证失败会关闭入口';
+    if(d.owned||d.active&&!d.clash_tun) audit.textContent='稳定器 · TCP 代理';
     resident.textContent=(d.supervised?'后台守护中':d.settings.auto_start?'已设自启':'自启未开启')+' · '+(d.watching?'内核在线':'内核待确认');
     resident.title='守护只负责重启稳定器，Clash 退出时存在直连风险。点击查看登录设置。';
     reveal.textContent=showIP?'隐藏地址':'查看地址';
     detail.textContent=d.periodic?(d.sampling?'正在核验 IPv4 出口':('已完成 '+d.rounds+' 轮 · '+(d.next_check>0?d.next_check+' 秒后复查':'等待网络就绪'))):'定期核验已暂停';
-    if(!d.clash_tun)detail.textContent=d.active?'独立入口 · 每轮完成 30 秒后复查':'等待网络就绪';
+    if(!d.clash_tun)detail.textContent=d.active?'每 30 秒复查':'';
     baseline.textContent=d.bound?'重新确认出口基准':'确认出口基准';
     baseline.disabled=!d.observed_at||d.sampling;
     periodic.textContent=d.periodic?'停止周期核验':'启用 5 分钟核验';
@@ -406,16 +429,15 @@ function installMacAdapter() {
     if(d.clash_tun){
       set('kpiLastHijack',d.armed?'变更复核后阻断异常组':d.bound?'已记录基准 · 仅告警':'未绑定公网地址');
       set('kpiHijack',d.denied.length?d.denied.length+' 组异常':d.external_alert?'请核查':d.armed?(d.periodic?'定期核验':'定期核验暂停'):'手动固定');
-      el('routeSummary').className='layer-pill '+(d.external_alert?'bad':d.guarded?'green':'warn');
-      set('routeSummary',pins+'/3 组已保存 · '+(d.observed_at?'最近核验 '+d.observed_at:'Clash 接管中'));
-      title.nextElementSibling.textContent='点击「接管代理」会自动断开 Clash TUN，可能短暂重连。关闭后恢复原网络。';
-    }else title.nextElementSibling.textContent=d.owned?'已接管系统代理 · 无法拦截绕过系统代理的流量':'点击「接管代理」按已保存线路启动，自动断开已识别的 VPN。';
-
+      const diff=d.route_lines.filter(l=>l.actual_country&&l.country&&l.country!==l.actual_country).length;
+      el('routeSummary').className='layer-pill '+(d.external_alert?'bad':'warn');
+      set('routeSummary',diff?diff+' 组未按预设联网':'Clash 接管中');
+    }
     if(d.recovery){
       set('kpiSysProxy','原网络尚未恢复');
       set('kpiHijack','等待恢复');
       set('routeSummary','原网络尚未恢复');
-      title.nextElementSibling.textContent=recoveryText;
+
     }
     document.querySelectorAll('#rulesBody .row-actions').forEach((actions,i)=>{
       const del=actions.querySelector('[onclick^="delAppRule"]');
@@ -424,7 +446,7 @@ function installMacAdapter() {
     document.querySelectorAll('.route-card').forEach((card,i)=>{
       const line=d.route_lines[i];
       if (!line) return;
-      card.querySelector('.rc-apps').textContent=['OpenAI','Google AI','默认出口 · 未指定应用跟随此组'][i];
+      card.querySelector('.rc-apps').textContent=['OpenAI','Google AI','默认出口'][i];
       const fields=card.querySelectorAll('.inline-field');
       if(fields.length!==2)return;
       const country=card.querySelector('.card-country-sel'),sel=card.querySelector('.card-node-sel');
@@ -447,23 +469,22 @@ function installMacAdapter() {
         },'已提交本组代理变更，请核对线路状态。');
       }
       card.querySelector('.bypass-banner')?.remove();
-      let tun=card.querySelector('.mac-tun');
+      let tun=card.querySelector('.mac-actions');
       if(!tun){
-        tun=document.createElement('div');tun.className='mac-tun';
-        tun.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--text-2)';
+        tun=document.createElement('div');tun.className='mac-actions';
         const control=button('',null);
-        control.style.setProperty('display','inline-flex','important');
         control.setAttribute('role','switch');
         control.setAttribute('aria-label',line.name+' TUN');
-        tun.append(control,document.createElement('span'));
+        tun.append(control);
         fields[1].after(tun);
       }
       const control=tun.querySelector('[role="switch"]');
+      control.hidden=!line.tun_scoped||!d.clash_tun||d.active;
       control.disabled=busy||!line.can_tun;
       control.setAttribute('aria-checked',String(!!line.tun_enabled));
-      control.textContent=line.tun_enabled?'TUN 已开启':'TUN 未开启';
-      control.onclick=()=>saveLine(line.id,'tun',{id:line.id,enable:line.tun_enabled?'0':'1'},'已提交本组 TUN 设置。');
-      tun.lastElementChild.textContent=line.tun_hint||(!line.can_tun?'当前不可更改':'');
+      control.textContent=line.tun_enabled?'阻断本组 TUN':'恢复本组 TUN';
+      control.title=line.tun_hint||'';
+      control.onclick=()=>saveLine(line.id,'tun',{id:line.id,enable:line.tun_enabled?'0':'1'},'已更新本组 TUN');
       const clear=card.querySelector('.rc-controls button');
       if(clear){
         clear.style.setProperty('display',d.active?'inline-flex':'none','important');
@@ -485,7 +506,8 @@ function installMacAdapter() {
         flag.innerHTML=line.country?flagSvg(line.country):'';
         flag.dataset.code=line.country;
       }
-      fieldLabel(fields[0],'① 锁定出口国家',pending?'待选节点':line.country?'已锁定 · '+line.country_name:'选中即锁定');
+      fieldLabel(fields[0],d.clash_tun?'① 预设国家':'① 锁定国家',pending?'待选节点':'');
+      country.title=line.can_country?'选择国家':'退出本组应用后可更换国家';
       updateMenu(country,[['选择国家或地区','',true],...d.countries.map(c=>[c.name+' ('+c.code+') · '+c.count+' 节点',c.code,!c.count])],
         line.country,busy||line.bypass_direct||((d.active||line.country)&&!line.can_country)||!d.countries.some(c=>c.count));
       let slotBox=card.querySelector('.channel-lock'),slot='';
@@ -516,61 +538,47 @@ function installMacAdapter() {
       if(!test){
         test=button('',null);test.classList.add('mac-country-test');
         test.style.setProperty('display','inline-flex','important');
-        card.querySelector('.mac-tun').prepend(test);
+        tun.prepend(test);
       }
       test.disabled=!!(busy||d.testing_country||!options.length||d.recovery);
       test.textContent=d.testing_country?'检测中…':'测同国';
       test.title='通过所选通道逐个核验 IPv4。耗时包含 HTTPS 请求，结果保留 5 分钟。不会切换固定节点。';
       test.onclick=()=>action('test-country?'+new URLSearchParams({id:line.id,slot:d.dual?slot:1}));
-      const tested=n=>d.trial_results?.[n]?' · '+d.trial_results[n]:'';
+      const tested=n=>d.trial_results?.[n]?' · '+d.trial_results[n].replace('两次一致 · ',''):'';
       updateMenu(sel,[[hint,'',true],...options.map(n=>[(n===selected?'✓ ':'')+n.slice(4)+tested(n),n])],
         selected,!canSwitch||!options.length);
-      fieldLabel(fields[1],(d.dual?'③':'②')+' 同国固定节点',selected?'已保存':options.length+' 个可选');
+      fieldLabel(fields[1],(d.dual?'③':'②')+' 同国固定节点',selected?'':options.length+' 个可选');
       let report=card.querySelector('.mac-report');
       if(!report){
         report=document.createElement('div');report.className='mac-report';
-        report.style.cssText='line-height:1.65;font-size:12px;white-space:pre-line;overflow-wrap:anywhere;color:var(--text-2)';
         card.append(report);
       }
       const blocked=d.denied.includes(i);
-      const checked=line.clash_sample!=='未核验' && line.clash_expected===line.clash_sample;
-      const pretty=value=>showIP?value:value.split('\n').map((v,j)=>v.includes(' · ')?('IPv'+(j?6:4)+' · '+v.split(' · ').slice(1).join(' · ')):v).join('\n');
-      const badge=card.querySelector('.latency-pill');
-      const live=d.clash_tun;
-      const match=live?checked&&d.guarded&&!blocked:line.ok;
-      badge.textContent=live?(blocked?'已阻断':!d.guard_groups[i]?'待核查':match?' IPv4 一致':line.clash_sample==='未核验'?'待核验':d.bound?'请核查':'待确认'):line.missing?'待重选':!line.preset?'待配置':!d.active?'已保存预设':line.ok?'已核验':'待核验';
-      badge.className='latency-pill'+(blocked?' bad':match?'':' slow');
-      card.className='route-card'+(blocked?' state-bad':match?'':' state-idle');
-      const state=live?'当前出口 · '+(line.actual_country||'待核验')+'　'+(d.guard_counts[i]||0)+' 条连接\n'+
-        (blocked?'异常组已隔离':line.current_node?'现网节点 · '+line.current_node:'现网节点不在当前候选中')+
-        '\n实测 · '+pretty(line.clash_sample)+(showIP?'\n基准 · '+pretty(line.clash_expected):''):
-        '预期 · '+pretty(line.expected)+'\n实测 · '+pretty(line.actual);
+      const live=d.clash_tun&&!d.owned;
       const region=code=>d.countries.find(c=>c.code===code)?.name||({JP:'日本',HK:'香港'}[code])||code;
-      const mismatch=live&&line.country&&line.actual_country&&line.country!==line.actual_country;
-      report.textContent=(mismatch?'预设 '+line.country_name+' · 现网仍为 '+region(line.actual_country)+'\n':'')+(line.preset && !selected && !line.missing?'已保存 · '+line.node+'\n':'')+state+(line.missing?'\n原预设缺失或身份变化，需手动确认':'');
-      if(mismatch&&!blocked&&!d.external_alert){
-        badge.textContent='现网 '+region(line.actual_country);
-        badge.className='latency-pill slow';
-      }
-      if(pending)report.textContent=state;
-      if(direct){
-        badge.textContent='手动直连';
-        badge.className='latency-pill slow';
-        card.className='route-card state-idle';
-        report.textContent='本组已断开代理，正在使用本机原网络，可能暴露真实出口 IP。点「接上代理」恢复固定线路后可换节点。';
-      }
-      if(d.active&&!direct){
-        report.textContent+='\n'+(d.hot_busy?'正在处理线路变更，请留意本机确认提示。':
-          pending?'当前出口保持不变。请选择新国家的节点，或选回原国家取消。':
-          !line.can_country?'完全退出本组软件后可更换国家。':'更换国家后，请再选固定节点。');
-        if(line.can_switch&&!d.hot_busy)report.textContent+='\n手选节点后将核验 IPv4。本机确认后切换，失败保留原节点。';
-      }else if(!d.active&&(blocked||line.preset||line.country)){
-        if(line.country&&!line.can_country)report.textContent+='\n完全退出本组软件后可更换国家。同国节点可直接手选。';
-        const b=button(blocked?'恢复原固定节点…':'清除预设',()=>action(blocked?'external/recover?index='+i:'clear-pin?group='+encodeURIComponent(line.id)));
-        b.style.setProperty('display','flex','important');
-        b.disabled=busy||(blocked&&(!d.armed||d.sampling));
-        report.append(b);
-      }
+      const actual=live?line.actual_country:line.measured_country;
+      const mismatch=!!(actual&&line.country&&actual!==line.country&&!pending);
+      const verified=live?d.guarded&&d.guard_groups[i]&&line.clash_sample!=='未核验'&&line.clash_expected===line.clash_sample:
+        d.active&&!d.paused&&line.ok;
+      const badge=card.querySelector('.latency-pill');
+      const source=live?'Clash':'当前';
+      badge.textContent=blocked?'已阻断':direct?'手动直连':d.recovery?'待恢复':d.starting?'接管中':
+        !live&&!d.active?line.missing?'待重选':line.preset?'已保存':'待配置':
+        !live&&d.paused?'已暂停':actual?source+' · '+region(actual):'待核验';
+      const good=verified&&actual&&!mismatch&&!direct&&!blocked&&!d.starting&&!d.recovery;
+      badge.className='latency-pill'+(blocked?' bad':good?'':' slow');
+      card.className='route-card'+(blocked?' state-bad':good?'':' state-idle');
+      badge.title=blocked?'已阻断':direct?'正在使用本机原网络':mismatch?'实际出口与预设国家不同':
+        good?'IPv4 与当前网络基准一致':'待核实';
+      report.textContent=showIP&&!direct?(
+        live?'Clash · '+line.clash_sample+'\n基准 · '+line.clash_expected:
+        (d.active?'实测 · '+line.actual+'\n':'')+'基准 · '+line.expected):'';
+      let reset=tun.querySelector('.mac-reset');
+      if(!reset){reset=button('',null);reset.classList.add('mac-reset');tun.append(reset);}
+      reset.hidden=!!d.active||(!blocked&&!line.preset&&!line.country);
+      reset.textContent=blocked?'恢复固定节点':'清除预设';
+      reset.disabled=busy||(blocked&&(!d.armed||d.sampling));
+      reset.onclick=()=>action(blocked?'external/recover?index='+i:'clear-pin?group='+encodeURIComponent(line.id));
     });
   };
 }

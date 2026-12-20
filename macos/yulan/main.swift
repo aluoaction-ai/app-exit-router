@@ -92,8 +92,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     }
     if !snapshot {
       session.scanSources()
-      session.scanDomestic()
-      if Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
+      session.savedOnce = session.claimSavedOnce()
+      session.scanDomestic(approvedOnly:true)
+      if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
         session.beginJapanOnce()
       }
       if session.takeover.pending { session.log("警告 · 上次接管未结束，请核查并恢复原网络") }
@@ -267,7 +268,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           guard !self.window.isVisible, self.item.button?.toolTip == warning else { exit(7) }
         }
         print("PASS background warnings leave the window hidden")
-        self.web.callAsyncJavaScript(Self.interaction, arguments: [:], in: nil, in: .page) {
+        self.web.callAsyncJavaScript(Self.interaction, arguments: ["exampleClash":CommandLine.arguments.contains("--example-clash")], in: nil, in: .page) {
           outcome in
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
@@ -307,11 +308,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     const toggle=document.getElementById('btnToggle');
     assert(!toggle.disabled&&toggle.textContent==='接管代理','initially off');
     const original=request;
-    const intents=[];
+    const intents=[],modes=[];
     let mode='ready';
     request=async(url,opts={})=>{
       if(url==='/api/toggle'){
-        intents.push(JSON.parse(opts.body).enable);
+        intents.push(JSON.parse(opts.body).enable);modes.push(JSON.parse(opts.body).mode);
         await wait(80);
         mode=intents.length===1?'waiting':'ready';
         return {ok:true,json:async()=>({ok:true})};
@@ -321,9 +322,19 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       const data=await response.json();
       if(mode==='waiting')data.starting=true;
       if(mode==='recovery')data.recovery=true;
-      if(mode==='monitored'){data.clash_tun=true;data.owned=false;data.guard_groups=[true,true,true];data.guard_counts=[0,0,0];}
+      if(mode==='monitored'){
+        data.clash_tun=true;data.owned=false;data.guarded=true;
+        data.guard_groups=[true,true,true];data.guard_counts=[0,0,0];
+        data.route_lines.forEach((l,i)=>{
+          l.country='JP';l.actual_country=i?'HK':'JP';l.preset=true;
+          l.clash_expected=l.clash_sample='fixture';
+        });
+      }
       if(mode==='failed')data.start_error='模拟线路握手失败';
-      if(mode==='on'){data.active=true;data.paused=false;}
+      if(mode==='on'){
+        data.active=true;data.owned=true;data.paused=false;data.clash_tun=false;
+        data.route_lines.forEach(l=>{l.measured_country='JP';l.ok=true;});
+      }
       return {ok:true,json:async()=>data};
     };
     toggle.click();toggle.click();await wait(160);await refresh();
@@ -334,10 +345,19 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(toggle.textContent==='恢复原网络','recovery state');
     mode='monitored';await refresh();
     assert(toggle.textContent==='接管代理'&&document.getElementById('statusText').textContent.includes('Clash 后台 TUN'),'monitor after recovery');
+    const closeTun=document.getElementById('macCloseTun');
+    const badges=()=>Array.from(document.querySelectorAll('.route-card .latency-pill'),n=>n.textContent);
+    assert(closeTun.offsetWidth&&!closeTun.disabled&&badges()[2].includes('香港'),'Clash owner and real browser region');
+    assert(document.getElementById('routeSummary').textContent.includes('2 组'),'two mismatched presets');
+    assert(![...document.querySelectorAll('.mac-report')].some(n=>n.textContent),'compact cards');
+    assert(![...document.querySelectorAll('.route-card [role=switch]')].some(n=>n.offsetWidth),'no fake group TUN');
+    closeTun.click();closeTun.click();await wait(170);await refresh();
+    assert(intents.join('')==='11'&&modes[1]==='system','one guarded takeover using saved pins');
     mode='on';await refresh();
+    assert(closeTun.hidden&&badges().every(t=>t.includes('日本')),'live JP after takeover');
     assert(toggle.textContent==='关闭代理','on');
     toggle.click();await wait(160);await refresh();
-    assert(intents.join('')==='10'&&toggle.textContent==='接管代理','off');
+    assert(intents.join('')==='110'&&toggle.textContent==='接管代理','off');
     request=original;
     const cards=Array.from(document.querySelectorAll('.route-card'));
     assert(cards.length===3&&latestStatus.route_lines.length===3,'cards');
@@ -421,6 +441,22 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     bypass.click();await until(()=>sent.length===4);
     assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
     request=original;await refresh();
+    if(exampleClash){
+      request=async(url,opts={})=>{
+        const response=await original(url,opts);
+        if(url!=='/api/status')return response;
+        const data=await response.json();
+        data.clash_tun=true;data.owned=false;data.guarded=true;data.observed_port=7897;
+        data.guard_groups=[true,true,true];data.guard_counts=[0,0,0];
+        data.clash='Clash · 模拟数据';
+        data.route_lines.forEach((l,i)=>{
+          l.actual_country=i?'HK':'JP';
+          l.clash_sample=l.clash_expected='fixture';
+        });
+        return {ok:true,json:async()=>data};
+      };
+      await refresh();
+    }
     return true;
     """
   func capture() {
@@ -519,9 +555,11 @@ if CommandLine.arguments.contains("--check-sources") {
     print(
       "vendors", Set(test.sources.map { $0.vendor }).count, "sources", test.sources.count, "counts",
       test.sources.map { $0.nodes.count }, "loaded", test.nodes.count, "armed", test.armed,
-      "selected", lines.map { ($0["current_node"] as? String ?? "").count > 0 }, "choices",
+      "selected", lines.map { ($0["node"] as? String ?? "").count > 0 }, "choices",
       lines.map { ($0["options"] as? [String])?.count ?? 0 })
-    guard test.armed, lines.allSatisfy({ ($0["current_node"] as? String ?? "") != "" }) else {
+    guard test.armed, lines.allSatisfy({ ($0["current_node"] as? String ?? "") != "" })
+      || (test.profile.dual == false && test.enabled == Set(groups.prefix(3))
+        && (try? test.profile.independent.validate(test.nodes)) != nil) else {
       exit(2)
     }
     if CommandLine.arguments.contains("--test-country") {
