@@ -35,12 +35,11 @@ enum Resident {
     /usr/bin/codesign --verify --deep --strict -R="cdhash H\"$2\"" "$1"
     exec "$1/Contents/MacOS/IPExitStabilizer" --background --supervised
     """#
-  static let mounted = "/Volumes/MacData/03_Apps/yingyong"
-  static let legacy = "/Volumes/MacData/03_mac_ruanjian/yingyong"
+  static let mounted = "/Volumes/MacData/03_Apps/Applications"
   static func installDirectory(_ parent: URL) throws -> URL {
     let resolved = parent.resolvingSymlinksInPath()
-    guard ["/Applications", mounted, legacy].contains(parent.path),
-      resolved.path == parent.path || (parent.path == legacy && resolved.path == mounted)
+    guard ["/Applications", mounted].contains(parent.path),
+      resolved.path == parent.path
     else { throw Problem("请从受信任的安装目录运行") }
     return resolved
   }

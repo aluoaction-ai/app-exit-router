@@ -123,6 +123,24 @@ struct Subscription {
   let title: String
   let active: Bool
   let nodes: [String: Node]
+  let quotaText: String
+  let expireText: String
+  let quotaExhausted: Bool
+
+  init(
+    file: URL, vendor: String, title: String, active: Bool, nodes: [String: Node],
+    quotaText: String = "", expireText: String = "", quotaExhausted: Bool = false
+  ) {
+    self.file = file
+    self.vendor = vendor
+    self.title = title
+    self.active = active
+    self.nodes = nodes
+    self.quotaText = quotaText
+    self.expireText = expireText
+    self.quotaExhausted = quotaExhausted
+  }
+
   var id: String { Self.digest(Data(file.path.utf8)) }
   static func digest(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -133,15 +151,46 @@ struct Subscription {
         && (try? Binding(name, node)) != nil
     }
   }
-  // Only project non-sensitive profile metadata. Never send a profile URL to WebKit.
-  static func profiles(_ base: URL) -> [(URL, String, Bool)] {
+  static func formatBytes(_ bytes: Int64) -> String {
+    if bytes <= 0 { return "0 B" }
+    let gb = Double(bytes) / 1_073_741_824.0
+    if gb >= 1 { return String(format: "%.1f GB", gb) }
+    let mb = Double(bytes) / 1_048_576.0
+    return String(format: "%.0f MB", max(1, mb))
+  }
+  static func quotaSummary(upload: Int64, download: Int64, total: Int64, expire: Int64) -> (
+    quota: String, expiry: String, exhausted: Bool
+  ) {
+    var quota = ""
+    var expiry = ""
+    var exhausted = false
+    if total > 0 {
+      let used = max(0, upload) + max(0, download)
+      let pct = min(100, Int((Double(used) / Double(total)) * 100.0))
+      quota = "已用 \(formatBytes(used)) / \(formatBytes(total)) (\(pct)%)"
+      if used >= total { exhausted = true }
+    }
+    if expire > 0 {
+      let date = Date(timeIntervalSince1970: TimeInterval(expire))
+      let fmt = DateFormatter()
+      fmt.dateFormat = "yyyy-MM-dd"
+      expiry = "到期 " + fmt.string(from: date)
+      if date < Date() { exhausted = true }
+    }
+    return (quota, expiry, exhausted)
+  }
+  // Only project non-sensitive profile metadata & integer quota counters. Never send a profile URL to WebKit.
+  static func profiles(_ base: URL) -> [(file: URL, title: String, active: Bool, quota: String, expiry: String, exhausted: Bool)] {
     let index = base.appendingPathComponent("profiles.yaml")
     guard index.resolvingSymlinksInPath().path == index.path,
       let size = (try? index.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 2_097_152
     else { return [] }
     let script = """
       x=YAML.safe_load(File.read(ARGV[0]))
-      puts JSON.generate(x.fetch('items').select{|a| %w[local remote].include?(a['type'])}.map{|a| [a['file'],a['name'],a['uid']==x['current']]})
+      puts JSON.generate(x.fetch('items').select{|a| %w[local remote].include?(a['type'])}.map{|a|
+        e = a['extra'].is_a?(Hash) ? a['extra'] : {}
+        [a['file'], a['name'], a['uid']==x['current'], e['upload'].to_i, e['download'].to_i, e['total'].to_i, e['expire'].to_i]
+      })
       """
     guard
       let raw = try? Resident.output(
@@ -149,13 +198,18 @@ struct Subscription {
       let rows = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[Any]]
     else { return [] }
     return rows.compactMap { row in
-      guard row.count == 3, let name = row[0] as? String, !name.contains("/"), !name.hasPrefix(".")
+      guard row.count >= 3, let name = row[0] as? String, !name.contains("/"), !name.hasPrefix(".")
       else { return nil }
       let path = base.appendingPathComponent("profiles").appendingPathComponent(name)
       guard path.resolvingSymlinksInPath().path == path.path else { return nil }
       let title = row[1] as? String ?? ""
       let safe = title.range(of: "^[\\p{L}\\p{N} _.-]{1,36}$", options: .regularExpression) != nil
-      return (path, safe ? title : "本地订阅", row[2] as? Bool == true)
+      let ul = (row.count > 3 ? (row[3] as? NSNumber)?.int64Value : nil) ?? 0
+      let dl = (row.count > 4 ? (row[4] as? NSNumber)?.int64Value : nil) ?? 0
+      let tot = (row.count > 5 ? (row[5] as? NSNumber)?.int64Value : nil) ?? 0
+      let exp = (row.count > 6 ? (row[6] as? NSNumber)?.int64Value : nil) ?? 0
+      let q = quotaSummary(upload: ul, download: dl, total: tot, expire: exp)
+      return (path, safe ? title : "本地订阅", row[2] as? Bool == true, q.quota, q.expiry, q.exhausted)
     }
   }
   static func scan(
@@ -166,7 +220,10 @@ struct Subscription {
     let profiles = profiles(clash)
     var found = [Subscription]()
     var seen = Set<String>()
-    func add(_ file: URL, _ vendor: String, _ title: String, _ active: Bool) {
+    func add(
+      _ file: URL, _ vendor: String, _ title: String, _ active: Bool,
+      quota: String = "", expiry: String = "", exhausted: Bool = false
+    ) {
       guard let list = try? readNodes(file, strict: true) else { return }
       let safe = usable(list)
       guard !safe.isEmpty,
@@ -174,17 +231,33 @@ struct Subscription {
         seen.insert(vendor + digest(json)).inserted
       else { return }
       found.append(
-        Subscription(file: file, vendor: vendor, title: title, active: active, nodes: safe))
+        Subscription(
+          file: file, vendor: vendor, title: title, active: active, nodes: safe,
+          quotaText: quota, expireText: expiry, quotaExhausted: exhausted))
     }
-    for item in profiles.sorted(by: { $0.2 && !$1.2 }).prefix(32) {
-      add(item.0, "Clash Verge Rev", item.1, item.2)
+    for item in profiles.sorted(by: { $0.active && !$1.active }).prefix(32) {
+      add(item.file, "Clash Verge Rev", item.title, item.active,
+          quota: item.quota, expiry: item.expiry, exhausted: item.exhausted)
     }
-    for local in LocalSource.discover(in: root).sorted(by: { $0.file.path < $1.file.path }) {
+    // Prefer profile source YAMLs before generated config.yaml files.
+    let locals = LocalSource.discover(in: root).sorted { a, b in
+      let aProf = a.file.path.contains("/profiles/")
+      let bProf = b.file.path.contains("/profiles/")
+      if aProf != bProf { return aProf && !bProf }
+      return a.file.path < b.file.path
+    }
+    for local in locals {
       let isClash = local.file.path.hasPrefix(clash.path + "/")
       if isClash && !profiles.isEmpty { continue }
       let vendor = local.label.components(separatedBy: " · ")[0]
-      add(
-        local.file, vendor, "本地订阅 " + String(found.filter { $0.vendor == vendor }.count + 1), false)
+      let baseName = local.file.lastPathComponent.lowercased()
+      let title: String
+      if baseName == "config.yaml" || baseName == "clash-verge.yaml" {
+        title = "当前生成配置"
+      } else {
+        title = "本地订阅 " + String(found.filter { $0.vendor == vendor }.count + 1)
+      }
+      add(local.file, vendor, title, false)
     }
     return found
   }

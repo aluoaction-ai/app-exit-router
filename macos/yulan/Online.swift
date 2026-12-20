@@ -35,11 +35,18 @@ enum Online {
       try checkEnvironment(previewCore, verifySignature: false, owned: true)
       port = previewPort
     } else {
-      let sample = try Observation.sample()
-      guard sample.guarded, sample.port > 0, sample.port < 65536 else {
-        throw Problem("未确认 Clash 手动策略与本地端口，已取消下载")
+      // Allow any verified loopback upstream proxy (Qianmo, Clash Verge, or user-configured port).
+      // Never falls back to direct internet.
+      let sys = UpstreamDiscovery.currentSystemProxyPorts()
+      if let sysPort = sys.ports.first, sys.ports.count == 1, !sys.hasPAC,
+        UpstreamDiscovery.classify(port: sysPort).usable
+      {
+        port = sysPort
+      } else if let sample = try? Observation.sample(), sample.guarded, sample.port > 0, sample.port < 65536 {
+        port = sample.port
+      } else {
+        throw Problem("未确认可用的本机代理入口，已取消下载（不会回退直连）")
       }
-      port = sample.port
     }
     let p = Process()
     let input = Pipe()

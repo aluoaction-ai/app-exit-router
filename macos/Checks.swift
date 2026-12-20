@@ -429,7 +429,12 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             precondition(session.engine.relay.flowing && !denied())
             session.checking=true
             switch event {
-            case "drift": session.receive(.success([groups[2]:b,groups[3]:a]),ids:selected,stamp:stamp)
+            case "drift":
+                session.receive(.success([groups[2]:b,groups[3]:a]),ids:selected,stamp:stamp)
+                session.receive(.success(baseline),ids:selected,stamp:stamp)
+                // Drift isolates ONLY line 2 in our own relay; healthy lines stay online.
+                precondition(session.plan != nil && session.blockedGroups == [2] && denied())
+                session.stop("cleanup after drift test")
             case "failure": session.receive(.failure(Problem("mock")),ids:selected,stamp:stamp)
             case "crash":
                 kill(session.engine.child!.processIdentifier,SIGKILL)
@@ -500,5 +505,141 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             precondition(!listening(p))
             print("PASS Quark ×10",expected,"port released")
         }
+        // --- Phase 5 new invariant tests (1.10.6) ---
+        // 1. Resident canonical English directory check (old pinyin paths rejected)
+        precondition((try? Resident.installDirectory(URL(fileURLWithPath:"/Volumes/MacData/03_Apps/Applications"))) != nil)
+        precondition((try? Resident.installDirectory(URL(fileURLWithPath:"/Volumes/MacData/03_Apps/yingyong"))) == nil)
+        precondition((try? Resident.installDirectory(URL(fileURLWithPath:"/Volumes/MacData/03_mac_ruanjian/yingyong"))) == nil)
+        print("PASS Resident accepts canonical English path and rejects legacy paths")
+
+        // 2. Hard read-only third-party VPN invariant
+        precondition(!Observation.allowThirdPartyMutation)
+        precondition((try? Observation.setGroup(0,"REJECT")) == nil)
+        precondition((try? Observation.setTUNGroup(0,on:false,seal:"mock")) == nil)
+        precondition((try? Observation.closeConnection(UUID())) == nil)
+        precondition((try? Observation.enableTunnel(false)) == nil)
+        precondition((try? GroupGuard.change(0,seal:"mock",block:true)) == nil)
+        print("PASS third-party VPN mutations are hard-blocked")
+
+        // 3. AuditLog redaction & rotation
+        let auditDir=dir.appendingPathComponent("audit")
+        let auditLog=AuditLog(directory:auditDir,enabled:true)
+        auditLog.record(source:.uiButton,action:.stop,fromState:"owned",toState:"idle",errorCode:"bad_secret=token:123/ip")
+        let auditText=try String(contentsOf:auditDir.appendingPathComponent("events.jsonl"),encoding:.utf8)
+        precondition(!auditText.contains("=") && !auditText.contains(":") || auditText.contains("\"error_code\":\"bad_secrettoken123ip\""))
+        precondition(auditLog.snapshot().count==1)
+        print("PASS AuditLog writes redacted structured JSONL")
+
+        // 4. Upstream discovery: classify mock HTTP proxy, mock controller API, self port, and controllerStatus
+        let mockCtrl=try Resident.output("/bin/sh",["-c","echo ok"]).isEmpty ? false : true
+        _ = mockCtrl
+        // Spawn a tiny loopback mock Clash controller returning {"hello":"mihomo"}
+        let ctrlSock=socket(AF_INET,SOCK_STREAM,0)
+        precondition(ctrlSock>=0)
+        defer { close(ctrlSock) }
+        var caddr=sockaddr_in()
+        caddr.sin_len=UInt8(MemoryLayout<sockaddr_in>.size);caddr.sin_family=sa_family_t(AF_INET)
+        caddr.sin_port=0;caddr.sin_addr.s_addr=inet_addr("127.0.0.1")
+        let bound=withUnsafePointer(to:&caddr){$0.withMemoryRebound(to:sockaddr.self,capacity:1){bind(ctrlSock,$0,socklen_t(MemoryLayout<sockaddr_in>.size))}}
+        precondition(bound==0 && listen(ctrlSock,4)==0)
+        var clen=socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to:&caddr){$0.withMemoryRebound(to:sockaddr.self,capacity:1){getsockname(ctrlSock,$0,&clen)}}
+        let ctrlPort=Int(UInt16(bigEndian:caddr.sin_port))
+        let ctrlDone=DispatchQueue(label:"mock.ctrl")
+        ctrlDone.async {
+            while true {
+                let c=accept(ctrlSock,nil,nil)
+                if c<0 { break }
+                var buf=[UInt8](repeating:0,count:512)
+                _ = recv(c,&buf,buf.count,0)
+                let reply="HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"hello\":\"mihomo\"}\r\n"
+                _ = reply.withCString { send(c,$0,strlen($0),0) }
+                close(c)
+            }
+        }
+        precondition(UpstreamDiscovery.classify(port:36782,selfPorts:[previewPort],knownControllers:[]) == .http)
+        precondition(UpstreamDiscovery.classify(port:ctrlPort,selfPorts:[previewPort],knownControllers:[]) == .controlAPI)
+        precondition(UpstreamDiscovery.classify(port:previewPort,selfPorts:[previewPort],knownControllers:[]) == .selfPort)
+        precondition((try? UpstreamDiscovery.validateManualPort(ctrlPort,existing:[],selfPorts:[previewPort],knownControllers:[])) == nil)
+        precondition((try? UpstreamDiscovery.validateManualPort(previewPort,existing:[],selfPorts:[previewPort],knownControllers:[])) == nil)
+        let demoUp=[UpstreamEntry(id:"port:7890",vendor:"阡陌星云",label:"阡陌星云 · 127.0.0.1:7890",port:7890,capability:.mixed,manual:false,running:true,ownerStatus:"privileged_or_unknown",ownerName:"",ownerPID:0,systemProxyTarget:true,controllerExcluded:false,note:"")]
+        let ctrlQianmo=UpstreamDiscovery.controllerStatus(owned:false,localActive:false,recovery:false,clashObservation:nil,upstreams:demoUp,sysProxySettings:["HTTPEnable":1,"HTTPProxy":"127.0.0.1","HTTPPort":7890],vpnInventory:nil,routes:["en0"])
+        precondition(ctrlQianmo.kind=="qianmo_proxy" && ctrlQianmo.label.contains("阡陌星云"))
+        let ctrlDirect=UpstreamDiscovery.controllerStatus(owned:false,localActive:false,recovery:false,clashObservation:nil,upstreams:[],sysProxySettings:["HTTPEnable":0],vpnInventory:nil,routes:["en0"])
+        precondition(ctrlDirect.kind=="direct")
+        let ctrlLocal=UpstreamDiscovery.controllerStatus(owned:false,localActive:true,recovery:false,clashObservation:nil,upstreams:[],sysProxySettings:["HTTPEnable":0],vpnInventory:nil,routes:["en0"])
+        precondition(ctrlLocal.kind=="stabilizer_local")
+        print("PASS upstream protocol classification, control-API/self-port rejection, network controller detection")
+
+        // 5. Idle country draft editing while occupied + atomic commit + active occupancy error names
+        let occMap=CountryGate.occupiedMap(["/Applications/Codex.app/Contents/MacOS/Codex","/Volumes/MacData/03_Apps/Applications/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],[:])
+        precondition(occMap[0]?.contains("Codex")==true && occMap[2]?.contains("Google Chrome")==true && occMap[1]==nil)
+        let draftSession=Session(observe:false)
+        let jpNode:Node=["type":"http","server":"127.0.0.1","port":36782]
+        let hkNode:Node=["type":"http","server":"127.0.0.1","port":36783]
+        draftSession.catalogs=[["1 · 日本 01":jpNode,"1 · 香港 01":hkNode],[:]]
+        draftSession.profile.countries=[groups[0]:"JP"]
+        draftSession.profile.pins[0]=try Binding("1 · 日本 01",jpNode)
+        // Idle edit creates draft without destroying saved pin
+        _ = try draftSession.handle("/api/route-lines",["action":"update","id":groups[0],"country":"HK"])
+        precondition(draftSession.countryDraft[0]=="HK" && draftSession.profile.pins[0]?.name=="1 · 日本 01" && draftSession.profile.countries?[groups[0]]=="JP")
+        // Cancel restores cleanly
+        _ = try draftSession.handle("/api/draft/cancel",["id":groups[0]])
+        precondition(draftSession.countryDraft[0]==nil && draftSession.profile.pins[0]?.name=="1 · 日本 01")
+        // Re-draft and atomically select HK node
+        _ = try draftSession.handle("/api/route-lines",["action":"update","id":groups[0],"country":"HK"])
+        _ = try draftSession.handle("/api/select",["group":groups[0],"node":"1 · 香港 01"])
+        precondition(draftSession.countryDraft[0]==nil && draftSession.profile.countries?[groups[0]]=="HK" && draftSession.profile.pins[0]?.name=="1 · 香港 01")
+        print("PASS idle country draft preserves pin/baseline and commits atomically")
+
+        // 6. Per-group upstream port mode (distinct ports, anti-loop)
+        precondition((try? config([localHTTP,localHTTP,localHTTP],[:],p,36782,"",upstreamSpecs:[0:UpstreamSpec(port:p,scheme:"http")])) == nil)
+        let multiUp=try config([localHTTP,localHTTP,localHTTP],[:],p,36782,"",upstreamSpecs:[0:UpstreamSpec(port:36782,scheme:"http"),1:UpstreamSpec(port:36783,scheme:"http"),2:UpstreamSpec(port:36782,scheme:"http")])
+        try engine.start(core,multiUp,p,guarded:true)
+        precondition(engine.relay.renew(for:15,initial:true))
+        // Quark (line 2) routes to 36782 -> MOCK-JP; default curl (line 2 if unlisted or explicit rule)
+        let upResp1=try request(p)
+        precondition(upResp1.contains("MOCK-JP"))
+        // Simulate single timeout warning on line 0: must NOT block or close relay!
+        let probeSess=Session(observe:false)
+        probeSess.plan=multiUp;probeSess.live=true;probeSess.pendingFirst=false
+        probeSess.handleLiveGroupProbe(0,result:.failure(Problem("timeout")),expected:ExitPair(v4:four))
+        precondition(probeSess.blockedGroups.isEmpty && probeSess.probeTimeouts[0]==1 && probeSess.probeWarnings[0] != nil)
+        probeSess.handleLiveGroupProbe(0,result:.failure(Problem("timeout")),expected:ExitPair(v4:four))
+        precondition(probeSess.blockedGroups.isEmpty && probeSess.probeTimeouts[0]==2)
+        probeSess.handleLiveGroupProbe(0,result:.failure(Problem("timeout")),expected:ExitPair(v4:four))
+        precondition(probeSess.blockedGroups==[0])
+        // Confirmed drift on line 1 blocks ONLY line 1
+        probeSess.handleLiveGroupProbe(1,result:.success((b,b)),expected:ExitPair(v4:four))
+        precondition(probeSess.blockedGroups==[0,1])
+        // Transient single drift followed by matching sample warns without blocking line 2
+        probeSess.handleLiveGroupProbe(2,result:.success((b,a)),expected:ExitPair(v4:four))
+        precondition(!probeSess.blockedGroups.contains(2) && probeSess.probeWarnings[2] != nil)
+        // Per-line block in real Relay blocks ONLY line 2 (Quark) while curl (line 1) stays flowing on MOCK-US!
+        engine.stop()
+        let isolatedUp=try config([localHTTP,localHTTP,localHTTP],[:],p,36782,"curl=2",upstreamSpecs:[0:UpstreamSpec(port:36782,scheme:"http"),1:UpstreamSpec(port:36783,scheme:"http"),2:UpstreamSpec(port:36782,scheme:"http")])
+        try engine.start(core,isolatedUp,p,guarded:true)
+        precondition(engine.relay.renew(for:15,initial:true))
+        let rBefore=try request(p)
+        precondition(rBefore.contains("MOCK-JP"))
+        _ = engine.relay.setBlocked(true,line:2)
+        precondition(!((try? request(p)) ?? "").contains("MOCK-"))
+        let healthyCurl=Process(), healthyPipe=Pipe()
+        healthyCurl.executableURL=URL(fileURLWithPath:"/usr/bin/curl")
+        healthyCurl.arguments=["-q","--max-time","4","--noproxy","","--proxy","http://127.0.0.1:\(p)","-s","http://example.invalid/healthy"]
+        healthyCurl.standardOutput=healthyPipe
+        try healthyCurl.run();healthyCurl.waitUntilExit()
+        let healthyReply=String(decoding:healthyPipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+        precondition(healthyReply.contains("MOCK-US"))
+        _ = engine.relay.setBlocked(false,line:2)
+        let rAfter=try request(p)
+        precondition(rAfter.contains("MOCK-JP"))
+        engine.stop()
+        // Verify auditLog actually rotated cleanly when > 256 KB
+        let bigDir=dir.appendingPathComponent("audit_rot")
+        let bigLog=AuditLog(directory:bigDir,enabled:true)
+        for idx in 0..<1800 { bigLog.record(source:.probe,action:.probeRetry,fromState:"flowing",toState:"warning",errorCode:"timeout_\(idx)") }
+        precondition(fm.fileExists(atPath:bigDir.appendingPathComponent("events.jsonl.1").path))
+        print("PASS per-group upstream port mode, single timeout retry, 3-timeout block, confirmed drift isolation, live healthy-group preservation, audit rotation")
     }
 }

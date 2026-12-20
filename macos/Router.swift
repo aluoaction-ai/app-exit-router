@@ -65,8 +65,12 @@ func parseNodes(_ source:Data,strict:Bool) throws -> [String:Node] {
 }
 
 typealias LocalBypass = (String,Int32)->Bool
+struct UpstreamSpec: Equatable {
+    let port: Int
+    let scheme: String // "http" | "socks5"
+}
 struct Plan {let bypass:LocalBypass?;let data:Data;let names:[String:Int];let ports:[Int];let password:String}
-func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, _ extra:String, bypass:LocalBypass?=nil) throws -> Plan {
+func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, _ extra:String, bypass:LocalBypass?=nil, upstreamSpecs:[Int:UpstreamSpec]=[:]) throws -> Plan {
     guard pins.count == 3 || (pins.count == 4 && bypass == nil), (1024...65535).contains(port), (1...65535).contains(upstream), port != upstream else { throw Problem("请检查端口，入口与上游不能相同。") }
     var proxies = [Node](), lines = [Node](), rules = ["IP-CIDR6,::/0,REJECT,no-resolve"]
     for (i,pin) in pins.enumerated() {
@@ -74,7 +78,12 @@ func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, 
         if pin == direct { target = "DIRECT" }
         else if pin != blocked {
             var n: Node
-            if pin == localHTTP || pin == localSOCKS {
+            if let spec = upstreamSpecs[i] {
+                guard (1024...65535).contains(spec.port), spec.port != port, ["http","socks5"].contains(spec.scheme) else {
+                    throw Problem("上游代理端口无效或指向当前入口，已阻止循环。")
+                }
+                n = ["type":spec.scheme,"server":"127.0.0.1","port":spec.port]
+            } else if pin == localHTTP || pin == localSOCKS {
                 n = ["type":pin == localHTTP ? "http":"socks5","server":"127.0.0.1","port":upstream]
             } else {
                 guard let picked = nodes[pin] else { throw Problem("固定节点缺失，已阻止启动。请重新导入原文件并核对线路。") }

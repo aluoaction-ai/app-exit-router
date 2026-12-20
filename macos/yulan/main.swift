@@ -30,7 +30,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     NSApp.mainMenu = menu
     let tray = NSMenu()
     for (t, s) in [
-      ("打开稳定器", #selector(show)), ("关闭代理并恢复原网络", #selector(halt)), ("恢复上一份配置", #selector(restore)),
+      ("打开稳定器", #selector(show)),
+      ("隐藏窗口", #selector(hideWindow)),
+      ("停止代理 / 恢复原网络", #selector(halt)),
+      ("恢复上一份配置", #selector(restore)),
       ("退出", #selector(quit)),
     ] {
       tray.addItem(withTitle: t, action: s, keyEquivalent: "").target = self
@@ -40,10 +43,13 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     session.changed = { [weak self] in
       guard let self else { return }
       self.item.button?.title =
-        self.session.alert != nil || self.session.reason.contains("警告")
+        !self.session.blockedGroups.isEmpty
+        ? "出口 · 阻断"
+        : self.session.alert != nil || self.session.reason.contains("警告")
         ? "出口 · 警告"
-        : self.session.observation?.guarded == true
-          ? "出口 · 监控" : self.session.engine.relay.flowing ? "出口 · TCP" : "出口 · 停"
+        : self.session.engine.relay.flowing
+          ? (self.session.isPortMode ? "出口 · 上游" : "出口 · TCP")
+          : self.session.observation?.guarded == true ? "出口 · 监控" : "出口 · 停"
       self.item.button?.toolTip = self.session.reason
       self.web.evaluateJavaScript("refresh()")
     }
@@ -75,7 +81,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       ]
       session.restoreSources([
         Subscription(
-          file: file, vendor: "Clash Verge Rev", title: "模拟订阅", active: true, nodes: demo)
+          file: file, vendor: "Clash Verge Rev", title: "模拟订阅", active: true, nodes: demo,
+          quotaText: "已用 14.0 GB / 100.0 GB (14%)", expireText: "到期 2027-01-13")
       ])
       session.profile.countries = Dictionary(
         uniqueKeysWithValues: groups.enumerated().map { ($0.element, $0.offset == 0 ? "JP" : "HK") }
@@ -88,10 +95,45 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         session.sources.append(spare)
         session.load(spare, 1)
       }
-      session.reason = "模拟订阅 · 仅供界面验收"
+      session.upstreams = [
+        UpstreamEntry(
+          id: "port:7890", vendor: "阡陌星云", label: "阡陌星云 · 127.0.0.1:7890", port: 7890,
+          capability: .mixed, manual: false, running: true, ownerStatus: "privileged_or_unknown",
+          ownerName: "", ownerPID: 0, systemProxyTarget: true, controllerExcluded: false,
+          note: "当前系统代理指向此端口"),
+        UpstreamEntry(
+          id: "port:7897", vendor: "Clash Verge Rev", label: "Clash Verge Rev · 127.0.0.1:7897", port: 7897,
+          capability: .mixed, manual: false, running: true, ownerStatus: "privileged_or_unknown",
+          ownerName: "", ownerPID: 0, systemProxyTarget: false, controllerExcluded: false,
+          note: "本机回环可用"),
+        UpstreamEntry(
+          id: "port:9097", vendor: "Clash Verge Rev", label: "Clash Verge Rev · 127.0.0.1:9097", port: 9097,
+          capability: .controlAPI, manual: false, running: true, ownerStatus: "privileged_or_unknown",
+          ownerName: "", ownerPID: 0, systemProxyTarget: false, controllerExcluded: true,
+          note: "控制接口已排除"),
+        UpstreamEntry(
+          id: "tun:com.example.tunonly", vendor: "示例隧道VPN", label: "示例隧道VPN · 仅系统隧道", port: 0,
+          capability: .tunOnly, manual: false, running: true, ownerStatus: "tunnel_only",
+          ownerName: "示例隧道VPN", ownerPID: 0, systemProxyTarget: false, controllerExcluded: false,
+          note: "已发现但未提供可用本机代理端口"),
+      ]
+      session.mockSysProxy = [
+        "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890,
+        "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7890,
+        "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7890,
+      ]
+      if CommandLine.arguments.contains("--example-port") || CommandLine.arguments.contains("--example-port-multi") {
+        session.profile.operatingMode = "port"
+        session.profile.primaryUpstreamPort = 7890
+        if CommandLine.arguments.contains("--example-port-multi") {
+          session.profile.upstreamPorts = [groups[0]: 7890, groups[1]: 7897, groups[2]: 7897]
+        }
+      }
+      session.reason = "模拟环境 · 仅供界面验收"
     }
     if !snapshot {
       session.scanSources()
+      session.scanUpstreams()
       session.savedOnce = session.claimSavedOnce()
       session.scanDomestic(approvedOnly:true)
       if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
@@ -109,7 +151,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
-  @objc func halt() { session.japanDeadline = nil; session.releaseNetwork() }
+  @objc func hideWindow() { window.orderOut(nil) }
+  @objc func halt() { session.japanDeadline = nil; session.releaseNetwork(source: .menu) }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func restore() {
     guard !snapshot, session.denied.isEmpty, !session.switching, !session.externalChecking,
@@ -135,8 +178,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if session.installing { return .terminateCancel }
     if session.takeover.pending {
-      session.releaseNetwork()
+      session.releaseNetwork(source: .quit)
       if session.takeover.pending { return .terminateCancel }
+    } else if session.plan != nil {
+      session.stop("程序退出 · 已停止本地代理", source: .quit, errorCode: "app_quit")
     }
     return .terminateNow
   }
@@ -271,21 +316,28 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         self.web.callAsyncJavaScript(Self.interaction, arguments: [
           "exampleClash":CommandLine.arguments.contains("--example-clash"),
           "exampleActive":CommandLine.arguments.contains("--example-active"),
-          "exampleDark":CommandLine.arguments.contains("--example-dark")
+          "exampleDark":CommandLine.arguments.contains("--example-dark"),
+          "examplePort":CommandLine.arguments.contains("--example-port") || CommandLine.arguments.contains("--example-port-multi"),
+          "exampleBlocked":CommandLine.arguments.contains("--example-blocked")
         ], in: nil, in: .page) {
           outcome in
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
-            let saved = try self.session.decode(self.session.file)
-            guard saved.pins[3] == nil, saved.pins.prefix(3).allSatisfy({ $0 != nil }),
-              saved.countries?[groups[0]] == "JP"
-            else {
-              exit(4)
+            let portMode = CommandLine.arguments.contains("--example-port") || CommandLine.arguments.contains("--example-port-multi")
+            if !portMode {
+              let saved = try self.session.decode(self.session.file)
+              guard saved.pins[3] == nil, saved.pins.prefix(3).allSatisfy({ $0 != nil }),
+                saved.countries?[groups[0]] == "JP"
+              else {
+                exit(4)
+              }
+              print(
+                "PASS WKWebView country, channel, node, refresh, persisted",
+                saved.dual == true ? "dual" : "single")
+            } else {
+              print("PASS WKWebView upstream port mode, capability limits, zero third-party TUN toggle")
             }
-            try fm.removeItem(at: self.session.directory)
-            print(
-              "PASS WKWebView country, channel, node, refresh, persisted three pins",
-              saved.dual == true ? "dual" : "single")
+            try? fm.removeItem(at: self.session.directory)
             self.capture()
           } catch {
             print("UI test failed", error)
@@ -311,6 +363,20 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     };
     const toggle=document.getElementById('btnToggle');
     assert(!toggle.disabled&&toggle.textContent==='接管代理','initially off');
+    const cards0=Array.from(document.querySelectorAll('.route-card'));
+    assert(cards0.length===3,'must have exactly 3 cards');
+    assert(!cards0.some(c=>c.textContent.includes('夸克')),'browser card must not mention quark');
+    assert(!cards0.some(c=>c.textContent.includes('其他应用')),'no other-apps card');
+    if(examplePort){
+      const upPanel=document.querySelector('.mac-upstream-panel');
+      assert(upPanel&&!upPanel.hidden,'upstream panel visible in port mode');
+      assert(upPanel.textContent.includes('控制接口'),'control API clearly labeled');
+      assert(upPanel.textContent.includes('仅系统隧道'),'TUN-only VPN clearly labeled');
+      assert(document.getElementById('macCloseTun').hidden,'never offer closing third-party TUN');
+      assert(cards0.every(c=>c.querySelector('.card-country-sel').disabled),'port mode disables fake country lock');
+      assert(cards0.some(c=>c.querySelector('.latency-pill').textContent==='跟随上游'),'honest follows-upstream badge');
+      return true;
+    }
     const original=request;
     const intents=[],modes=[];
     let mode='ready';
@@ -328,6 +394,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       if(mode==='recovery')data.recovery=true;
       if(mode==='monitored'){
         data.clash_tun=true;data.owned=false;data.guarded=true;
+        data.controller={kind:'clash_tun',label:'Clash TUN 接管',port:7897,detail:'只读监控',external_conflict:true};
         data.guard_groups=[true,true,true];data.guard_counts=[0,0,0];
         data.route_lines.forEach((l,i)=>{
           l.country='JP';l.actual_country=i?'HK':'JP';l.preset=true;
@@ -351,12 +418,13 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(toggle.textContent==='接管代理'&&document.getElementById('statusText').textContent.includes('Clash 后台 TUN'),'monitor after recovery');
     const closeTun=document.getElementById('macCloseTun');
     const badges=()=>Array.from(document.querySelectorAll('.route-card .latency-pill'),n=>n.textContent);
-    assert(closeTun.offsetWidth&&!closeTun.disabled&&badges()[2].includes('香港'),'Clash owner and real browser region');
-    assert(document.getElementById('routeSummary').textContent.includes('2 组'),'two mismatched presets');
+    assert(closeTun.hidden,'never show close third-party TUN');
+    assert(document.getElementById('macLocalOnlyBtn').offsetWidth>0,'offer local-only mode on TUN conflict');
+    assert(badges()[2].includes('香港'),'real browser region shown');
     assert(![...document.querySelectorAll('.mac-report')].some(n=>n.textContent),'compact cards');
     assert(![...document.querySelectorAll('.route-card [role=switch]')].some(n=>n.offsetWidth),'no fake group TUN');
-    closeTun.click();closeTun.click();await wait(170);await refresh();
-    assert(intents.join('')==='11'&&modes[1]==='system','one guarded takeover using saved pins');
+    toggle.click();await wait(160);await refresh();
+    assert(intents.join('')==='11'&&modes[1]==='system','one takeover request');
     mode='on';await refresh();
     assert(closeTun.hidden&&badges().every(t=>t.includes('日本')),'live JP after takeover');
     assert(toggle.textContent==='关闭代理','on');
@@ -382,8 +450,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     check.click();
     await until(()=>latestStatus.local_apps[0].enabled===false);
     switchTab('rules');
+    // Even with --mock-occupied 0,2, IDLE preset editing MUST remain enabled!
     for(let i=0;i<3;i++){
       const card=cards[i],sel=card.querySelector('.card-node-sel'),country=card.querySelector('.card-country-sel');
+      assert(!country.disabled,'idle country preset must stay editable even when apps are running');
       if(i===0){
         choose(country,'HK');
         await until(()=>latestStatus.route_lines[i].country==='HK');
@@ -405,6 +475,15 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       choose(sel,node);
       await until(()=>latestStatus.route_lines[i].preset&&latestStatus.route_lines[i].node===node);
       assert(sel.value===node,'save reset selection');
+      if(i===0){
+        assert(!country.disabled,'idle country editable after pin saved');
+        choose(country,'HK');
+        await until(()=>latestStatus.route_lines[0].pending_country===true);
+        const cancelBtn=card.querySelector('.mac-reset');
+        assert(cancelBtn&&cancelBtn.textContent==='取消更改','cancel draft button visible');
+        cancelBtn.click();
+        await until(()=>latestStatus.route_lines[0].pending_country===false&&latestStatus.route_lines[0].country==='JP'&&latestStatus.route_lines[0].node===node);
+      }
     }
     const err=await (await request('/api/select',{body:JSON.stringify({group:latestStatus.route_lines[0].id,node:'1 · 香港 01'})})).json();
     assert(!err.ok&&err.error.includes('不符'),'wrong region accepted');
@@ -461,7 +540,35 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     bypass.click();await until(()=>sent.length===4);
     assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
     request=original;await refresh();
-    if(exampleActive){
+    if(exampleBlocked){
+      request=async(url,opts={})=>{
+        const response=await original(url,opts);
+        if(url!=='/api/status')return response;
+        const data=await response.json();
+        if(exampleDark)data.settings.theme='dark';
+        Object.assign(data,{active:true,owned:true,paused:false,clash_tun:false,watching:true,supervised:true,
+          blocked_groups:[1],reason:'警告 · 1 组已阻断，其余保持运行',port_alive:true});
+        data.route_lines.forEach((l,i)=>{
+          const node=l.node.slice(0,4)+'日本 03 · 东京专线';
+          Object.assign(l,{
+            can_switch:i!==1,can_clear:true,can_country:false,
+            occupied_procs:i===0?['ChatGPT','Codex']:[],
+            measured_country:i===1?'':'JP',ok:i!==1,
+            blocked_group:i===1,blocked_reason:i===1?'已确认 IPv4 出口漂移，仅阻断本组':'',
+            probe_warning:i===2?'单次探测超时（第 1/3 次），正在重试，保持当前节点':'',
+            options:[node,...l.options],node
+          });
+        });
+        return {ok:true,json:async()=>data};
+      };
+      await refresh();
+      document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();});
+      assert(cards[0].querySelector('.mac-inline-note').textContent.includes('Codex'),'visible occupied process names');
+      assert(cards[1].querySelector('.latency-pill').textContent==='已阻断','single group blocked');
+      assert(cards[1].querySelector('.mac-reset').textContent==='恢复本组','recover button visible on blocked group');
+      assert(cards[0].querySelector('.latency-pill').textContent.includes('日本'),'healthy group stays flowing');
+      assert(cards[2].querySelector('.mac-inline-note').textContent.includes('超时'),'single timeout warning visible');
+    }else if(exampleActive){
       request=async(url,opts={})=>{
         const response=await original(url,opts);
         if(url!=='/api/status')return response;
@@ -507,7 +614,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     """
   func capture() {
     self.web.evaluateJavaScript(
-      "[document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length, document.getElementById('routesGrid').getBoundingClientRect().top, document.getElementById('routesGrid').getBoundingClientRect().bottom]"
+      "document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();}); [document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length, document.getElementById('routesGrid').getBoundingClientRect().top, document.getElementById('routesGrid').getBoundingClientRect().bottom]"
     ) { result, error in
       print(result ?? "UI error")
       let config = WKSnapshotConfiguration()

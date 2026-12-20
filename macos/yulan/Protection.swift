@@ -63,6 +63,11 @@ struct Profile: Codable {
   var theme = "light"
   var dual: Bool?
   var localApps: [String: Bool]?
+  var operatingMode: String? // "subscription" | "port"
+  var primaryUpstreamPort: Int?
+  var upstreamPorts: [String: Int]? // group id -> loopback port override
+  var manualPorts: [ManualPort]?
+  var upstreamBaseline: [String: ExitPair]?
   // Keep the fourth legacy binding on disk for rollback and Clash monitoring only.
   var independent: Profile {
     var copy = self
@@ -132,6 +137,11 @@ func probe(_ plan: Plan, _ enabled: Set<String>, overrides: [Int:Plan] = [:], re
     results[groups[i]] = try result.get()
   }
   return results
+}
+func probeSingleLine(_ plan: Plan, _ i: Int, override: Plan? = nil, retryTransport: Bool = false) throws -> ExitPair {
+  let effective = override ?? plan
+  guard effective.ports.indices.contains(i) else { throw Problem("缺少线路端口") }
+  return try probeLine(effective, i, retryTransport)
 }
 private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws -> ExitPair {
   func fetch(_ host: String, _ family: Int32, attempts:Int) throws -> Address {

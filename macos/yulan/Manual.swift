@@ -3,6 +3,9 @@ import AppKit
 // The country picker concerns explicit apps, not every process using the browser default.
 enum CountryGate {
   static func occupied(_ paths: [String], _ rules: [String:String]) -> Set<Int> {
+    Set(occupiedMap(paths, rules).keys)
+  }
+  static func occupiedMap(_ paths: [String], _ rules: [String:String]) -> [Int: [String]] {
     var names = [String:Int]()
     for (i,list) in appNames.enumerated() {
       for name in list { names[name.lowercased()] = i }
@@ -12,31 +15,61 @@ enum CountryGate {
       names[name.lowercased()] = i
       names["/" + name.lowercased()] = i
     }
-    var result = Set<Int>()
+    var result = [Int: Set<String>]()
     for path in paths where !path.isEmpty {
+      // Never flag our own stabilizer binary as occupying a route group.
+      if path.hasSuffix("/IPExitStabilizer") { continue }
       // Shared WebKit networking also serves our own dashboard. Safari itself is tracked.
       if path.hasSuffix("/com.apple.WebKit.Networking") &&
           rules.keys.allSatisfy({ $0.lowercased() != "com.apple.webkit.networking" }) { continue }
+      var matchedLine: Int?
       let line = routeIndex(path, names)
-      if line < 3 { result.insert(line); continue }
-      if let range = path.range(of: ".app/Contents/") {
+      if line < 3 {
+        matchedLine = line
+      } else if let range = path.range(of: ".app/Contents/") {
         let name = URL(fileURLWithPath: String(path[..<range.lowerBound])).lastPathComponent
-        if let i = names[name.lowercased()] { result.insert(i) }
+        if let i = names[name.lowercased()] { matchedLine = i }
+      }
+      if let matchedLine {
+        let procName = URL(fileURLWithPath: path).lastPathComponent
+        var set = result[matchedLine] ?? []
+        if set.count < 6 { set.insert(procName) }
+        result[matchedLine] = set
       }
     }
-    return result
+    return result.mapValues { $0.sorted() }
   }
 }
 extension Session {
-  func occupiedGroups() -> Set<Int> {
-    if snapshot { return [] }
+  static func parseMockOccupied() -> Set<Int> {
+    guard interactionCheck,
+      let idx = CommandLine.arguments.firstIndex(of: "--mock-occupied"),
+      idx + 1 < CommandLine.arguments.count
+    else { return [] }
+    return Set(CommandLine.arguments[idx + 1].split(separator: ",").compactMap { Int($0) }.filter { (0..<3).contains($0) })
+  }
+  func occupiedDetail() -> [Int: [String]] {
+    if snapshot {
+      if interactionCheck && !mockOccupied.isEmpty {
+        let demo = [["ChatGPT", "Codex"], ["Antigravity"], ["Google Chrome"]]
+        return Dictionary(uniqueKeysWithValues: mockOccupied.map { ($0, demo[$0]) })
+      }
+      return [:]
+    }
     guard let text = try? Resident.output("/bin/ps", ["-ax", "-o", "comm="]), !text.isEmpty
-    else { return [0,1,2] }
+    else { return [0: ["进程状态待核实"], 1: ["进程状态待核实"], 2: ["进程状态待核实"]] }
     let paths = text.split(separator: "\n").map { $0.trimmingCharacters(in:.whitespaces) }
-    return CountryGate.occupied(paths, profile.independent.rules)
+    return CountryGate.occupiedMap(paths, profile.independent.rules)
+  }
+  func occupiedGroups() -> Set<Int> {
+    Set(occupiedDetail().keys)
   }
   func requireClosed(_ i: Int) throws {
-    if occupiedGroups().contains(i) { throw Problem("请先完全退出" + labels[i] + "及相关后台进程再改国家") }
+    let procs = occupiedDetail()[i] ?? []
+    if !procs.isEmpty {
+      let detail = procs.prefix(3).joined(separator: "、")
+      throw Problem("请先完全退出" + labels[i] + "（" + detail + "）后再更换国家")
+    }
   }
   var maySwitch: Bool {
     live && !pendingFirst && !starting && !installing && !damaged && !switching
@@ -57,25 +90,33 @@ extension Session {
         guard ask("断开" + labels[i] + "的代理？", "将使用本机原网络，可能暴露真实公网 IP。" + extra + "仅本次接管有效。")
         else { throw Problem("已取消，仍使用固定节点") }
       } else {
-        guard measured[id] == profile.expected[id], measured[id] != nil,
+        guard !blockedGroups.contains(i) else { throw Problem("本组因出口异常已阻断，请先点击「恢复本组」核验") }
+        guard activeBaseline(id) == measured[id], measured[id] != nil,
           Date().timeIntervalSince(updated) < 90 else { throw Problem("原固定出口尚未复核") }
       }
       guard stamp == epoch, maySwitch, !hotBusy else { throw Problem("网络状态已改变") }
       try checkEnvironment(previewCore,verifySignature:false,owned:true)
       try engine.relay.setDirect(value,line:i)
       if value { directGroups.insert(i) } else { directGroups.remove(i) }
+      audit.record(
+        source: .uiButton, action: .manualDirect,
+        fromState: value ? "proxied" : "direct", toState: value ? "direct" : "proxied",
+        lineIndex: i)
       writeHealth()
       log(labels[i] + (value ? " · 已手动直连" : " · 已恢复固定代理"))
       return
-    }
-    guard !directGroups.contains(i) || path == "/api/clear-stall" else {
-      throw Problem("请先接上代理再更换线路")
     }
     if path == "/api/clear-stall" {
       startError = nil
       let n = engine.relay.clear(line:i)
       log(labels[i] + " · 清理了 \(n) 条旧连接，节点保持不变")
       return
+    }
+    guard !directGroups.contains(i) else {
+      throw Problem("请先接上代理再更换线路")
+    }
+    guard !isPortMode else {
+      throw Problem("上游端口模式下请在原客户端选择节点；稳定器不会改写第三方策略")
     }
     if path == "/api/route-lines" {
       guard body["action"] == "update", let cc = body["country"], Market.valid(cc),
@@ -155,8 +196,15 @@ extension Session {
                 self.epoch = UUID()
                 self.checking = false
                 self.countryDraft[i] = nil
+                self.blockedGroups.remove(i)
+                self.probeTimeouts[i] = nil
+                self.probeWarnings[i] = nil
+                _ = self.engine.relay.setBlocked(false, line: i)
                 self.measured[id] = sample
                 self.hotBusy = false
+                self.audit.record(
+                  source: .uiButton, action: .presetSave,
+                  fromState: "active", toState: "active", lineIndex: i)
                 self.log(labels[i] + " · 已切换并锁定新 IPv4，仅本组重连")
                 self.verify()
                 if let retired { DispatchQueue.global().async { retired.0.stop() } }

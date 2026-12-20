@@ -75,7 +75,11 @@ enum GroupGuard {
     return ids(rows, index)
   }
   // Re-read the pinned selector and ordered rules immediately before every change.
+  // Third-party selector mutation is disabled in normal mode; only alert-only observation runs.
   static func change(_ index: Int, seal: String, block: Bool) throws {
+    guard Observation.allowThirdPartyMutation else {
+      throw Problem("第三方 VPN 仅允许只读监控，未修改外部策略组")
+    }
     let view = try Observation.sample()
     guard eligible(view, seal, index) else { throw Problem("规则或节点改变，无法安全修改") }
     if view.rejected.contains(index) != block {

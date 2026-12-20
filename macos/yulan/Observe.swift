@@ -58,7 +58,13 @@ struct Observation {
     }
     return try exchange(path, "GET", nil)
   }
+  // Hard safety invariant: third-party VPN mutation is disabled in all normal paths.
+  // Only an explicit user-confirmed restore of a pre-existing legacy handoff.json may temporarily enable it.
+  static var allowThirdPartyMutation = false
   static func setGroup(_ i: Int, _ value: String) throws {
+    guard allowThirdPartyMutation else {
+      throw Problem("已禁用对第三方 VPN 策略组的写入操作")
+    }
     guard names.indices.contains(i) else { throw Problem("未知分组") }
     _ = try exchange("proxies/" + names[i], "PUT", ["name": value])
   }
@@ -89,6 +95,9 @@ struct Observation {
     return result
   }
   static func setTUNGroup(_ i: Int, on: Bool, seal: String) throws -> Observation {
+    guard allowThirdPartyMutation else {
+      throw Problem("已禁用修改第三方 VPN 的 TUN 分组开关，请在原客户端自行操作")
+    }
     let prior = try sample()
     guard (0..<3).contains(i), prior.capable, prior.seal == seal,
       prior.tunChoices[i] != nil, prior.warning == nil else { throw Problem("未核实 TUN 分组策略") }
@@ -114,6 +123,9 @@ struct Observation {
     return final
   }
   static func closeConnection(_ id: UUID) throws {
+    guard allowThirdPartyMutation else {
+      throw Problem("已禁用关闭第三方 VPN 的连接，稳定器只清理自身持有的连接")
+    }
     _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil)
   }
   // Resolve only the provider's transport hostname using the already selected Clash DNS.
@@ -143,11 +155,17 @@ struct Observation {
     return true
   }
   static func enableTunnel(_ enabled: Bool, addresses: [String]? = nil) throws {
+    guard allowThirdPartyMutation else {
+      throw Problem("已禁用修改第三方 VPN 的 TUN 模式，请在原客户端自行操作")
+    }
     var tun: Node = ["enable": enabled]
     if enabled, let addresses, !addresses.isEmpty { tun["inet6-address"] = addresses }
     _ = try exchange("configs", "PATCH", ["tun": tun])
   }
   private static func exchange(_ path: String, _ method: String, _ body: Node?) throws -> Node {
+    if method != "GET" && !allowThirdPartyMutation {
+      throw Problem("已拦截对第三方 VPN 的写请求（" + method + "）")
+    }
     let socket = "/tmp/verge/verge-mihomo.sock"
     let attributes = try fm.attributesOfItem(atPath: socket)
     guard attributes[.type] as? FileAttributeType == .typeSocket,

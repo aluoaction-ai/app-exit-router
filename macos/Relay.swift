@@ -11,10 +11,24 @@ final class Relay {
     private var routes=[Int:(port:Int, secret:String)]()
     private var lines=[UUID:Int]()
     private var manualDirect = Set<Int>()
+    private var blockedLines = Set<Int>()
+    func setBlocked(_ value:Bool, line:Int) -> Int {
+        queue.sync {
+            guard (0..<3).contains(line) else { return 0 }
+            if value {
+                blockedLines.insert(line)
+                return dropLine(line)
+            } else {
+                blockedLines.remove(line)
+                return 0
+            }
+        }
+    }
+    func blockedSnapshot() -> Set<Int> { queue.sync { blockedLines } }
     func setDirect(_ value:Bool, line:Int) throws {
         try queue.sync {
-            guard permitted, (0..<3).contains(line), routes[3] != nil, routes[line] != nil
-            else { throw Problem("本机入口不可用") }
+            guard permitted, !blockedLines.contains(line), (0..<3).contains(line), routes[3] != nil, routes[line] != nil
+            else { throw Problem("本机入口不可用或本组已阻断") }
             if value { manualDirect.insert(line) } else { manualDirect.remove(line) }
             _ = dropLine(line)
         }
@@ -95,7 +109,7 @@ final class Relay {
                 let line=resolvedLine(String(cString:path),pid,names,bypass)
                 self?.queue.async { [weak self] in
                     guard let self=self,self.clients[id] != nil else {return}
-                    guard self.permitted,ok,let route=self.routes[self.manualDirect.contains(line) ? 3 : line] else {self.finish(id);return}
+                    guard self.permitted,ok,!self.blockedLines.contains(line),let route=self.routes[self.manualDirect.contains(line) ? 3 : line] else {self.finish(id);return}
                     self.lines[id]=line
                     let target=route.port
                     let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
@@ -129,6 +143,7 @@ final class Relay {
         a.receive(minimumIncompleteLength:1,maximumLength:65536){ [weak self] data,_,end,error in
             guard let self=self,self.clients[id] != nil else {return}
             guard self.permitted,error==nil,end || data?.isEmpty==false else {self.finish(id);return}
+            if let line=self.lines[id], self.blockedLines.contains(line) {self.finish(id);return}
             if end && http {
                 // HTTP requests already carry framing. Let the core finish the response.
                 self.ended.insert(id)
@@ -147,7 +162,7 @@ final class Relay {
         }
     }
     func stop(){queue.sync {
-        generation=UUID();server?.cancel();server=nil;active=false;routes.removeAll();manualDirect.removeAll()
+        generation=UUID();server?.cancel();server=nil;active=false;routes.removeAll();manualDirect.removeAll();blockedLines.removeAll()
         for id in Array(clients.keys){finish(id)}
     }}
 }

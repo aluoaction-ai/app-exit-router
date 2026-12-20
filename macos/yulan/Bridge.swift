@@ -1,4 +1,5 @@
 import ServiceManagement
+import SystemConfiguration
 import WebKit
 
 extension Session {
@@ -42,14 +43,18 @@ extension Session {
     for (key,trial) in trials where trial.until > .now {
       if let node = pool[key], (try? Binding(key,node)) == trial.binding { tested[key] = trial.result }
     }
-    let occupied = occupiedGroups()
+    let occupiedMap = occupiedDetail()
+    let occupied = Set(occupiedMap.keys)
+    let portBindings = (try? currentUpstreamBindings()) ?? [:]
+    let portCounts = Dictionary(grouping: portBindings.values.map(\.port), by: { $0 }).mapValues(\.count)
     let lines: [Node] = groups.indices.prefix(3).map { i in
       let id = groups[i]
       let pin = profile.pins[i]
-      let country = countryDraft[i] ?? lock(i) ?? ""
+      let draftCC = countryDraft[i]
+      let country = draftCC ?? lock(i) ?? ""
       let choices = (byCountry[country] ?? []).map { $0.1 }.sorted()
       let current = liveNode(i)
-      let chosen = countryDraft[i] == nil ? (pin?.name ?? "") : ""
+      let chosen = draftCC == nil ? (pin?.name ?? "") : ""
       let missing =
         pin.map { item in
           guard let raw = pool[item.name], let actual = try? Binding(item.name, raw) else {
@@ -59,36 +64,85 @@ extension Session {
         } ?? false
       let bound = rules.filter { $0.value == id }.keys.sorted()
       let info = measured[id]?.display ?? "尚未验证"
-      let locked = profile.expected[id]?.display ?? "未锁定"
+      let locked = (isPortMode ? profile.upstreamBaseline?[id] : profile.expected[id])?.display ?? "未锁定"
+      let boundSpec = portBindings[i]
+      let boundEntry = boundSpec.flatMap { spec in upstreams.first { $0.port == spec.port } }
+      let sharedCount = boundSpec.map { portCounts[$0.port] ?? 0 } ?? 0
+      let followsUpstream = isPortMode && (sharedCount > 1 || boundSpec != nil)
+      let portIndependent = isPortMode && boundSpec != nil && sharedCount == 1
+      let canCountry = plan == nil ? !starting : ((!occupied.contains(i) || draftCC != nil) && maySwitch)
+      let isBlocked = blockedGroups.contains(i)
       return [
         "id": id, "name": labels[i], "builtin": true,
         "bypass_direct": directGroups.contains(i),
-        "tun_scoped": observation?.tunChoices[i] != nil,
-        "measured_country": flowing ? measured[id]?.v4.country ?? "" : "",
-        "tun_enabled": observation?.tun == true && (observation?.tunChoices[i] ?? true),
-        "can_tun": armed && plan == nil && observation?.tunChoices[i] != nil && !externalChecking && denied.isEmpty,
-        "tun_hint": tunHint(i),
-        "can_country": (!occupied.contains(i) || countryDraft[i] != nil) && (plan == nil || maySwitch),
-        "pending_country": countryDraft[i] != nil, "can_switch": maySwitch, "can_clear": maySwitch,
+        "blocked_group": isBlocked,
+        "blocked_reason": blockedReasons[i] ?? "",
+        "probe_warning": probeWarnings[i] ?? "",
+        "probe_timeouts": probeTimeouts[i] ?? 0,
+        "occupied_procs": occupiedMap[i] ?? [],
+        "tun_scoped": false,
+        "measured_country": flowing && !isBlocked ? measured[id]?.v4.country ?? "" : "",
+        "tun_enabled": false,
+        "can_tun": false,
+        "tun_hint": "已禁用修改第三方 VPN 的 TUN 开关",
+        "can_country": canCountry,
+        "pending_country": draftCC != nil, "draft_country": draftCC ?? "",
+        "can_switch": maySwitch && !isBlocked && !isPortMode, "can_clear": maySwitch,
         "icon": ["gpt", "gemini", "browser", "custom"][i],
         "bound_apps": bound, "node": choices.contains(chosen) && !missing ? chosen : "",
         "options": choices, "country": country,
         "country_name": country.isEmpty ? "待锁定" : Market.label(country),
         "current_node": current ?? "", "missing": missing, "preset": pin != nil,
-        "actual_country": external[id]?.v4.country
-          ?? "",
+        "actual_country": external[id]?.v4.country ?? "",
         "clash_sample": external[id]?.display ?? "未核验",
         "clash_expected": profile.externalBaseline?[id]?.display ?? "未绑定",
-        "actual": info, "expected": locked, "ok": flowing && pin != nil,
+        "actual": info, "expected": locked, "ok": flowing && !isBlocked && (isPortMode ? boundSpec != nil : pin != nil),
+        "upstream_port": boundSpec?.port ?? 0,
+        "upstream_scheme": boundSpec?.scheme ?? "",
+        "upstream_label": boundEntry?.label ?? (boundSpec.map { "127.0.0.1:\($0.port)" } ?? ""),
+        "follows_upstream": followsUpstream,
+        "port_independent": portIndependent,
+        "shared_upstream_count": sharedCount,
       ]
     }
     let subscriptions: [Node] = sources.map {
       [
         "id": $0.id, "vendor": $0.vendor, "title": $0.title, "active": $0.active,
         "count": $0.nodes.count,
+        "quota_text": $0.quotaText, "expire_text": $0.expireText,
+        "quota_exhausted": $0.quotaExhausted,
       ]
     }
+    let controller = UpstreamDiscovery.controllerStatus(
+      owned: takeover.pending && plan != nil,
+      localActive: plan != nil && !takeover.pending,
+      recovery: takeover.pending && plan == nil,
+      clashObservation: observation,
+      upstreams: upstreams,
+      sysProxySettings: snapshot ? mockSysProxy : (SCDynamicStoreCopyProxies(nil) as? Node),
+      vpnInventory: snapshot ? nil : (try? VPNInventory.read()),
+      routes: snapshot ? nil : VPNInventory.routes()
+    )
+    let distinctBoundPorts = Set(portBindings.values.map(\.port))
+    let sharedWarning: String
+    if isPortMode && portBindings.isEmpty {
+      sharedWarning = "请选择或添加一个可用的本机代理端口（不会改动第三方 VPN）。"
+    } else if isPortMode && distinctBoundPorts.count == 1 && portBindings.count > 1 {
+      sharedWarning = "三组当前共用同一个本机端口（127.0.0.1:\(distinctBoundPorts.first!)），无法独立锁定三个国家，仅显示「跟随上游」与实测出口。"
+    } else if isPortMode && distinctBoundPorts.count < portBindings.count {
+      sharedWarning = "部分分组共用同一上游端口，共享端口的分组将跟随上游策略。"
+    } else {
+      sharedWarning = ""
+    }
     return [
+      "operating_mode": isPortMode ? "port" : "subscription",
+      "controller": controller.dict,
+      "upstreams": upstreams.map(\.dict),
+      "scanning_upstreams": scanningUpstreams,
+      "primary_upstream_port": profile.primaryUpstreamPort ?? 0,
+      "shared_upstream_warning": sharedWarning,
+      "blocked_groups": blockedGroups.sorted(),
+      "audit_events": audit.snapshot(limit: 40),
       "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
       "scanning": scanning, "app_scan": scanningDomestic,
       "local_apps": localApps.map { item -> Node in
@@ -186,11 +240,105 @@ extension Session {
     guard
       !snapshot
         || (interactionCheck
-          && ["/api/route-lines", "/api/select", "/api/domestic/set", "/api/channels/promote", "/api/settings/set"].contains(parts.path))
+          && [
+            "/api/route-lines", "/api/select", "/api/domestic/set", "/api/channels/promote",
+            "/api/settings/set", "/api/draft/cancel", "/api/clear-pin", "/api/mode/set",
+            "/api/upstreams/bind", "/api/upstreams/scan", "/api/tun", "/api/external/recover",
+            "/api/group/recover",
+          ].contains(parts.path))
     else { throw Problem("只读预览") }
     if q("slot") == "2" && profile.dual != true { throw Problem("请先在设置中开启双通道") }
     if installing || switching { throw Problem("正在处理异常组，请稍候") }
     switch parts.path {
+    case "/api/audit/events":
+      return ["ok": true, "events": audit.snapshot(limit: 40)]
+    case "/api/mode/set":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再切换工作模式") }
+      guard let mode = body["mode"] ?? (q("mode").isEmpty ? nil : q("mode")),
+        ["subscription", "port"].contains(mode) else { throw Problem("未知工作模式") }
+      var next = profile
+      next.operatingMode = mode
+      try persist(next)
+      countryDraft.removeAll()
+      audit.record(source: .uiButton, action: .modeSwitch, fromState: isPortMode ? "subscription" : "port", toState: mode)
+      if mode == "port" && !snapshot { scanUpstreams() }
+      log(mode == "port" ? "已切换至上游本机代理端口模式 · 不改动第三方 VPN" : "已切换至私有订阅引擎模式")
+      return ok
+    case "/api/upstreams/scan":
+      if !snapshot { scanUpstreams() }
+      return ok
+    case "/api/upstreams/add":
+      guard !snapshot else { throw Problem("只读预览") }
+      guard let rawPort = body["port"], let port = Int(rawPort.trimmingCharacters(in: .whitespaces)) else {
+        throw Problem("请输入有效的端口号")
+      }
+      let label = String((body["label"] ?? "").trimmingCharacters(in: .whitespaces).prefix(40))
+      var selfPorts: Set<Int> = [previewPort]
+      if let p = plan { selfPorts.formUnion(p.ports) }
+      let cap = try UpstreamDiscovery.validateManualPort(
+        port, existing: profile.manualPorts ?? [],
+        selfPorts: selfPorts, knownControllers: UpstreamDiscovery.reservedControlPorts)
+      var next = profile
+      var list = next.manualPorts ?? []
+      list.append(ManualPort(port: port, label: label.isEmpty ? "手动端口" : label, scheme: cap.preferredScheme))
+      next.manualPorts = list
+      try persist(next)
+      scanUpstreams()
+      log("已添加本机端口 127.0.0.1:\(port)（\(cap.display)）")
+      return ok
+    case "/api/upstreams/remove":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再移除端口") }
+      guard let rawPort = body["port"], let port = Int(rawPort) else { throw Problem("缺少端口号") }
+      var next = profile
+      next.manualPorts?.removeAll { $0.port == port }
+      if next.primaryUpstreamPort == port { next.primaryUpstreamPort = nil }
+      if let map = next.upstreamPorts {
+        next.upstreamPorts = map.filter { $0.value != port }
+      }
+      try persist(next)
+      if !snapshot { scanUpstreams() }
+      log("已移除手动端口 127.0.0.1:\(port)")
+      return ok
+    case "/api/upstreams/bind":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再修改上游端口绑定") }
+      let rawPort = body["port"] ?? "0"
+      guard let port = Int(rawPort) else { throw Problem("端口无效") }
+      if port != 0 {
+        guard (1024...65535).contains(port), port != previewPort,
+          !UpstreamDiscovery.reservedControlPorts.contains(port),
+          snapshot || upstreams.contains(where: { $0.port == port && $0.usable })
+        else { throw Problem("该端口不可用或不是兼容的本机代理入口") }
+      }
+      var next = profile
+      if let groupId = body["group"], !groupId.isEmpty {
+        guard groups.prefix(3).contains(groupId) else { throw Problem("未知分组") }
+        var map = next.upstreamPorts ?? [:]
+        if port == 0 { map.removeValue(forKey: groupId) } else { map[groupId] = port }
+        next.upstreamPorts = map
+      } else {
+        next.primaryUpstreamPort = (port == 0) ? nil : port
+      }
+      try persist(next)
+      audit.record(source: .uiButton, action: .upstreamChange, fromState: "idle", toState: "idle", port: port > 0 ? port : nil)
+      log(port == 0 ? "已清除上游端口绑定" : "已绑定上游端口 127.0.0.1:\(port)")
+      return ok
+    case "/api/draft/cancel":
+      guard let id = body["id"] ?? (q("id").isEmpty ? nil : q("id")),
+        let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("未知分组") }
+      countryDraft[i] = nil
+      audit.record(source: .uiButton, action: .presetDraft, fromState: "draft", toState: "cancelled", lineIndex: i)
+      log("已取消国家更改，保留原固定节点与基准")
+      return ok
+    case "/api/group/recover":
+      guard let id = body["id"] ?? (q("id").isEmpty ? nil : q("id")),
+        let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("未知分组") }
+      if snapshot && interactionCheck {
+        blockedGroups.remove(i)
+        blockedReasons.removeValue(forKey: i)
+        return ok
+      }
+      try recoverBlockedGroup(i)
+      return ok
     case "/api/test-country":
       guard let i = groups.prefix(3).firstIndex(of:q("id")), let slot = Int(q("slot")),
         slot == 1 || (slot == 2 && profile.dual == true) else { throw Problem("请选择通道") }
@@ -216,22 +364,15 @@ extension Session {
       try setEnabled(value == "1", localOnly: body["mode"] == "local")
       return ok
     case "/api/tun":
-      guard let i = groups.prefix(3).firstIndex(of:body["id"] ?? ""), let seal = profile.ruleSeal,
-        let enable = body["enable"], ["0","1"].contains(enable), armed, !starting, plan == nil,
-        !takeover.pending, !externalChecking, denied.isEmpty else { throw Problem("请先核对 TUN 固定策略") }
-      guard ask(enable == "1" ? "接入本组 TUN？" : "停用本组 TUN？",
-        labels[i] + "的显式代理规则不会改变。停用会断开本组 TUN 连接并阻断未走代理的流量。") else {
-        throw Problem("已取消")
-      }
-      observation = try Observation.setTUNGroup(i,on:enable == "1",seal:seal)
-      return ok
+      audit.record(source: .uiButton, action: .thirdPartyWriteBlocked, fromState: stateToken, toState: stateToken)
+      throw Problem("已禁用修改第三方 VPN 的 TUN 开关，请在原客户端自行操作")
     case "/api/external/recover":
       guard let i = Int(q("index")) else { throw Problem("未知分组") }
       try recover(i)
       return ok
     case "/api/external/confirm":
-      guard denied.isEmpty, !switching, let before = observation, before.warning == nil else {
-        throw Problem("请先核实已有告警与阻断状态")
+      guard !switching, let before = observation, before.warning == nil else {
+        throw Problem("请先核实已有告警")
       }
       guard !externalChecking, observation?.guarded == true, external.count == 4 else {
         throw Problem("请先完成四组检测")
@@ -242,17 +383,17 @@ extension Session {
       }.joined(separator: "\n")
       guard
         ask(
-          "确认替换 Clash 出口比对基准？",
-          text + (before.capable ? "\n连续两次测到同一新 IP 时仅阻断异常组，超时仅告警。" : "\n当前策略仅支持告警。")),
+          "确认记录外部 Clash 只读比对基准？",
+          text + "\n新架构下仅做只读监控与告警，不会改动 Clash 策略组。"),
         sample == external, before.seal == observation?.seal,
         !externalChecking
       else { return ok }
       var next = profile
       next.externalBaseline = sample
-      next.ruleSeal = before.capable ? before.seal : nil
+      next.ruleSeal = nil
       try persist(next)
       externalWarning = nil
-      log(armed ? "已保存基准 · 已启用分组阻断" : "已保存基准 · 仅告警")
+      log("已保存只读比对基准 · 仅告警不改第三方策略")
       return ok
     case "/api/external/periodic":
       if !autoProbe {
@@ -445,24 +586,35 @@ extension Session {
         let country = body["country"], Market.valid(country),
         nodes.keys.contains(where: { Market.code($0) == country })
       else { throw Problem("订阅缺少该地区节点") }
-      if let previous = lock(i), previous != country { try requireClosed(i) }
+      // Idle preset editing never requires closing running apps!
+      // Store as a draft until a valid same-country node is chosen, preserving the original pin & baseline.
+      if let previous = lock(i), previous == country {
+        countryDraft[i] = nil
+        audit.record(source: .uiButton, action: .presetDraft, fromState: "draft", toState: "idle", lineIndex: i)
+        log("已取消国家更改，保留原预设")
+        return ok
+      }
+      if profile.pins[i] != nil {
+        countryDraft[i] = country
+        audit.record(source: .uiButton, action: .presetDraft, fromState: "idle", toState: "draft", lineIndex: i)
+        log("已选择预设国家「" + Market.label(country) + "」草稿 · 请选择同国节点后生效（原绑定暂保留）")
+        return ok
+      }
       var locks = next.countries ?? [:]
       locks[id] = country
       next.countries = locks
-      if let name = next.pins[i]?.name, Market.code(name) != country {
-        guard ask("修改锁定地区？", "将清除该组独立入口的原节点预设。现网节点和原有 IP 基准保持不变。") else { throw Problem("已取消修改") }
-        try requireClosed(i)
-        next.pins[i] = nil
-      }
+      countryDraft[i] = nil
       try persist(next)
+      audit.record(source: .uiButton, action: .presetSave, fromState: "idle", toState: "idle", lineIndex: i)
       log("已锁定" + Market.label(country) + " · 请手动选择同地区节点，现网未变")
       return ok
     case "/api/clear-pin":
       guard let i = groups.prefix(3).firstIndex(of: q("group")) else { throw Problem("未知组") }
-      if lock(i) != nil { try requireClosed(i) }
+      countryDraft[i] = nil
       next.pins[i] = nil
       next.countries?.removeValue(forKey: groups[i])
       try persist(next)
+      audit.record(source: .uiButton, action: .presetSave, fromState: "idle", toState: "idle", lineIndex: i)
       log("已清除独立预设 · 当前分流未变")
       return ok
     case "/api/import", "/api/discover", "/api/sources/refresh":
@@ -494,8 +646,9 @@ extension Session {
       let name = body["node"] ?? q("node")
       if name == blocked {
         next.pins[i] = nil
+        countryDraft[i] = nil
       } else {
-        guard let country = lock(i) else { throw Problem("请在本组第 1 项选择国家或地区，选中即锁定") }
+        guard let country = countryDraft[i] ?? lock(i) else { throw Problem("请在本组第 1 项选择国家或地区，选中即锁定") }
         guard let node = nodes[name] else { throw Problem("当前订阅中找不到这个节点，请刷新订阅") }
         guard Market.code(name) == country else { throw Problem("节点与已锁定地区不符，请重选节点") }
         var locks = next.countries ?? [:]
@@ -506,7 +659,7 @@ extension Session {
           !ask(
             "同名节点的地址或身份已改变，确认重新绑定？",
             labels[i] + "\n" + name + "\n身份摘要 " + String(pin.identity.prefix(16))
-              + "\n不会修改 Clash 正在使用的节点。独立入口将核验 IPv4 地区及原出口基准。")
+              + "\n不会修改第三方 VPN 正在使用的节点。独立入口将核验 IPv4 地区及原出口基准。")
         {
           throw Problem("已取消，保留原绑定")
         }
@@ -516,6 +669,7 @@ extension Session {
           next.manualRebind = pending
         }
         next.pins[i] = pin
+        countryDraft[i] = nil
         if let slot = Int(name.prefix(1)), (1...2).contains(slot), !sourceIDs[slot - 1].isEmpty {
           var sources = next.sources ?? [:]
           sources[String(slot - 1)] = sourceIDs[slot - 1]
