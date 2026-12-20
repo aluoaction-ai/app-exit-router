@@ -9,7 +9,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   var downloading = false
   var offered: MacUpdate?
-  var offeredProxy: VerifiedProxy?
+  var offeredContext: UpdateTransportContext?
+  var offeredAllowPreview = false
+  var updateRequestSeq = 0
+  var updatePhase: UpdatePhase = .idle
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()
@@ -232,104 +235,187 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let refreshing =
         endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
       let release = endpoint?.path == "/api/update/check"
+      if endpoint?.path == "/api/update/status" {
+        let pending = session.pendingUpdate.flatMap { p -> Node? in
+          guard p.needsSwitch || p.phase == UpdatePhase.rollbackFailed.rawValue else { return nil }
+          return [
+            "version": p.version, "build": p.build, "phase": p.phase,
+            "previous_version": p.previousVersion,
+            "launch_agent_updated": p.launchAgentUpdated,
+          ]
+        }
+        replyHandler([
+          "ok": true,
+          "phase": pending != nil ? (pending?["phase"] ?? updatePhase.rawValue) : updatePhase.rawValue,
+          "downloading": downloading,
+          "has_offer": offered != nil,
+          "offer_version": offered?.version ?? "",
+          "offer_prerelease": offered?.prerelease ?? false,
+          "proxy_label": offeredContext.map { $0.proxy.sourceLabel } ?? "",
+          "proxy_scheme": offeredContext.map { $0.proxy.scheme.uppercased() } ?? "",
+          "pending_update": pending ?? NSNull(),
+        ], nil)
+        return
+      }
       if !snapshot && (release || endpoint?.path == "/api/update/install") {
-        // Unified check & install eligibility: use the currently verified local proxy
-        // (stabilizer relay line 2, selected upstream port, or current system proxy).
-        // Never requires legacy Clash ruleSeal/armed, never switches VPN, never falls back direct.
         guard !downloading, !session.switching, !session.starting else {
           throw Problem("请等待当前网络操作完成")
         }
         let body = payload["body"] as? [String: String] ?? [:]
-        let allowPreview = body["allow_preview"] == "1"
-        let item = release ? nil : offered
-        let pinnedProxy: VerifiedProxy
-        if release {
-          pinnedProxy = try session.resolveUpdateProxy()
+        let allowPreview: Bool
+        if let raw = body["allow_preview"] {
+          allowPreview = (raw == "1") && MacUpdate.isPreviewBuild
         } else {
-          guard let item, item.available, let oldProxy = offeredProxy else {
-            throw Problem("请先点击「重试检查」确认可用更新与代理入口")
+          allowPreview = MacUpdate.isPreviewBuild
+        }
+        let item = release ? nil : offered
+        let ctx: UpdateTransportContext
+        if release {
+          offered = nil
+          offeredContext = nil
+          offeredAllowPreview = allowPreview
+          ctx = try session.buildUpdateTransportContext()
+          updatePhase = .checking
+        } else {
+          guard let item, let oldCtx = offeredContext,
+            item.isAvailable(installedVersion: MacUpdate.current, allowPreviewChannel: offeredAllowPreview)
+          else {
+            throw Problem("请先点击「重试检查」确认可用更新与受保护代理入口")
           }
-          try Online.verifyProxyUnchanged(oldProxy)
-          pinnedProxy = oldProxy
+          if let pending = MacUpdate.loadPending(in: session.directory), pending.needsSwitch {
+            throw Problem("已有待切换版本 v\(pending.version)，请先切换或撤销后再安装")
+          }
+          try session.validateUpdateTransport(oldCtx)
+          ctx = oldCtx
           guard
             ask(
               "安装 macOS " + item.version + "？",
-              "将通过已核实的 \(pinnedProxy.sourceLabel)（\(pinnedProxy.scheme.uppercased())）下载，验证 SHA-256、Ed25519 签名及应用标识。并行安装并保留当前版本；若启用登录守护，失败将自动回滚。")
+              "将锁定 \(ctx.proxy.sourceLabel)（\(ctx.proxy.scheme.uppercased())）下载并校验 SHA-256、Ed25519 签名与 ZIP 结构。并行安装并保留当前版本；若启用登录守护，失败将完整回滚。")
           else {
-            replyHandler(["ok": true, "cancelled": true], nil)
+            updatePhase = .cancelled
+            replyHandler(["ok": true, "cancelled": true, "phase": UpdatePhase.cancelled.rawValue], nil)
             return
           }
+          updatePhase = .downloading
         }
-        if release {
-          offered = nil
-          offeredProxy = nil
-        }
+        updateRequestSeq &+= 1
+        let mySeq = updateRequestSeq
         downloading = true
         let stateDir = session.directory
+        let effectiveAllowPreview = release ? allowPreview : offeredAllowPreview
         DispatchQueue.global(qos: .utility).async {
+          let preflight: () throws -> Void = {
+            var failure: Error?
+            DispatchQueue.main.sync {
+              do {
+                if self.updateRequestSeq != mySeq { throw Problem("更新任务已被新检查取代") }
+                try self.session.validateUpdateTransport(ctx)
+              } catch { failure = error }
+            }
+            if let failure { throw failure }
+          }
           let result = Result { () throws -> (MacUpdate?, PendingUpdateRecord?) in
             if let item {
-              let record = try item.install(proxy: pinnedProxy, stateDir: stateDir)
+              let record = try item.install(
+                proxy: ctx.proxy,
+                internalAuthPassword: ctx.internalAuthPassword,
+                stateDir: stateDir,
+                allowPreviewChannel: effectiveAllowPreview,
+                preflightCheck: preflight,
+                ownerLookup: { self.session.currentOwner(of: $0) })
               return (nil, record)
             }
-            let found = try MacUpdate.latest(proxy: pinnedProxy, allowPreviewChannel: allowPreview)
+            let found = try MacUpdate.latest(
+              proxy: ctx.proxy,
+              internalAuthPassword: ctx.internalAuthPassword,
+              installedVersion: MacUpdate.current,
+              allowPreviewChannel: effectiveAllowPreview,
+              preflightCheck: preflight,
+              ownerLookup: { self.session.currentOwner(of: $0) })
             return (found, nil)
           }
           DispatchQueue.main.async {
-            self.downloading = false
+            if self.updateRequestSeq == mySeq { self.downloading = false }
+            guard self.updateRequestSeq == mySeq else {
+              replyHandler(["ok": false, "stale": true, "error": "已发起新的更新检查"], nil)
+              return
+            }
             do {
               let (found, installedRecord) = try result.get()
               if let found {
-                self.offered = found
-                self.offeredProxy = pinnedProxy
+                let isAvail = found.isAvailable(installedVersion: MacUpdate.current, allowPreviewChannel: effectiveAllowPreview)
+                self.offered = isAvail ? found : nil
+                self.offeredContext = isAvail ? ctx : nil
+                self.updatePhase = isAvail ? .available : .idle
                 self.session.audit.record(
                   source: .update, action: .updateCheck,
                   fromState: self.session.auditState, toState: self.session.auditState)
                 replyHandler(
                   [
                     "ok": true,
+                    "phase": self.updatePhase.rawValue,
                     "tag": found.version,
                     "version": found.version,
                     "signed": found.signed,
-                    "available": found.available,
+                    "available": isAvail,
                     "prerelease": found.prerelease,
-                    "proxy_label": pinnedProxy.sourceLabel,
-                    "proxy_scheme": pinnedProxy.scheme.uppercased(),
-                    "pending_update": self.session.pendingUpdate.map {
-                      ["version": $0.version, "previous_version": $0.previousVersion] as Node
+                    "allow_preview": effectiveAllowPreview,
+                    "proxy_label": ctx.proxy.sourceLabel,
+                    "proxy_scheme": ctx.proxy.scheme.uppercased(),
+                    "pending_update": self.session.pendingUpdate.flatMap { p -> Node? in
+                      guard p.needsSwitch || p.phase == UpdatePhase.rollbackFailed.rawValue else { return nil }
+                      return ["version": p.version, "phase": p.phase, "previous_version": p.previousVersion, "launch_agent_updated": p.launchAgentUpdated]
                     } ?? NSNull(),
                   ], nil)
               } else if let installedRecord {
                 self.offered = nil
-                self.offeredProxy = nil
+                self.offeredContext = nil
                 self.session.pendingUpdate = installedRecord
+                self.updatePhase = installedRecord.launchAgentUpdated ? .switchPending : .staged
                 self.session.audit.record(
                   source: .update, action: .updateInstall,
                   fromState: self.session.auditState, toState: .pendingSwitch)
                 replyHandler(
                   [
                     "ok": true,
+                    "phase": self.updatePhase.rawValue,
                     "installed": true,
                     "version": installedRecord.version,
-                    "proxy_label": pinnedProxy.sourceLabel,
-                    "proxy_scheme": pinnedProxy.scheme.uppercased(),
-                    "pending_update": ["version": installedRecord.version, "previous_version": installedRecord.previousVersion] as Node,
+                    "launch_agent_updated": installedRecord.launchAgentUpdated,
+                    "proxy_label": ctx.proxy.sourceLabel,
+                    "proxy_scheme": ctx.proxy.scheme.uppercased(),
+                    "pending_update": [
+                      "version": installedRecord.version,
+                      "phase": installedRecord.phase,
+                      "previous_version": installedRecord.previousVersion,
+                      "launch_agent_updated": installedRecord.launchAgentUpdated,
+                    ] as Node,
                   ], nil)
               } else {
-                replyHandler(["ok": false, "error": "未收到更新结果", "can_retry": true], nil)
+                self.updatePhase = .failed
+                replyHandler(["ok": false, "phase": "failed", "error": "未收到更新结果", "can_retry": true], nil)
               }
             } catch {
+              let msg = (error as? Problem)?.errorDescription ?? "更新失败，现有版本继续运行"
+              if release {
+                self.offered = nil
+                self.offeredContext = nil
+              }
+              self.updatePhase = msg.contains("回滚未完成") ? .rollbackFailed : .failed
               self.session.audit.record(
                 source: .update, action: release ? .updateCheck : .updateInstall,
-                fromState: self.session.auditState, toState: self.session.auditState,
-                errorCode: release ? .updateVerifyFailed : .updateInstallFailed)
+                fromState: self.session.auditState,
+                toState: self.updatePhase == .rollbackFailed ? .rollbackFailed : self.session.auditState,
+                errorCode: self.updatePhase == .rollbackFailed ? .updateRollbackFailed : (release ? .updateVerifyFailed : .updateInstallFailed))
               replyHandler(
                 [
                   "ok": false,
-                  "error": (error as? Problem)?.errorDescription ?? "更新失败，现有版本继续运行",
-                  "proxy_label": pinnedProxy.sourceLabel,
-                  "proxy_scheme": pinnedProxy.scheme.uppercased(),
+                  "phase": self.updatePhase.rawValue,
+                  "error": msg,
+                  "proxy_label": ctx.proxy.sourceLabel,
+                  "proxy_scheme": ctx.proxy.scheme.uppercased(),
                   "can_retry": true,
+                  "needs_recheck": release || msg.contains("代理") || msg.contains("变化") || msg.contains("线路"),
                 ], nil)
             }
           }
@@ -338,7 +424,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       }
       if !snapshot && (refreshing || endpoint?.path == "/api/online") {
         guard !downloading, session.plan == nil else { throw Problem("请等待操作完成或停止本地入口") }
-        let proxy = try session.resolveUpdateProxy()
+        let ctx = try session.buildUpdateTransportContext()
         let remote = refreshing ? session.sourceURLs[i] : try Online.prompt()
         guard let source = remote else {
           replyHandler(["ok": true], nil)
@@ -346,7 +432,21 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
         downloading = true
         DispatchQueue.global(qos: .utility).async {
-          let result = Result { try parseNodes(Online.fetch(source, proxy: proxy), strict: true) }
+          let preflight: () throws -> Void = {
+            var failure: Error?
+            DispatchQueue.main.sync {
+              do { try self.session.validateUpdateTransport(ctx) }
+              catch { failure = error }
+            }
+            if let failure { throw failure }
+          }
+          let result = Result {
+            try parseNodes(
+              Online.fetch(
+                source, proxy: ctx.proxy, internalAuthPassword: ctx.internalAuthPassword,
+                preflightCheck: preflight),
+              strict: true)
+          }
           DispatchQueue.main.async {
             self.downloading = false
             do {
@@ -387,16 +487,22 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           "exampleDark":CommandLine.arguments.contains("--example-dark"),
           "examplePort":CommandLine.arguments.contains("--example-port") || CommandLine.arguments.contains("--example-port-multi"),
           "exampleBlocked":CommandLine.arguments.contains("--example-blocked"),
+          "exampleAllBlocked":CommandLine.arguments.contains("--example-all-blocked"),
+          "exampleRecovery":CommandLine.arguments.contains("--example-recovery"),
+          "exampleUpdateCheck":CommandLine.arguments.contains("--example-update-check"),
+          "exampleUpdateDownload":CommandLine.arguments.contains("--example-update-download"),
           "exampleUpdateOK":CommandLine.arguments.contains("--example-update-ok"),
-          "exampleUpdateErr":CommandLine.arguments.contains("--example-update-err")
+          "exampleUpdateErr":CommandLine.arguments.contains("--example-update-err"),
+          "exampleUpdateRollback":CommandLine.arguments.contains("--example-update-rollback")
         ], in: nil, in: .page) {
           outcome in
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
-            let skipPersistCheck = CommandLine.arguments.contains("--example-port")
-              || CommandLine.arguments.contains("--example-port-multi")
-              || CommandLine.arguments.contains("--example-update-ok")
-              || CommandLine.arguments.contains("--example-update-err")
+            let skipPersistCheck = CommandLine.arguments.contains(where: {
+              ["--example-port", "--example-port-multi", "--example-update-check",
+               "--example-update-download", "--example-update-ok", "--example-update-err",
+               "--example-update-rollback", "--example-recovery"].contains($0)
+            })
             if !skipPersistCheck {
               let saved = try self.session.decode(self.session.file)
               guard saved.pins[3] == nil, saved.pins.prefix(3).allSatisfy({ $0 != nil }),
@@ -440,18 +546,44 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(cards0.length===3,'must have exactly 3 cards');
     assert(!cards0.some(c=>c.textContent.includes('夸克')),'browser card must not mention quark');
     assert(!cards0.some(c=>c.textContent.includes('其他应用')),'no other-apps card');
-    if(exampleUpdateOK||exampleUpdateErr){
+    if(exampleRecovery){
+      const origReq=request;
+      request=async(url,opts={})=>{
+        const r=await origReq(url,opts);
+        if(url!=='/api/status')return r;
+        const d=await r.json();
+        Object.assign(d,{recovery:true,active:false,owned:false,paused:true,legacy_receipt:true,
+          start_error:'原网络出口或属主无法证明安全，未自动回滚（已保留恢复入口）',
+          controller:{kind:'recovery',label:'待恢复原网络',port:17891,detail:'请核实原 VPN 与系统代理',external_conflict:true}});
+        return {ok:true,json:async()=>d};
+      };
+      await refresh();
+      assert(document.getElementById('btnToggle').textContent==='恢复原网络','recovery CTA');
+      assert(!document.querySelector('.mac-legacy-bar').hidden,'legacy bar visible');
+      return true;
+    }
+    if(exampleUpdateCheck||exampleUpdateDownload||exampleUpdateOK||exampleUpdateErr||exampleUpdateRollback){
       const origReq=request;
       let installCalls=0;
       request=async(url,opts={})=>{
+        if(url==='/api/update/status'){
+          return {ok:true,json:async()=>({ok:true,phase:'idle',pending_update:null})};
+        }
         if(url==='/api/update/check'){
-          return exampleUpdateOK
-            ? {ok:true,json:async()=>({ok:true,tag:'1.10.6',version:'1.10.6',signed:true,available:true,prerelease:false,proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',pending_update:null})}
-            : {ok:false,json:async()=>({ok:false,error:'代理端口 :7890 监听进程已更换，已中止操作（未回退直连）',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',can_retry:true})};
+          if(exampleUpdateErr){
+            return {ok:false,json:async()=>({ok:false,phase:'failed',error:'代理端口 :7890 监听进程已更换，已中止操作（未回退直连）',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',can_retry:true,needs_recheck:true})};
+          }
+          if(exampleUpdateRollback){
+            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.6-preview.3',version:'1.10.6-preview.3',signed:true,available:false,prerelease:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6-preview.3',phase:'rollbackFailed',previous_version:'1.10.6-preview.2',launch_agent_updated:true}})};
+          }
+          return {ok:true,json:async()=>({ok:true,phase:'available',tag:'1.10.6',version:'1.10.6',signed:true,available:true,prerelease:false,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:null})};
         }
         if(url==='/api/update/install'){
           installCalls++;
-          return {ok:true,json:async()=>({ok:true,installed:true,version:'1.10.6',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',pending_update:{version:'1.10.6',previous_version:'1.10.6-preview.2'}})};
+          if(exampleUpdateDownload){
+            await wait(10000);
+          }
+          return {ok:true,json:async()=>({ok:true,phase:'switchPending',installed:true,version:'1.10.6',launch_agent_updated:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6',phase:'switchPending',previous_version:'1.10.6-preview.3',launch_agent_updated:true}})};
         }
         if(url==='/api/update/rollback'){
           return {ok:true,json:async()=>({ok:true})};
@@ -460,20 +592,29 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       };
       await openUpdateModal();
       await wait(120);
-      const modal=document.getElementById('updateModal');
-      assert(modal.classList.contains('open'),'update modal open');
-      const bodyText=document.getElementById('updateBody').textContent;
+      assert(document.getElementById('updateModal').classList.contains('open'),'update modal open');
+      if(exampleUpdateCheck){
+        assert(document.getElementById('updateBody').textContent.includes('1.10.6'),'update available shown');
+        return true;
+      }
+      if(exampleUpdateDownload){
+        document.getElementById('updateInstallBtn').click();
+        await wait(120);
+        assert(document.getElementById('updateBody').textContent.includes('正在校验并下载'),'downloading shown');
+        return true;
+      }
       if(exampleUpdateOK){
-        assert(bodyText.includes('1.10.6')&&bodyText.includes('HTTP'),'update check displays version and proxy');
-        const installBtn=document.getElementById('updateInstallBtn');
-        assert(installBtn&&!installBtn.disabled,'install button enabled');
-        installBtn.click();
+        document.getElementById('updateInstallBtn').click();
         await until(()=>installCalls===1&&document.getElementById('updateBody').textContent.includes('待切换'));
         assert(document.getElementById('updateBody').textContent.includes('撤销待切换'),'rollback button rendered');
-      }else{
-        assert(bodyText.includes('监听进程已更换')&&bodyText.includes('未回退直连'),'update error visible');
-        assert(document.getElementById('updateRetryBtn'),'retry button rendered');
+        return true;
       }
+      if(exampleUpdateRollback){
+        assert(document.getElementById('updateBody').textContent.includes('回滚未完成'),'rollback failed warning visible');
+        return true;
+      }
+      assert(document.getElementById('updateBody').textContent.includes('监听进程已更换')&&document.getElementById('updateBody').textContent.includes('未回退直连'),'update error visible');
+      assert(document.getElementById('updateRetryBtn'),'retry button rendered');
       return true;
     }
     if(examplePort){
@@ -649,7 +790,29 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     bypass.click();await until(()=>sent.length===4);
     assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
     request=original;await refresh();
-    if(exampleBlocked){
+    if(exampleAllBlocked){
+      request=async(url,opts={})=>{
+        const response=await original(url,opts);
+        if(url!=='/api/status')return response;
+        const data=await response.json();
+        Object.assign(data,{active:true,owned:true,paused:true,all_inactive:true,clash_tun:false,watching:true,supervised:true,
+          blocked_groups:[0,1,2],expired_groups:[],reason:'警告 · 全部已启用组已阻断，等待人工复核恢复',port_alive:true});
+        data.route_lines.forEach(l=>{
+          const node=l.node.slice(0,4)+'日本 03 · 东京专线';
+          Object.assign(l,{
+            can_switch:false,can_clear:true,can_country:false,group_state:'blocked',
+            measured_country:'',ok:false,blocked_group:true,
+            blocked_reason:'出口异常或上游失联，已阻断本组（等待人工复核）',
+            options:[node,...l.options],node
+          });
+        });
+        return {ok:true,json:async()=>data};
+      };
+      await refresh();
+      document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();});
+      assert(!document.getElementById('statusText').textContent.includes('其余保持运行'),'all blocked must not say healthy groups remain');
+      assert(cards.every(c=>c.querySelector('.latency-pill').textContent==='已阻断'),'all 3 cards show blocked');
+    }else if(exampleBlocked){
       request=async(url,opts={})=>{
         const response=await original(url,opts);
         if(url!=='/api/status')return response;
@@ -900,7 +1063,11 @@ if CommandLine.arguments.contains("--enroll") {
 if CommandLine.arguments.contains("--routes") {
   do {
     let result = try RouteProbe.check()
-    for id in groups { print(id, result[id]!.display) }
+    for id in groups {
+      if let pair = result[id] {
+        print(id, pair.v4.country, pair.v4.asn, "(IP redacted)")
+      }
+    }
     exit(0)
   } catch {
     print("未完成四组核实", error.localizedDescription)

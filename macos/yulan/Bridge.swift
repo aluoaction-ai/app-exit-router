@@ -47,6 +47,7 @@ extension Session {
     let occupied = Set(occupiedMap.keys)
     let portBindings = (try? currentUpstreamBindings()) ?? [:]
     let portCounts = Dictionary(grouping: portBindings.values.map(\.port), by: { $0 }).mapValues(\.count)
+    let expiredNow = engine.relay.expiredLines((0..<3).filter { enabled.contains(groups[$0]) }).union(expiredGroups)
     let lines: [Node] = groups.indices.prefix(3).map { i in
       let id = groups[i]
       let pin = profile.pins[i]
@@ -71,18 +72,24 @@ extension Session {
       let followsUpstream = isPortMode && (sharedCount > 1 || boundSpec != nil)
       let portIndependent = isPortMode && boundSpec != nil && sharedCount == 1
       let canCountry = plan == nil ? !starting : ((!occupied.contains(i) || draftCC != nil) && maySwitch)
-      let isBlocked = blockedGroups.contains(i)
+      let isBlocked = blockedGroups.contains(i) || engine.relay.isBlocked(i)
+      let isExpired = expiredNow.contains(i) && !isBlocked
+      let gState = groupState(i)
+      let verifiedFresh = flowing && !isBlocked && !isExpired && probeWarnings[i] == nil && driftCandidates[i] == nil && !directGroups.contains(i)
       return [
         "id": id, "name": labels[i], "builtin": true,
-        "bypass_direct": directGroups.contains(i),
+        "group_state": gState.rawValue,
+        "bypass_direct": directGroups.contains(i) || engine.relay.isDirect(i),
         "blocked_group": isBlocked,
-        "blocked_reason": blockedReasons[i] ?? "",
+        "lease_expired": isExpired,
+        "blocked_reason": blockedReasons[i] ?? (isExpired ? "租约已过期并停止转发，请点击「恢复本组」重新核验" : ""),
         "probe_warning": probeWarnings[i] ?? "",
         "probe_timeouts": probeTimeouts[i] ?? 0,
         "last_verified_ts": Int(groupLastVerified[i]?.timeIntervalSince1970 ?? 0),
         "occupied_procs": occupiedMap[i] ?? [],
         "tun_scoped": false,
-        "measured_country": flowing && !isBlocked ? measured[id]?.v4.country ?? "" : "",
+        // Never show a historical country as currently verified when warning/timeout/expired/blocked.
+        "measured_country": verifiedFresh ? (measured[id]?.v4.country ?? "") : "",
         "tun_enabled": false,
         "can_tun": false,
         "tun_hint": "已禁用修改第三方 VPN 的 TUN 开关",
@@ -120,9 +127,9 @@ extension Session {
       recovery: takeover.pending && plan == nil,
       clashObservation: observation,
       upstreams: upstreams,
-      sysProxySettings: snapshot ? mockSysProxy : (SCDynamicStoreCopyProxies(nil) as? Node),
-      vpnInventory: snapshot ? nil : (try? VPNInventory.read()),
-      routes: snapshot ? nil : VPNInventory.routes()
+      sysProxySettings: snapshot ? mockSysProxy : (cachedSysProxy ?? (SCDynamicStoreCopyProxies(nil) as? Node)),
+      vpnInventory: snapshot ? nil : cachedVPNInventory,
+      routes: snapshot ? nil : cachedRoutes
     )
     let distinctBoundPorts = Set(portBindings.values.map(\.port))
     let sharedWarning: String
@@ -136,10 +143,15 @@ extension Session {
       sharedWarning = ""
     }
     let updateProxyHint: String = {
-      if plan != nil && live && !pendingFirst && engine.child?.isRunning == true
-        && engine.relay.linePermitted(2) && !directGroups.contains(2) && !blockedGroups.contains(2)
-      {
-        return "稳定器入口 :\(previewPort) (HTTP)"
+      if plan != nil {
+        if live && !pendingFirst && engine.child?.isRunning == true
+          && !blockedGroups.contains(2) && !directGroups.contains(2)
+          && !expiredNow.contains(2) && driftCandidates[2] == nil
+          && engine.relay.linePermitted(2)
+        {
+          return "浏览器保护线路（内部通道）"
+        }
+        return "浏览器保护线路不可用（已拒绝改选）"
       }
       if isPortMode, let p = profile.primaryUpstreamPort,
         let hit = upstreams.first(where: { $0.port == p && $0.usable })
@@ -149,10 +161,18 @@ extension Session {
       if let hit = upstreams.first(where: { $0.systemProxyTarget && $0.usable }) {
         return "\(hit.vendor) :\(hit.port) (\(hit.scheme.uppercased()))"
       }
-      if let obs = observation, obs.guarded, (1024...65535).contains(obs.port) {
-        return "Clash :\(obs.port)"
-      }
       return ""
+    }()
+    let visiblePending: Any = {
+      guard let p = pendingUpdate, p.needsSwitch || p.phase == UpdatePhase.rollbackFailed.rawValue else {
+        return NSNull()
+      }
+      return [
+        "version": p.version, "build": p.build, "phase": p.phase,
+        "previous_version": p.previousVersion,
+        "launch_agent_updated": p.launchAgentUpdated,
+        "installed_at": p.installedAt,
+      ] as Node
     }()
     return [
       "operating_mode": isPortMode ? "port" : "subscription",
@@ -162,10 +182,10 @@ extension Session {
       "primary_upstream_port": profile.primaryUpstreamPort ?? 0,
       "shared_upstream_warning": sharedWarning,
       "blocked_groups": blockedGroups.sorted(),
+      "expired_groups": expiredNow.sorted(),
+      "all_inactive": allEnabledInactive(),
       "legacy_receipt": takeover.isLegacyPending,
-      "pending_update": pendingUpdate.map {
-        ["version": $0.version, "build": $0.build, "previous_version": $0.previousVersion, "installed_at": $0.installedAt] as Node
-      } ?? NSNull(),
+      "pending_update": visiblePending,
       "update_proxy_hint": updateProxyHint,
       "audit_events": audit.snapshot(limit: 40),
       "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
@@ -202,6 +222,7 @@ extension Session {
       "settings": [
         "dual_vpn_channels": profile.dual == true, "theme": profile.theme,
         "auto_start": Resident.registered,
+        "preview_updates": MacUpdate.isPreviewBuild,
       ]
         as Node,
       "logs": events.joined(separator: "\n"), "connections": engine.relay.count,
@@ -363,7 +384,7 @@ extension Session {
       guard ask(
         "恢复旧版接管收据？",
         "检测到旧版 handoff.json 收据，可能涉及第三方 VPN 隧道。仅在确认你本人要尝试恢复时继续；否则请在原 VPN 客户端中手动检查。")
-      else { return ok }
+      else { return ["ok": true, "cancelled": true] }
       try takeover.restoreLegacyReceipt(userAuthorized: true)
       audit.record(source: .uiButton, action: .legacyRestorePrompt, fromState: .recovery, toState: .idle)
       log("已按用户授权处理旧版收据，请核对原 VPN 客户端状态")
@@ -374,9 +395,14 @@ extension Session {
       }
       guard ask(
         "撤销待切换的更新？",
-        "将恢复登录守护到更新前配置，当前运行版本不受影响。")
-      else { return ok }
-      try MacUpdate.rollbackPending(in: directory)
+        "将恢复登录守护到更新前配置（如未改动）并清理本次暂存包，当前运行版本不受影响。")
+      else { return ["ok": true, "cancelled": true] }
+      do {
+        try MacUpdate.rollbackPending(in: directory)
+      } catch {
+        audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .rollbackFailed, errorCode: .updateRollbackFailed)
+        throw error
+      }
       pendingUpdate = nil
       audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .idle)
       log("已撤销待切换更新，保留当前版本")
@@ -398,6 +424,9 @@ extension Session {
       return ok
     case "/api/toggle":
       guard let value = body["enable"], ["0", "1"].contains(value) else { throw Problem("缺少开关状态") }
+      if value == "1" && !countryDraft.isEmpty {
+        throw Problem("存在未完成的国家更改草稿，请先选定同国节点或点击「取消更改」")
+      }
       if value == "1" && body["mode"] == "japan" {
         guard !starting, plan == nil, !scanning, !damaged, !takeover.pending, denied.isEmpty,
           let now = try? Observation.sample(), now.capable, now.warning == nil,
@@ -657,6 +686,7 @@ extension Session {
       refs[String(slot)] = item.id
       next.sources = refs
       try persist(next)
+      trials = trials.filter { !$0.key.hasPrefix("\(slot+1) · ") }
       load(item, slot)
       log("已载入订阅 · 现网节点未切换")
       return ok
@@ -821,11 +851,18 @@ extension Session {
         next.manualRebind = nil
         next.expected = imported
       }
+      baselineRevision += 1
       measured = [:]
     case "/api/unlock":
-      guard ask("清除全部预期出口？", "仅清除锁定基准。下次需重新确认全部通道，不会自动放行。") else { return ok }
-      next.manualRebind = nil
-      next.expected = [:]
+      if isPortMode {
+        guard confirmPrompt("清除上游端口模式的出口基准？", "仅清除上游端口模式基准，不影响私有订阅或外部只读基准。") else { return ok }
+        next.upstreamBaseline = [:]
+      } else {
+        guard confirmPrompt("清除私有订阅模式的预期出口？", "仅清除独立订阅锁定基准，不影响上游端口或外部只读基准。下次需重新确认，不会自动放行。") else { return ok }
+        next.manualRebind = nil
+        next.expected = [:]
+      }
+      baselineRevision += 1
       measured = [:]
     case "/api/app-rules":
       let name = body["process"] ?? ""

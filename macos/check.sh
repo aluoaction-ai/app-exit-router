@@ -22,6 +22,9 @@ servers.each_with_index.map{|server,i| Thread.new {
        while line=client.gets
          break if line.strip.empty?
        end
+     elsif first.to_s.include?("http://example.invalid:0/")
+       client.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+       next
      end
      client.write("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nMOCK-"+%w[JP US][i])
    rescue IOError,SystemCallError

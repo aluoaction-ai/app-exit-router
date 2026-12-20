@@ -86,25 +86,29 @@ extension Session {
       if value == directGroups.contains(i) { return }
       let stamp = epoch
       if value {
-        let extra = i == 2 ? "未单独分流的应用也会直连。" : ""
-        guard ask("断开" + labels[i] + "的代理？", "将使用本机原网络，可能暴露真实公网 IP。" + extra + "仅本次接管有效。")
+        guard !blockedGroups.contains(i), !engine.relay.isBlocked(i) else {
+          throw Problem("本组因出口异常已阻断，不能切换为直连")
+        }
+        guard ask("断开" + labels[i] + "的代理？", "将使用本机原网络，可能暴露真实公网 IP。" + (i == 2 ? "未单独分流的应用也会直连。" : "") + "仅本次接管有效。")
         else { throw Problem("已取消，仍使用固定节点") }
+        guard stamp == epoch, maySwitch || !directGroups.isEmpty, !hotBusy else { throw Problem("网络状态已改变") }
+        try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
+        try engine.relay.setDirect(true, line: i)
+        invalidateGroup(i)
+        directGroups.insert(i)
+        expiredGroups.remove(i)
+        audit.record(
+          source: .uiButton, action: .manualDirect,
+          fromState: .proxied, toState: .direct,
+          lineIndex: i)
+        writeHealth()
+        log(labels[i] + " · 已手动直连（存在真实 IP 暴露风险）")
+        return
       } else {
-        guard !blockedGroups.contains(i) else { throw Problem("本组因出口异常已阻断，请先点击「恢复本组」核验") }
-        guard activeBaseline(id) == measured[id], measured[id] != nil,
-          Date().timeIntervalSince(groupLastVerified[i] ?? updated) < 90 else { throw Problem("原固定出口尚未复核") }
+        // Reconnecting from direct (even >90s later) goes through atomic internal re-probe & lease renewal.
+        try recoverBlockedGroup(i)
+        return
       }
-      guard stamp == epoch, maySwitch, !hotBusy else { throw Problem("网络状态已改变") }
-      try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
-      try engine.relay.setDirect(value,line:i)
-      if value { directGroups.insert(i) } else { directGroups.remove(i) }
-      audit.record(
-        source: .uiButton, action: .manualDirect,
-        fromState: value ? .proxied : .direct, toState: value ? .direct : .proxied,
-        lineIndex: i)
-      writeHealth()
-      log(labels[i] + (value ? " · 已手动直连" : " · 已恢复固定代理"))
-      return
     }
     if path == "/api/clear-stall" {
       startError = nil
@@ -136,6 +140,8 @@ extension Session {
     if profile.pins[i] == binding { throw Problem("已使用该固定节点，可点击清卡顿") }
     let own = takeover.pending
     let stamp = epoch
+    let startGen = groupGenerations[i]
+    let startRev = baselineRevision
     hotBusy = true
     startError = nil
     log("正在隔离核验新节点 · 现有连接保持不变")
@@ -156,29 +162,30 @@ extension Session {
         return (candidate,sample)
       }
       DispatchQueue.main.async {
-        guard stamp == self.epoch, self.hotBusy else { spare.stop(); return }
+        guard stamp == self.epoch, self.groupGenerations[i] == startGen, self.hotBusy else { spare.stop(); return }
         do {
           let (candidate,sample) = try result.get()
-          guard self.maySwitch else { throw Problem("原线路状态已变化") }
+          guard self.maySwitch, self.baselineRevision == startRev else { throw Problem("原线路状态已变化") }
           if changingCountry { try self.requireClosed(i) }
           if self.profile.expected[id] != sample || self.profile.pins[i]?.name == name {
-            guard ask("切换" + labels[i] + "的固定出口？",
+            guard self.confirmPrompt("切换" + labels[i] + "的固定出口？",
               name + "\n新 IPv4 · " + sample.display + "\n确认后替换本组基准并断开本组旧连接。")
             else { throw Problem("已取消切换") }
           }
-          guard stamp == self.epoch, self.maySwitch else { spare.stop(); return }
+          guard stamp == self.epoch, self.groupGenerations[i] == startGen, self.baselineRevision == startRev, self.maySwitch else { spare.stop(); return }
           DispatchQueue.global(qos:.userInitiated).async {
             let confirmed = try? probe(candidate,[id])[id]
             DispatchQueue.main.async {
-              guard stamp == self.epoch else { spare.stop(); return }
+              guard stamp == self.epoch, self.groupGenerations[i] == startGen else { spare.stop(); return }
               do {
                 guard confirmed == sample, self.maySwitch, spare.child?.isRunning == true,
-                  self.takeover.pending == own, self.hotBusy,
+                  self.takeover.pending == own, self.hotBusy, self.baselineRevision == startRev,
                   let original = self.nodes[name], try Binding(name,original) == binding
                 else { throw Problem("复核不一致或入口已关闭") }
                 try checkEnvironment(previewCore, verifySignature: false, owned: own, allowLocalOnly: !own)
                 if changingCountry { try self.requireClosed(i) }
                 var next = self.profile
+                let baselineChanged = (next.expected[id] != sample)
                 next.pins[i] = binding
                 next.expected[id] = sample
                 next.manualRebind?[id] = nil
@@ -193,17 +200,23 @@ extension Session {
                 _ = try next.independent.validate(self.nodes)
                 try self.engine.relay.replace(line:i, with:candidate) { try self.persist(next) }
                 let retired = self.replacements.updateValue((spare,candidate),forKey:i)
-                self.epoch = UUID()
-                self.checking = false
-                self.probeTokens.removeValue(forKey: i)
+                // Only invalidate THIS group — leave other healthy groups' probes intact!
+                self.invalidateGroup(i)
+                if baselineChanged { self.baselineRevision += 1 }
+                guard self.engine.relay.restoreProtectedLine(i, leaseSeconds: 90) else {
+                  self.blockLine(i, reason: "切换后租约建立失败，已阻断本组", errorCode: .leaseExpired)
+                  self.hotBusy = false
+                  if let retired { DispatchQueue.global().async { retired.0.stop() } }
+                  return
+                }
                 self.countryDraft[i] = nil
+                self.directGroups.remove(i)
                 self.blockedGroups.remove(i)
+                self.expiredGroups.remove(i)
                 self.blockedReasons.removeValue(forKey: i)
                 self.driftCandidates.removeValue(forKey: i)
                 self.probeTimeouts[i] = nil
                 self.probeWarnings[i] = nil
-                _ = self.engine.relay.setBlocked(false, line: i)
-                _ = self.engine.relay.renewLine(i, for: 90)
                 self.groupLastVerified[i] = Date()
                 self.updated = Date()
                 self.measured[id] = sample

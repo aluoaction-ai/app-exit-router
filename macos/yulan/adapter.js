@@ -41,11 +41,12 @@ function installMacAdapter() {
     toggle.textContent=progress||(d.recovery?'恢复原网络':d.active?'关闭代理':'接管代理');
     if(d.recovery)toggle.title=recoveryText;
     const mainStatus=progress||(d.recovery?'入口已阻断':
-      d.blocked_groups?.length?('警告 · '+d.blocked_groups.length+' 组已阻断，其余保持运行'):
+      d.all_inactive?'警告 · 全部已启用组已阻断或租约过期':
+      (d.blocked_groups?.length||d.expired_groups?.length)?('警告 · '+((d.blocked_groups?.length||0)+(d.expired_groups?.length||0))+' 组已阻断或过期，其余保持运行'):
       d.clash_tun&&!d.owned?monitorText:
       error||d.external_alert||ctrl.label||'待核实');
     set('statusText',mainStatus);
-    el('statusDot').className='status-dot'+(progress?' paused':error||d.external_alert||d.blocked_groups?.length?' err':d.active&&!d.paused?'':' paused');
+    el('statusDot').className='status-dot'+(progress?' paused':error||d.external_alert||d.all_inactive||d.blocked_groups?.length||d.expired_groups?.length?' err':d.active&&!d.paused?'':' paused');
     if(error||d.external_alert){
       el('healthAlert').className='health-alert warn show';
       set('healthAlertText',d.recovery?error:[error,d.external_alert].filter(Boolean).join(' · '));
@@ -154,6 +155,8 @@ function installMacAdapter() {
   el('updateModal').querySelector('h2 span').textContent='GitHub 更新 · macOS arm64';
   el('shareRepoBox').style.display='none';
   let lastOfferedUpdate=null;
+  let updateBusy=false;
+  let updateClientSeq=0;
   function renderUpdateBox(state){
     const box=el('updateBody');
     box.style.whiteSpace='normal';
@@ -161,11 +164,11 @@ function installMacAdapter() {
     card.className='mac-update-card';
     const curVer=latestStatus?.version||'—';
     const isPreview=curVer.includes('-preview.');
-    const pending=state.pendingUpdate||latestStatus?.pending_update||null;
+    const pending=state.pendingUpdate!==undefined?state.pendingUpdate:(latestStatus?.pending_update||null);
     const dl=document.createElement('dl');
     dl.className='mac-update-kv';
     const rows=[
-      ['当前版本','v'+curVer+(isPreview?'（预览版 · 可升正式版，不降级）':'（正式版 · 不接收预览版）')],
+      ['当前版本','v'+curVer+(isPreview?'（预览版 · 可升正式版或更新预览版，不降级）':'（正式版 · 不接收预览版）')],
       ['核实代理',state.proxyLabel?(state.proxyLabel+(state.proxyScheme?' · '+state.proxyScheme:'')):(latestStatus?.update_proxy_hint||'未确认可用本机代理')],
       ['发布隔离','仅检查 macos-v*（与 Windows 发布完全隔离）'],
     ];
@@ -181,100 +184,143 @@ function installMacAdapter() {
     card.append(dl);
     if(pending){
       const pBanner=document.createElement('div');
-      pBanner.className='mac-update-ok';
-      pBanner.textContent='已并行安装 v'+pending.version+'（待切换）。当前仍运行 v'+(pending.previous_version||curVer)+'，启用登录守护时下次登录切换；也可撤销。';
+      if(pending.phase==='rollbackFailed'){
+        pBanner.className='mac-update-err';
+        pBanner.textContent='回滚未完成（v'+pending.version+'）。请保留现有可运行应用并手动核查登录守护配置。';
+      }else if(pending.launch_agent_updated){
+        pBanner.className='mac-update-ok';
+        pBanner.textContent='已并行安装 v'+pending.version+'（待切换）。当前仍运行 v'+(pending.previous_version||curVer)+'，启用登录守护时下次登录切换；也可撤销。';
+      }else{
+        pBanner.className='mac-update-ok';
+        pBanner.textContent='已并行安装 v'+pending.version+'（已暂存）。未开启登录自启，不会自动切换；请在安装目录手动启动新版，或撤销清理。';
+      }
       card.append(pBanner);
     }
     if(state.phase==='checking'){
-      const p=document.createElement('div');p.textContent='正在通过已核实的本机代理核对 macOS 发布列表（不会回退直连或切换 VPN）…';
+      const p=document.createElement('div');p.textContent='正在通过已锁定的代理通道核对 macOS 发布列表（不会回退直连或切换 VPN）…';
       card.append(p);
-    }else if(state.phase==='installing'){
-      const p=document.createElement('div');p.textContent='正在校验并下载安装包（保持同一个代理进程与协议），当前代理与监控继续运行…';
+    }else if(state.phase==='installing'||state.phase==='downloading'){
+      const p=document.createElement('div');p.textContent='正在校验并下载安装包（保持同一个代理线路与协议），当前代理与监控继续运行…';
       card.append(p);
     }else if(state.phase==='error'){
       const err=document.createElement('div');err.className='mac-update-err';
       err.textContent=state.error||'更新失败，现有版本继续运行（未回退直连）';
       card.append(err);
-    }else if(state.phase==='installed'){
-      // Pending banner above already clearly describes the staged version and next-login switch.
+    }else if(state.phase==='installed'||state.phase==='rollbackFailed'){
+      // Banner above fully describes the transaction state.
     }else if(state.phase==='checked'){
       const msg=document.createElement('div');
       msg.className=state.available?'mac-update-ok':'';
       msg.textContent=state.available
-        ?'发现可用更新，可并行下载安装并保留旧版。安装前会再次核验代理进程未变、SHA-256 与 Ed25519 签名。'
+        ?'发现可用更新，可并行下载安装并保留旧版。安装前会再次核验代理线路未变、SHA-256 与 Ed25519 签名。'
         :(state.signed?'当前版本已是最新或无需升级。':'该版本缺少独立 Mac 发布签名，已保留当前版本。');
       card.append(msg);
     }else if(state.phase==='cancelled'){
-      const msg=document.createElement('div');msg.textContent='已取消本次安装，当前版本继续运行。';
+      const msg=document.createElement('div');msg.textContent='已取消本次操作，当前版本继续运行。';
       card.append(msg);
     }
     const actions=document.createElement('div');actions.className='mac-update-actions';
-    if(state.phase!=='checking'&&state.phase!=='installing'){
+    if(state.phase!=='checking'&&state.phase!=='installing'&&state.phase!=='downloading'){
       const retryCheck=button('重试检查',()=>runUpdateCheck());
       retryCheck.id='updateRetryBtn';
       actions.append(retryCheck);
     }
-    if((state.phase==='checked'&&state.available)||(state.phase==='error'&&lastOfferedUpdate)){
+    const canInstallNow=!pending&&((state.phase==='checked'&&state.available)||(state.phase==='error'&&lastOfferedUpdate&&!state.needsRecheck));
+    if(canInstallNow){
       const installBtn=button(state.phase==='error'?'重试下载':'下载并安装 Mac 版',()=>runUpdateInstall());
       installBtn.id='updateInstallBtn';
       installBtn.className='btn btn-primary btn-sm';
       actions.append(installBtn);
     }
-    if(pending){
+    if(pending&&state.phase!=='downloading'&&state.phase!=='installing'){
       const undoBtn=button('撤销待切换',async()=>{
         const r=await (await request('/api/update/rollback')).json();
-        showToast(r.ok?'已撤销待切换更新，保留当前版本':(r.error||'撤销失败'));
+        if(r.cancelled){showToast('已取消撤销操作，保留待切换状态');return;}
+        if(!r.ok){showToast(r.error||'撤销失败');renderUpdateBox({...state,phase:'error',error:r.error||'撤销失败',pendingUpdate:pending});return;}
+        showToast('已撤销待切换更新，保留当前版本');
         await refresh();
-        renderUpdateBox({...state,pendingUpdate:r.ok?null:pending});
+        renderUpdateBox({phase:'checked',available:false,signed:false,pendingUpdate:null});
       });
       undoBtn.id='updateRollbackBtn';
       actions.append(undoBtn);
     }
     card.append(actions);
     const note=document.createElement('div');note.className='mac-update-note';
-    note.textContent='安全约束：检查、下载签名、下载 ZIP 及重定向均使用同一次确认的代理端口与协议（HTTP 或 SOCKS5H），严禁直连回退与自动更换 VPN。';
+    note.textContent='安全约束：检查、分页、下载签名、下载 ZIP 及重定向均锁定同一次确认的代理端口、线路与协议（HTTP 或 SOCKS5H），严禁直连回退与自动更换 VPN。';
     card.append(note);
     box.replaceChildren(card);
   }
   async function runUpdateCheck(){
+    if(updateBusy)return;
+    updateBusy=true;
+    const seq=++updateClientSeq;
+    lastOfferedUpdate=null;
     renderUpdateBox({phase:'checking'});
     try{
       const data=await (await request('/api/update/check')).json();
+      if(seq!==updateClientSeq)return;
       if(!data.ok){
-        renderUpdateBox({phase:'error',error:data.error,proxyLabel:data.proxy_label,proxyScheme:data.proxy_scheme,pendingUpdate:data.pending_update});
+        lastOfferedUpdate=null;
+        renderUpdateBox({phase:'error',error:data.error,needsRecheck:true,proxyLabel:data.proxy_label,proxyScheme:data.proxy_scheme,pendingUpdate:data.pending_update});
         return;
       }
       lastOfferedUpdate=data.available?data:null;
       renderUpdateBox({
-        phase:'checked',tag:data.tag||data.version,signed:!!data.signed,available:!!data.available,
+        phase:data.pending_update?.phase==='rollbackFailed'?'rollbackFailed':'checked',
+        tag:data.tag||data.version,signed:!!data.signed,available:!!data.available,
         prerelease:!!data.prerelease,proxyLabel:data.proxy_label,proxyScheme:data.proxy_scheme,
         pendingUpdate:data.pending_update
       });
     }catch{
-      renderUpdateBox({phase:'error',error:'无法连接本地守护服务'});
+      if(seq!==updateClientSeq)return;
+      lastOfferedUpdate=null;
+      renderUpdateBox({phase:'error',needsRecheck:true,error:'无法连接本地守护服务'});
+    }finally{
+      if(seq===updateClientSeq)updateBusy=false;
     }
   }
   async function runUpdateInstall(){
-    renderUpdateBox({phase:'installing',tag:lastOfferedUpdate?.tag||lastOfferedUpdate?.version,signed:lastOfferedUpdate?.signed,proxyLabel:lastOfferedUpdate?.proxy_label,proxyScheme:lastOfferedUpdate?.proxy_scheme});
+    if(updateBusy||!lastOfferedUpdate)return;
+    updateBusy=true;
+    const seq=++updateClientSeq;
+    const offeredSnap=lastOfferedUpdate;
+    renderUpdateBox({phase:'installing',tag:offeredSnap.tag||offeredSnap.version,signed:offeredSnap.signed,proxyLabel:offeredSnap.proxy_label,proxyScheme:offeredSnap.proxy_scheme});
     try{
       const res=await (await request('/api/update/install')).json();
+      if(seq!==updateClientSeq)return;
       if(res.cancelled){
-        renderUpdateBox({phase:'cancelled',tag:lastOfferedUpdate?.tag,signed:lastOfferedUpdate?.signed,available:!!lastOfferedUpdate,proxyLabel:lastOfferedUpdate?.proxy_label,proxyScheme:lastOfferedUpdate?.proxy_scheme});
+        renderUpdateBox({phase:'cancelled',tag:offeredSnap.tag,signed:offeredSnap.signed,available:true,proxyLabel:offeredSnap.proxy_label,proxyScheme:offeredSnap.proxy_scheme});
         return;
       }
       if(!res.ok){
-        renderUpdateBox({phase:'error',error:res.error,proxyLabel:res.proxy_label||lastOfferedUpdate?.proxy_label,proxyScheme:res.proxy_scheme||lastOfferedUpdate?.proxy_scheme});
+        if(res.needs_recheck)lastOfferedUpdate=null;
+        renderUpdateBox({phase:'error',error:res.error,needsRecheck:!!res.needs_recheck,proxyLabel:res.proxy_label||offeredSnap.proxy_label,proxyScheme:res.proxy_scheme||offeredSnap.proxy_scheme});
         return;
       }
       lastOfferedUpdate=null;
       await refresh();
       renderUpdateBox({phase:'installed',tag:res.version,signed:true,available:false,proxyLabel:res.proxy_label,proxyScheme:res.proxy_scheme,pendingUpdate:res.pending_update});
     }catch{
-      renderUpdateBox({phase:'error',error:'下载期间未收到本地守护响应，请重试检查'});
+      if(seq!==updateClientSeq)return;
+      lastOfferedUpdate=null;
+      renderUpdateBox({phase:'error',needsRecheck:true,error:'下载期间未收到本地守护响应，请重试检查'});
+    }finally{
+      if(seq===updateClientSeq)updateBusy=false;
     }
   }
   openUpdateModal=async()=>{
     el('updateModal').classList.add('open');
+    try{
+      const st=await (await request('/api/update/status')).json();
+      if(st.ok&&st.downloading){
+        renderUpdateBox({phase:'downloading',tag:st.offer_version,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme,pendingUpdate:st.pending_update});
+        return;
+      }
+      if(st.ok&&st.pending_update){
+        renderUpdateBox({phase:st.phase==='rollbackFailed'?'rollbackFailed':'installed',pendingUpdate:st.pending_update,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme});
+        return;
+      }
+    }catch{}
     await runUpdateCheck();
   };
   const bar = document.querySelector('.parent-top-line');
@@ -680,17 +726,18 @@ function installMacAdapter() {
       set('kpiCountryCount',summary);
     }
     const blockedCount=(d.blocked_groups||[]).length;
-    set('kpiHijack',blockedCount?blockedCount+' 组已阻断':
+    const expiredCount=(d.expired_groups||[]).length;
+    set('kpiHijack',d.all_inactive?'全部已阻断/过期':(blockedCount||expiredCount)?(blockedCount+expiredCount)+' 组异常':
       isPort?(d.active?'跟随上游 · IPv4 复核':'上游端口待启动'):
       !d.valid?'身份待核实':!d.active?'独立入口已关闭':d.paused?'入口已暂停':'比对通过');
-    set('kpiLastHijack',blockedCount?'其余正常组保持运行':'仅保护接入的 TCP · 非系统级零泄漏');
+    set('kpiLastHijack',d.all_inactive?'等待人工复核恢复':(blockedCount||expiredCount)?'其余正常组保持运行':'仅保护接入的 TCP · 非系统级零泄漏');
     set('kpiConns',d.connections+' 条');
     set('kpiUptime',d.audit_events?.length?('已记录 '+d.audit_events.length+' 条脱敏事件'):'不记录目标地址');
     const pins=d.route_lines.filter(l=>l.preset&&!l.missing).length;
-    set('routeSummary',d.starting?'接管中':blockedCount?blockedCount+' 组已阻断':d.active&&d.paused?'入口已暂停':
+    set('routeSummary',d.starting?'接管中':d.all_inactive?'全部已阻断':(blockedCount||expiredCount)?(blockedCount+expiredCount)+' 组异常':d.active&&d.paused?'入口已暂停':
       !d.active?(isPort?'上游端口模式':pins+'/3 组已保存'):
       d.owned?(isPort?'上游端口接管中':'稳定器接管中'):'仅本地入口已开启');
-    el('routeSummary').className='layer-pill '+(blockedCount?'bad':d.active&&!d.paused?'green':'warn');
+    el('routeSummary').className='layer-pill '+(d.all_inactive||blockedCount||expiredCount?'bad':d.active&&!d.paused?'green':'warn');
     if(d.clash_tun)el('kpiHijack').className='metric-v '+(d.external_alert?'signal-warn':'');
     set('probeHint',ctrl.label);
     document.querySelectorAll('.metric-k').forEach((n,i)=>n.lastChild.textContent=['当前网络控制者',isPort?'默认上游端口':'已载入订阅（与控制者分离）','出口策略与保护范围','入口连接'][i]);
@@ -904,7 +951,7 @@ function installMacAdapter() {
         report=document.createElement('div');report.className='mac-report';
         card.append(report);
       }
-      const blocked=isBlockedGroup||d.denied.includes(i);
+      const blocked=isBlockedGroup||!!line.lease_expired||d.denied.includes(i);
       const live=d.clash_tun&&!d.owned;
       const region=code=>d.countries.find(c=>c.code===code)?.name||({JP:'日本',HK:'香港'}[code])||code;
       const actual=live?line.actual_country:line.measured_country;
@@ -913,27 +960,28 @@ function installMacAdapter() {
         d.active&&!d.paused&&line.ok;
       const badge=card.querySelector('.latency-pill');
       const source=live?'Clash':isPort?'上游':'当前';
-      badge.textContent=blocked?'已阻断':direct?'手动直连':d.recovery?'待恢复':d.starting?'接管中':
-        pending?'草稿中':
+      badge.textContent=isBlockedGroup?'已阻断':line.lease_expired?'租约过期':blocked?'已阻断':direct?'手动直连':d.recovery?'待恢复':d.starting?'接管中':
+        pending?'草稿中':line.probe_warning?'告警重试':
         !live&&!d.active?(isPort?(line.upstream_port?'跟随上游':'待选端口'):line.missing?'待重选':line.preset?'已保存':'待配置'):
         !live&&d.paused?'已暂停':actual?source+' · '+region(actual):'待核验';
       const good=verified&&actual&&!mismatch&&!direct&&!blocked&&!d.starting&&!d.recovery&&!line.probe_warning;
       badge.className='latency-pill'+(blocked?' bad':good?'':' slow');
       card.className='route-card'+(blocked?' state-bad':good?'':' state-idle');
-      badge.title=blocked?'本组已阻断':direct?'正在使用本机原网络':mismatch?'实际出口与预设国家不同':
+      badge.title=blocked?(line.lease_expired?'租约已过期':'本组已阻断'):direct?'正在使用本机原网络':mismatch?'实际出口与预设国家不同':
         good?'IPv4 与当前网络基准一致':'待核实';
       report.textContent=showIP&&!direct?(
         live?'Clash · '+line.clash_sample+'\n基准 · '+line.clash_expected:
         (d.active?'实测 · '+line.actual+'\n':'')+'基准 · '+line.expected):'';
       let reset=card.querySelector('.mac-reset');
       if(!reset){reset=button('',null);reset.classList.add('mac-reset');}
-      const resetRow=isBlockedGroup||pending?tun:fields[1].querySelector('.inline-field-label');
+      const needsRecover=isBlockedGroup||!!line.lease_expired;
+      const resetRow=needsRecover||pending?tun:fields[1].querySelector('.inline-field-label');
       if(reset.parentElement!==resetRow)resetRow.append(reset);
-      reset.hidden=isPort?(!isBlockedGroup):((!!d.active&&!isBlockedGroup&&!pending)||(!isBlockedGroup&&!pending&&!line.preset&&!line.country));
+      reset.hidden=isPort?(!needsRecover):((!!d.active&&!needsRecover&&!pending)||(!needsRecover&&!pending&&!line.preset&&!line.country));
       tun.hidden=control.hidden&&(reset.hidden||resetRow!==tun);
-      reset.textContent=isBlockedGroup?'恢复本组':pending?'取消更改':'清除预设';
+      reset.textContent=needsRecover?'恢复本组':pending?'取消更改':'清除预设';
       reset.disabled=busy;
-      reset.onclick=()=>isBlockedGroup?saveLine(line.id,'group/recover',{id:line.id},'已人工复核并恢复本组'):
+      reset.onclick=()=>needsRecover?saveLine(line.id,'group/recover',{id:line.id},'已人工复核并恢复本组'):
         pending?saveLine(line.id,'draft/cancel',{id:line.id},'已取消国家更改，保留原绑定'):
         action('clear-pin?group='+encodeURIComponent(line.id));
     });

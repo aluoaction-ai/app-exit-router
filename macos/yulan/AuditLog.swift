@@ -45,6 +45,8 @@ enum AuditAction: String {
   case updateCheck = "update_check"
   case updateInstall = "update_install"
   case updateRollback = "update_rollback"
+  case updateActivated = "update_activated"
+  case leaseExpired = "lease_expired"
 }
 
 enum AuditState: String {
@@ -62,6 +64,7 @@ enum AuditState: String {
   case flowing = "flowing"
   case warning = "warning"
   case blocked = "blocked"
+  case expired = "expired"
   case proxied = "proxied"
   case direct = "direct"
   case draft = "draft"
@@ -69,6 +72,8 @@ enum AuditState: String {
   case portMode = "port"
   case subscriptionMode = "subscription"
   case pendingSwitch = "pending_switch"
+  case completed = "completed"
+  case rollbackFailed = "rollback_failed"
 }
 
 enum AuditErrorCode: String {
@@ -102,6 +107,7 @@ enum AuditErrorCode: String {
   case upstreamDown = "upstream_down"
   case upstreamReplaced = "upstream_replaced"
   case upstreamOwnerUnknown = "upstream_owner_unknown"
+  case upstreamConflict = "upstream_conflict"
   case readonlyAlert = "readonly_alert"
   case thirdPartyBlocked = "third_party_blocked"
   case updateProxyMissing = "update_proxy_missing"
@@ -109,6 +115,8 @@ enum AuditErrorCode: String {
   case updateVerifyFailed = "update_verify_failed"
   case updateInstallFailed = "update_install_failed"
   case updateDaemonRollback = "update_daemon_rollback"
+  case updateRollbackFailed = "update_rollback_failed"
+  case rollbackUnsafeRefused = "rollback_unsafe_refused"
   case unknown = "unknown"
 }
 
@@ -174,17 +182,39 @@ final class AuditLog {
 
   private func writeLineLocked(_ line: Data) {
     do {
+      if dir.resolvingSymlinksInPath().path != dir.path && fm.fileExists(atPath: dir.path) {
+        return
+      }
       try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      if let attrs = try? fm.attributesOfItem(atPath: file.path) {
-        if attrs[.type] as? FileAttributeType == .typeSymbolicLink { return }
-        if let size = (attrs[.size] as? NSNumber)?.intValue, size + line.count > maxBytes {
-          try? fm.removeItem(at: rotated)
-          try? fm.moveItem(at: file, to: rotated)
+      var dst = stat()
+      guard lstat(dir.path, &dst) == 0,
+        (dst.st_mode & S_IFMT) == S_IFDIR,
+        dst.st_uid == getuid()
+      else { return }
+      var fst = stat()
+      if lstat(file.path, &fst) == 0 {
+        guard (fst.st_mode & S_IFMT) == S_IFREG, fst.st_uid == getuid() else { return }
+        if Int(fst.st_size) + line.count > maxBytes {
+          var rst = stat()
+          if lstat(rotated.path, &rst) == 0, (rst.st_mode & S_IFMT) != S_IFREG {
+            return
+          }
+          _ = try? fm.removeItem(at: rotated)
+          if (try? fm.moveItem(at: file, to: rotated)) == nil {
+            // Rotation failed: stop appending unboundedly without crashing fail-closed proxy.
+            return
+          }
         }
       }
       let fd = open(file.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
       guard fd >= 0 else { return }
       defer { close(fd) }
+      var openSt = stat()
+      guard fstat(fd, &openSt) == 0,
+        (openSt.st_mode & S_IFMT) == S_IFREG,
+        openSt.st_uid == getuid()
+      else { return }
+      _ = fchmod(fd, 0o600)
       line.withUnsafeBytes { raw in
         guard let base = raw.baseAddress else { return }
         var written = 0
@@ -194,7 +224,6 @@ final class AuditLog {
           written += n
         }
       }
-      fchmod(fd, 0o600)
     } catch {
       // Audit logging must never disrupt fail-closed proxy operations.
     }

@@ -59,8 +59,24 @@ struct Observation {
     return try exchange(path, "GET", nil)
   }
   // Hard safety invariant: third-party VPN mutation is disabled in all normal paths.
-  // Only an explicit user-confirmed restore of a pre-existing legacy handoff.json may temporarily enable it.
-  static var allowThirdPartyMutation = false
+  // Only an explicit user-confirmed restore of a pre-existing legacy handoff.json may use the scoped lock.
+  private static let mutationLock = NSLock()
+  private static var _allowThirdPartyMutation = false
+  static var allowThirdPartyMutation: Bool {
+    mutationLock.lock()
+    defer { mutationLock.unlock() }
+    return _allowThirdPartyMutation
+  }
+  static var testRequestRecorder: ((String, String) -> Void)?
+  static func withLegacyRestoreScope<T>(_ body: () throws -> T) throws -> T {
+    mutationLock.lock()
+    defer {
+      _allowThirdPartyMutation = false
+      mutationLock.unlock()
+    }
+    _allowThirdPartyMutation = true
+    return try body()
+  }
   static func setGroup(_ i: Int, _ value: String) throws {
     guard allowThirdPartyMutation else {
       throw Problem("已禁用对第三方 VPN 策略组的写入操作")
@@ -163,6 +179,7 @@ struct Observation {
     _ = try exchange("configs", "PATCH", ["tun": tun])
   }
   private static func exchange(_ path: String, _ method: String, _ body: Node?) throws -> Node {
+    if isolatedTestMode, let rec = testRequestRecorder { rec(method, path) }
     if method != "GET" && !allowThirdPartyMutation {
       throw Problem("已拦截对第三方 VPN 的写请求（" + method + "）")
     }

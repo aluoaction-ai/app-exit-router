@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Security
 import SystemConfiguration
 
@@ -48,12 +49,11 @@ struct VPNInventory: Equatable {
       })
   }
   static func physical(_ routes: Set<String>) -> Bool {
-    // A v4-only access network can still carry both address families inside the tunnel.
     routes.contains(where: { $0.hasPrefix("en") })
       && routes.allSatisfy { $0.hasPrefix("en") || $0 == "no-v6" }
   }
   func target(seal: String?, routes: Set<String>) throws -> PreviousVPN {
-    if !uncertain, active.isEmpty, seal == nil, Self.physical(routes) { return .none }
+    if !uncertain, active.isEmpty, seal == nil, Self.physical(routes) { return PreviousVPN.none }
     let routes = routes.subtracting(["no-v6"])
     guard !uncertain, active.count + (seal == nil ? 0 : 1) <= 1,
       !routes.isEmpty, routes.allSatisfy({ $0.hasPrefix("en") || $0.hasPrefix("utun") })
@@ -63,7 +63,7 @@ struct VPNInventory: Equatable {
     if seal == nil, let id = active.first, tunnels.count == 1, routes.count == 1 {
       return .system(id)
     }
-    if seal == nil, active.isEmpty, tunnels.isEmpty { return .none }
+    if seal == nil, active.isEmpty, tunnels.isEmpty { return PreviousVPN.none }
     throw Problem("发现无法安全归属的隧道，未自动断开。请检查 VPN 客户端")
   }
 }
@@ -75,8 +75,9 @@ enum PreviousVPN: Codable, Equatable {
   func verifiedPort() throws -> Int? {
     guard case .verge(let seal) = self else { return nil }
     let view = try Observation.sample()
-    guard view.tun, view.seal == seal, view.mode == "规则", view.manual.allSatisfy({$0}),
-      view.rejected.isEmpty, (1024...65535).contains(view.port) else {
+    guard view.tun, view.seal == seal, view.mode == "规则", view.manual.allSatisfy({ $0 }),
+      view.rejected.isEmpty, (1024...65535).contains(view.port)
+    else {
       throw Problem("Clash 端口或固定规则已变，停止接管")
     }
     return view.port
@@ -97,7 +98,7 @@ enum PreviousVPN: Codable, Equatable {
     }
   }
   func setConnected(_ on: Bool, addresses: [String]? = nil) throws {
-    if self == .none { return }
+    if self == PreviousVPN.none { return }
     if try connected() != on {
       switch self {
       case .none: return
@@ -127,6 +128,226 @@ enum PreviousVPN: Codable, Equatable {
       usleep(200_000)
     }
     throw Problem("VPN 未完成切换")
+  }
+}
+
+// Complete snapshot of one network service's proxy settings before takeover.
+struct NetworkServiceSnapshot: Codable, Equatable {
+  let serviceID: String
+  let bsdName: String
+  let httpEnabled: Bool
+  let httpHost: String
+  let httpPort: Int
+  let httpsEnabled: Bool
+  let httpsHost: String
+  let httpsPort: Int
+  let socksEnabled: Bool
+  let socksHost: String
+  let socksPort: Int
+  let hasPAC: Bool
+  let hasWPAD: Bool
+  let rawProtocolPlist: Data
+
+  static func capture(serviceID: String, bsdName: String, dict: Node) throws -> NetworkServiceSnapshot {
+    let filtered = dict.filter { ProxyReceipt.keys.contains($0.key) || ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"].contains($0.key) }
+    let plist = try PropertyListSerialization.data(fromPropertyList: filtered, format: .binary, options: 0)
+    return NetworkServiceSnapshot(
+      serviceID: serviceID,
+      bsdName: bsdName,
+      httpEnabled: dict["HTTPEnable"] as? Int == 1,
+      httpHost: dict["HTTPProxy"] as? String ?? "",
+      httpPort: dict["HTTPPort"] as? Int ?? 0,
+      httpsEnabled: dict["HTTPSEnable"] as? Int == 1,
+      httpsHost: dict["HTTPSProxy"] as? String ?? "",
+      httpsPort: dict["HTTPSPort"] as? Int ?? 0,
+      socksEnabled: dict["SOCKSEnable"] as? Int == 1,
+      socksHost: dict["SOCKSProxy"] as? String ?? "",
+      socksPort: dict["SOCKSPort"] as? Int ?? 0,
+      hasPAC: dict["ProxyAutoConfigEnable"] as? Int == 1,
+      hasWPAD: dict["ProxyAutoDiscoveryEnable"] as? Int == 1,
+      rawProtocolPlist: plist)
+  }
+
+  var enabledEndpoints: [(scheme: String, host: String, port: Int)] {
+    var out = [(String, String, Int)]()
+    if httpEnabled { out.append(("http", httpHost, httpPort)) }
+    if httpsEnabled { out.append(("https", httpsHost, httpsPort)) }
+    if socksEnabled { out.append(("socks5", socksHost, socksPort)) }
+    return out
+  }
+}
+
+// Never stores stabilizer target/expected IPs as "prior exit".
+// measuredPriorExit is ONLY populated from a real probe through the verified prior proxy.
+struct PriorNetworkSnapshot: Codable, Equatable {
+  let txID: String
+  let capturedAtEpoch: Int
+  let kind: String  // "off" | "single_proxy" | "multi_protocol_same" | "multi_protocol_split" | "pac" | "active_vpn" | "unknown"
+  let services: [NetworkServiceSnapshot]
+  let claimedPort: Int?
+  let claimedScheme: String?
+  let claimedOwner: PortOwner?
+  var measuredPriorExit: [String: ExitPair]?
+  let activeTunnelDetected: Bool
+
+  static func classify(
+    services: [NetworkServiceSnapshot],
+    routes: Set<String>,
+    vpnActive: Bool,
+    vpnUncertain: Bool,
+    ownerLookup: (Int) -> PortOwner,
+    txID: String = UUID().uuidString
+  ) -> PriorNetworkSnapshot {
+    let now = Int(Date().timeIntervalSince1970)
+    if vpnUncertain || services.isEmpty {
+      return PriorNetworkSnapshot(
+        txID: txID, capturedAtEpoch: now, kind: "unknown", services: services,
+        claimedPort: nil, claimedScheme: nil, claimedOwner: nil,
+        measuredPriorExit: nil, activeTunnelDetected: vpnActive)
+    }
+    if vpnActive || !VPNInventory.physical(routes) {
+      return PriorNetworkSnapshot(
+        txID: txID, capturedAtEpoch: now, kind: "active_vpn", services: services,
+        claimedPort: nil, claimedScheme: nil, claimedOwner: nil,
+        measuredPriorExit: nil, activeTunnelDetected: true)
+    }
+    if services.contains(where: { $0.hasPAC || $0.hasWPAD }) {
+      return PriorNetworkSnapshot(
+        txID: txID, capturedAtEpoch: now, kind: "pac", services: services,
+        claimedPort: nil, claimedScheme: nil, claimedOwner: nil,
+        measuredPriorExit: nil, activeTunnelDetected: false)
+    }
+    let allEndpoints = services.flatMap(\.enabledEndpoints)
+    if allEndpoints.isEmpty {
+      return PriorNetworkSnapshot(
+        txID: txID, capturedAtEpoch: now, kind: "off", services: services,
+        claimedPort: nil, claimedScheme: nil, claimedOwner: nil,
+        measuredPriorExit: nil, activeTunnelDetected: false)
+    }
+    let hosts = Set(allEndpoints.map { $0.host.lowercased() })
+    let ports = Set(allEndpoints.map(\.port))
+    let isLoopback = hosts.allSatisfy { ["127.0.0.1", "localhost", "::1"].contains($0) }
+    if !isLoopback || ports.count > 1 {
+      return PriorNetworkSnapshot(
+        txID: txID, capturedAtEpoch: now, kind: "multi_protocol_split", services: services,
+        claimedPort: nil, claimedScheme: nil, claimedOwner: nil,
+        measuredPriorExit: nil, activeTunnelDetected: false)
+    }
+    let port = ports.first!
+    let owner = ownerLookup(port)
+    let schemes = Set(allEndpoints.map(\.scheme))
+    let scheme = (schemes == ["socks5"]) ? "socks5" : "http"
+    let kind = allEndpoints.count == 1 ? "single_proxy" : "multi_protocol_same"
+    return PriorNetworkSnapshot(
+      txID: txID, capturedAtEpoch: now, kind: kind, services: services,
+      claimedPort: port, claimedScheme: scheme, claimedOwner: owner,
+      measuredPriorExit: nil, activeTunnelDetected: false)
+  }
+}
+
+enum RollbackPolicy {
+  // Class 1: initial handoff failure (system settings may have changed before relay opened).
+  // Refuse blind overwrite if user manually disabled proxy, third party hijacked proxy, or port owner changed.
+  static func canRollbackInitialHandoff(
+    snapshot: PriorNetworkSnapshot?,
+    currentServicesMatchOwned: Bool,
+    nowOwner: PortOwner?,
+    isListening: Bool
+  ) -> Bool {
+    guard let snap = snapshot, currentServicesMatchOwned else { return false }
+    if let port = snap.claimedPort {
+      _ = port
+      guard isListening, let oldOwner = snap.claimedOwner, let nowOwner else { return false }
+      return oldOwner.isTrustworthyForAutoRollback && PortOwner.matches(old: oldOwner, now: nowOwner)
+    }
+    return snap.kind == "off"
+  }
+
+  // Class 2: steady-state failure AFTER handoff completed.
+  // NEVER auto-rollback to OFF/direct, unknown VPN, unverified owner, or unproven exit (no 90s blind window).
+  static func canRollbackSteadyState(
+    snapshot: PriorNetworkSnapshot?,
+    targetExit: [String: ExitPair],
+    nowOwner: PortOwner?,
+    isListening: Bool
+  ) -> Bool {
+    guard let snap = snapshot, snap.claimedPort != nil, isListening,
+      let oldOwner = snap.claimedOwner, let nowOwner,
+      oldOwner.isTrustworthyForAutoRollback,
+      PortOwner.matches(old: oldOwner, now: nowOwner),
+      let priorExit = snap.measuredPriorExit, !priorExit.isEmpty,
+      !targetExit.isEmpty
+    else { return false }
+    return targetExit.allSatisfy { id, pair in priorExit[id] == pair }
+  }
+}
+
+// Abstract system proxy store so TAKE-01..TAKE-20 run in isolation without touching macOS preferences.
+protocol ProxySystemStore: AnyObject {
+  func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)]
+  func readService(id: String) -> Node?
+  func dynamicProxy() -> Node?
+  func apply(updates: [String: Node]) throws
+}
+
+final class LiveSystemProxyStore: ProxySystemStore {
+  func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)] {
+    guard let prefs = SCPreferencesCreate(nil, "IP Exit Stabilizer" as CFString, nil),
+      let set = SCNetworkSetCopyCurrent(prefs),
+      let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
+    else { throw Problem("无法读取当前网络服务") }
+    var out = [(String, String, Node)]()
+    for service in services where SCNetworkServiceGetEnabled(service) {
+      guard let id = SCNetworkServiceGetServiceID(service) as String?,
+        let iface = SCNetworkServiceGetInterface(service),
+        let bsd = SCNetworkInterfaceGetBSDName(iface) as String?, bsd.hasPrefix("en"),
+        let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
+        SCNetworkProtocolGetEnabled(proto)
+      else { continue }
+      out.append((id, bsd, SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]))
+    }
+    return out
+  }
+
+  func readService(id: String) -> Node? {
+    guard let prefs = SCPreferencesCreate(nil, "IP Exit Stabilizer" as CFString, nil),
+      let set = SCNetworkSetCopyCurrent(prefs),
+      let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
+    else { return nil }
+    for service in services where (SCNetworkServiceGetServiceID(service) as String?) == id {
+      guard let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies) else { return nil }
+      return SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
+    }
+    return nil
+  }
+
+  func dynamicProxy() -> Node? {
+    SCDynamicStoreCopyProxies(nil) as? Node
+  }
+
+  func apply(updates: [String: Node]) throws {
+    try ProxyAuthorization.shared.withPreferences { prefs in
+      guard let set = SCNetworkSetCopyCurrent(prefs),
+        let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
+      else { throw Problem("无法确认当前网络服务") }
+      var applied = 0
+      for service in services {
+        guard let id = SCNetworkServiceGetServiceID(service) as String?, let next = updates[id] else { continue }
+        guard let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
+          SCNetworkProtocolGetEnabled(proto)
+        else { throw Problem("网络服务代理协议不可用") }
+        let current = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
+        if !NSDictionary(dictionary: current).isEqual(to: next) {
+          guard SCNetworkProtocolSetConfiguration(proto, next as CFDictionary) else {
+            throw Problem("写入系统代理配置失败")
+          }
+        }
+        applied += 1
+      }
+      guard applied == updates.count, SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs) else {
+        throw Problem("系统代理应用失败或服务数量不匹配")
+      }
+    }
   }
 }
 
@@ -188,6 +409,7 @@ struct ProxyReceipt: Codable {
   let originals: [String: Data]
   var tunnelV6: [String]?
   var receiptVersion: Int?
+  var txID: String?
   var ownerUID: Int?
   var bundleID: String?
   var createdAt: Int?
@@ -195,29 +417,76 @@ struct ProxyReceipt: Codable {
   var priorOwnerStatus: String?
   var priorOwnerName: String?
   var priorOwnerPID: Int32?
+  var priorSnapshot: PriorNetworkSnapshot?
+
   var isLegacy: Bool {
-    receiptVersion != 2 || prior != PreviousVPN.none
+    receiptVersion != 2 || prior != PreviousVPN.none || txID == nil || priorSnapshot == nil
   }
+
   static let schemes = ["HTTP", "HTTPS", "SOCKS"]
   static let keys = schemes.flatMap { [$0 + "Enable", $0 + "Proxy", $0 + "Port"] }
+
+  // Safe file-descriptor read: prevents symlink following, TOCTOU swap, wrong UID, loose mode, oversized files.
   static func loadValidated(from file: URL) throws -> ProxyReceipt {
-    let attrs = try fm.attributesOfItem(atPath: file.path)
-    guard attrs[.type] as? FileAttributeType == .typeRegular else {
+    let fd = open(file.path, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else {
+      throw Problem("恢复收据无法安全打开或为符号链接，已拒绝自动处理")
+    }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0 else { throw Problem("无法校验恢复收据属性") }
+    guard (st.st_mode & S_IFMT) == S_IFREG else {
       throw Problem("恢复收据不是普通文件，已拒绝自动处理")
     }
-    if let uid = attrs[.ownerAccountID] as? Int, uid != Int(getuid()) {
+    guard st.st_uid == getuid() else {
       throw Problem("恢复收据归属用户不符，已拒绝自动处理")
     }
-    if let perms = attrs[.posixPermissions] as? Int, (perms & 0o077) != 0 {
+    guard (st.st_mode & 0o077) == 0 else {
       throw Problem("恢复收据权限过宽，已拒绝自动处理")
     }
-    let data = try JSONDecoder().decode(ProxyReceipt.self, from: Data(contentsOf: file))
+    guard st.st_size > 0 && st.st_size <= 262_144 else {
+      throw Problem("恢复收据体积异常，已拒绝自动处理")
+    }
+    var raw = Data()
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while raw.count <= 262_144 {
+      let n = read(fd, &buf, buf.count)
+      if n < 0 { throw Problem("读取恢复收据失败") }
+      if n == 0 { break }
+      raw.append(contentsOf: buf.prefix(n))
+    }
+    let data = try JSONDecoder().decode(ProxyReceipt.self, from: raw)
     guard !data.originals.isEmpty else { throw Problem("恢复收据内容为空") }
     if let bid = data.bundleID, let current = Bundle.main.bundleIdentifier, bid != current {
       throw Problem("恢复收据应用标识不符")
     }
     return data
   }
+
+  static func writeExclusively(_ receipt: ProxyReceipt, to file: URL) throws {
+    let data = try JSONEncoder().encode(receipt)
+    let dir = file.deletingLastPathComponent()
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let fd = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { throw Problem("恢复收据已存在或无法安全创建") }
+    defer { close(fd) }
+    var ok = true
+    data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { ok = false; return }
+      var offset = 0
+      while offset < raw.count {
+        let n = write(fd, base.advanced(by: offset), raw.count - offset)
+        if n <= 0 { ok = false; break }
+        offset += n
+      }
+    }
+    if ok { ok = (fchmod(fd, 0o600) == 0 && fsync(fd) == 0) }
+    guard ok else {
+      try? fm.removeItem(at: file)
+      throw Problem("写入恢复收据失败")
+    }
+  }
+
   static func owns(_ dict: Node) -> Bool {
     Observation.compatible(dict, port: previewPort)
       && schemes.allSatisfy {
@@ -232,15 +501,15 @@ struct ProxyReceipt: Codable {
   }
   static func claimable(_ old: Node, vergePort: Int?) -> Bool {
     if available(old) { return true }
-    guard let port = vergePort, port != previewPort, Observation.compatible(old,port:port)
+    guard let port = vergePort, port != previewPort, Observation.compatible(old, port: port)
     else { return false }
     return schemes.allSatisfy { key in
-      old[key+"User"] == nil && old[key+"Password"] == nil &&
-      (old[key+"Enable"] as? Int != 1 || old[key+"Proxy"] as? String == "127.0.0.1")
+      old[key + "User"] == nil && old[key + "Password"] == nil &&
+      (old[key + "Enable"] as? Int != 1 || old[key + "Proxy"] as? String == "127.0.0.1")
     }
   }
   static func pointingHere(_ old: Node, vergePort: Int? = nil) throws -> Node {
-    guard claimable(old,vergePort:vergePort) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
+    guard claimable(old, vergePort: vergePort) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
     var next = old
     for key in schemes {
       next[key + "Enable"] = 1
@@ -252,150 +521,152 @@ struct ProxyReceipt: Codable {
   static func restoring(_ now: Node, _ old: Node, vergePort: Int? = nil) throws -> Node {
     let selected = now.filter { keys.contains($0.key) }
     if NSDictionary(dictionary: selected).isEqual(to: old) { return now }
-    // Clash has already restored its tunnel. A user-disabled proxy supersedes the
-    // old system proxy. Do not turn it back on or prevent recovery on other NICs.
+    // User manually disabled proxy while we ran: keep it disabled instead of forcing old proxy back on.
     if vergePort != nil && available(now) { return now }
-    guard owns(now), claimable(old,vergePort:vergePort) else { throw Problem("系统代理已被其他程序修改，未覆盖") }
+    guard owns(now), claimable(old, vergePort: vergePort) else { throw Problem("系统代理已被其他程序修改，未覆盖") }
     var next = now
     for key in keys { next[key] = old[key] }
     return next
   }
-  func alreadyRestored() -> Bool {
-    guard let prefs = SCPreferencesCreate(nil, "IP Exit Stabilizer" as CFString, nil),
-      let set = SCNetworkSetCopyCurrent(prefs),
-      let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
-    else { return false }
+
+  func alreadyRestored(store: ProxySystemStore = LiveSystemProxyStore(), checkDynamic: Bool = true) -> Bool {
     var count = 0
-    for service in services {
-      guard let id = SCNetworkServiceGetServiceID(service) as String?, let raw = originals[id]
-      else { continue }
-      guard let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
-        let old = try? PropertyListSerialization.propertyList(from: raw, format: nil) as? Node
+    for (id, raw) in originals {
+      guard let old = try? PropertyListSerialization.propertyList(from: raw, format: nil) as? Node,
+        let now = store.readService(id: id)
       else { return false }
-      let now = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
-    if case .verge = prior, Self.available(now) {
-      count += 1
-      continue
-    }
-    if prior == PreviousVPN.none, Self.available(now) {
-      // User manually turned off system proxy while we ran: keep it off.
-      count += 1
-      continue
-    }
+      if case .verge = prior, Self.available(now) {
+        count += 1
+        continue
+      }
+      if prior == PreviousVPN.none, Self.available(now) {
+        count += 1
+        continue
+      }
       if !NSDictionary(dictionary: now.filter { Self.keys.contains($0.key) }).isEqual(to: old) {
         return false
       }
       count += 1
     }
-    return count == originals.count && count > 0
-  }
-  static func apply(file: URL, previous: PreviousVPN?, restore: ProxyReceipt? = nil, claimedPort: Int? = nil) throws {
-    try ProxyAuthorization.shared.withPreferences { prefs in
-      try applyLocked(prefs, file: file, previous: previous, restore: restore, claimedPort: claimedPort)
+    guard count == originals.count && count > 0 else { return false }
+    if checkDynamic, let dyn = store.dynamicProxy() {
+      // Dynamic store must no longer point at previewPort.
+      if Self.owns(dyn) { return false }
     }
+    return true
   }
-  private static func applyLocked(
-    _ prefs: SCPreferences, file: URL, previous: PreviousVPN?, restore: ProxyReceipt?, claimedPort: Int? = nil
+
+  static func apply(
+    file: URL,
+    previous: PreviousVPN?,
+    restore: ProxyReceipt? = nil,
+    claimedPort: Int? = nil,
+    snapshot: PriorNetworkSnapshot? = nil,
+    store: ProxySystemStore = LiveSystemProxyStore(),
+    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)
   ) throws {
-    guard let set = SCNetworkSetCopyCurrent(prefs),
-      let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
-    else { throw Problem("无法确认当前网络服务") }
     let invalid = Problem("网络服务或代理配置不匹配，未强制覆盖")
     let previousPort: Int?
     if let claimedPort {
       previousPort = claimedPort
+    } else if let prev = previous {
+      previousPort = try prev.verifiedPort()
     } else {
-      previousPort = try (previous ?? restore?.prior)?.verifiedPort()
+      previousPort = nil
     }
     var saved = [String: Data]()
-    for service in services {
-      guard let id = SCNetworkServiceGetServiceID(service) as String? else { continue }
-      if let restore {
-        guard restore.originals[id] != nil else { continue }
-      } else {
-        guard SCNetworkServiceGetEnabled(service), let port = SCNetworkServiceGetInterface(service),
-          let bsd = SCNetworkInterfaceGetBSDName(port) as String?, bsd.hasPrefix("en")
-        else { continue }
-      }
-      guard let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
-        SCNetworkProtocolGetEnabled(proto)
-      else { throw invalid }
-      let current = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
-      let next: Node
-      if let old = restore?.originals[id] {
-        guard
-          let original = try PropertyListSerialization.propertyList(from: old, format: nil) as? Node
+    var updates = [String: Node]()
+    if let restore {
+      for (id, raw) in restore.originals {
+        guard let original = try PropertyListSerialization.propertyList(from: raw, format: nil) as? Node,
+          let current = store.readService(id: id)
         else { throw invalid }
         let allowPort = previousPort ?? ((original["HTTPEnable"] as? Int == 1) ? (original["HTTPPort"] as? Int) : nil)
-        next = try restoring(current, original, vergePort: allowPort)
-      } else {
-        next = try pointingHere(current,vergePort:previousPort)
+        let next = try restoring(current, original, vergePort: allowPort)
+        saved[id] = raw
+        updates[id] = next
       }
-      saved[id] = try PropertyListSerialization.data(
-        fromPropertyList: current.filter { keys.contains($0.key) }, format: .binary, options: 0)
-      if !NSDictionary(dictionary: current).isEqual(to: next) {
-        guard SCNetworkProtocolSetConfiguration(proto, next as CFDictionary) else { throw invalid }
-      }
+      guard saved.count == restore.originals.count, !saved.isEmpty else { throw invalid }
+      try store.apply(updates: updates)
+      return
     }
-    guard !saved.isEmpty else { throw invalid }
-    if let previous {
-      let own = claimedPort.map { UpstreamDiscovery.owner(of: $0) }
-      var receipt = ProxyReceipt(
-        prior: previous,
-        originals: saved,
-        receiptVersion: 2,
-        ownerUID: Int(getuid()),
-        bundleID: Bundle.main.bundleIdentifier,
-        createdAt: Int(Date().timeIntervalSince1970),
-        claimedPort: claimedPort,
-        priorOwnerStatus: own?.status,
-        priorOwnerName: own?.name,
-        priorOwnerPID: own?.pid)
-      if case .verge = previous {
-        let config = try Observation.read("configs")
-        guard let tun = config["tun"] as? Node, tun["enable"] as? Bool == true else {
-          throw invalid
-        }
-        receipt.tunnelV6 = tun["inet6-address"] as? [String]
-      }
-      let data = try JSONEncoder().encode(receipt)
-      try data.write(to: file, options: .withoutOverwriting)
-      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-    } else if saved.count != restore?.originals.count {
-      throw invalid
+    let services = try store.readEnabledServices()
+    guard !services.isEmpty else { throw invalid }
+    for svc in services {
+      let next = try pointingHere(svc.dict, vergePort: previousPort)
+      saved[svc.id] = try PropertyListSerialization.data(
+        fromPropertyList: svc.dict.filter { keys.contains($0.key) }, format: .binary, options: 0)
+      updates[svc.id] = next
     }
-    guard SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs) else {
-      throw Problem("系统代理应用失败")
+    guard let previous else { throw invalid }
+    let own = claimedPort.map(ownerLookup)
+    var receipt = ProxyReceipt(
+      prior: previous,
+      originals: saved,
+      receiptVersion: 2,
+      txID: snapshot?.txID ?? UUID().uuidString,
+      ownerUID: Int(getuid()),
+      bundleID: Bundle.main.bundleIdentifier,
+      createdAt: Int(Date().timeIntervalSince1970),
+      claimedPort: claimedPort,
+      priorOwnerStatus: own?.status,
+      priorOwnerName: own?.name,
+      priorOwnerPID: own?.pid,
+      priorSnapshot: snapshot)
+    if case .verge = previous {
+      let config = try Observation.read("configs")
+      guard let tun = config["tun"] as? Node, tun["enable"] as? Bool == true else { throw invalid }
+      receipt.tunnelV6 = tun["inet6-address"] as? [String]
+    }
+    try writeExclusively(receipt, to: file)
+    do {
+      try store.apply(updates: updates)
+    } catch {
+      // System proxy write failed (e.g. authorization cancelled): remove receipt since system proxy wasn't changed.
+      try? fm.removeItem(at: file)
+      throw error
     }
   }
 }
 
-// Journal precedes proxy commit. Restore the old tunnel before releasing the proxy.
 struct Takeover {
   let receipt: URL
   var pending: Bool { fm.fileExists(atPath: receipt.path) }
-  static func waitForProxy() throws {
+
+  static func waitForProxy(store: ProxySystemStore = LiveSystemProxyStore()) throws {
     for _ in 0..<20 {
-      if let s = SCDynamicStoreCopyProxies(nil) as? Node, ProxyReceipt.owns(s) { return }
+      if let s = store.dynamicProxy(), ProxyReceipt.owns(s) { return }
       usleep(100_000)
     }
     throw Problem("系统代理未生效")
   }
-  func install(_ previous: PreviousVPN, claimedPort: Int? = nil) throws {
+
+  func install(
+    _ previous: PreviousVPN,
+    claimedPort: Int? = nil,
+    snapshot: PriorNetworkSnapshot? = nil,
+    store: ProxySystemStore = LiveSystemProxyStore(),
+    verifyFn: (() throws -> Void)? = nil
+  ) throws {
     guard !pending else { throw Problem("网络已变化，请重新检查") }
-    // Normal mode only writes system proxy with prior == .none (never disconnects third-party VPNs).
     guard previous == PreviousVPN.none else {
       throw Problem("已禁用自动断开第三方 VPN，请使用「上游端口模式」或「仅本地入口」")
     }
     try Self.switchOver(
       claim: {
-        try ProxyReceipt.apply(file: receipt, previous: PreviousVPN.none, claimedPort: claimedPort)
-        try Self.waitForProxy()
+        try ProxyReceipt.apply(
+          file: receipt, previous: PreviousVPN.none,
+          claimedPort: claimedPort, snapshot: snapshot, store: store)
+        try Self.waitForProxy(store: store)
       },
       disconnect: { },
-      verify: { try checkEnvironment(previewCore, verifySignature: false, owned: true) },
-      rollback: { try restore() })
+      verify: {
+        if let verifyFn { try verifyFn() }
+        else { try checkEnvironment(previewCore, verifySignature: false, owned: true) }
+      },
+      rollback: { try restore(store: store) })
   }
+
   static func switchOver(
     claim: () throws -> Void, disconnect: () throws -> Void, verify: () throws -> Void,
     rollback: () throws -> Void
@@ -409,43 +680,45 @@ struct Takeover {
       throw error
     }
   }
+
   var isLegacyPending: Bool {
     guard pending, let data = try? ProxyReceipt.loadValidated(from: receipt) else { return false }
     return data.isLegacy
   }
-  // Normal restore NEVER mutates third-party VPNs or enables allowThirdPartyMutation.
-  // Pre-existing legacy receipts require explicit user-authorized restoreLegacyReceipt().
-  func restore() throws {
+
+  // Normal restore NEVER mutates third-party VPNs or enables legacy restore scope.
+  func restore(store: ProxySystemStore = LiveSystemProxyStore(), checkDynamic: Bool = true) throws {
     guard pending else { return }
     let data = try ProxyReceipt.loadValidated(from: receipt)
     guard !data.isLegacy else {
       throw Problem("检测到旧版接管收据，已阻止自动修改第三方 VPN；请使用明确的「历史收据迁移/恢复」入口")
     }
-    if !data.alreadyRestored() {
-      try ProxyReceipt.apply(file: receipt, previous: nil, restore: data, claimedPort: data.claimedPort)
+    if !data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
+      try ProxyReceipt.apply(file: receipt, previous: nil, restore: data, claimedPort: data.claimedPort, store: store)
     }
     for _ in 0..<20 {
-      if data.alreadyRestored() {
+      if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
         try fm.removeItem(at: receipt)
         return
       }
       usleep(100_000)
     }
-    throw Problem("原系统代理状态未确认")
+    throw Problem("原系统代理状态未确认（已保留恢复收据）")
   }
+
   func restoreLegacyReceipt(userAuthorized: Bool) throws {
     guard userAuthorized else { throw Problem("需要用户明确授权才能处理历史收据") }
     guard pending else { return }
     let data = try ProxyReceipt.loadValidated(from: receipt)
-    if case .verge = data.prior {
-      let alreadyUp = (try? Observation.sample())?.tun == true
-      if !alreadyUp {
-        Observation.allowThirdPartyMutation = true
-        defer { Observation.allowThirdPartyMutation = false }
+    try Observation.withLegacyRestoreScope {
+      if case .verge = data.prior {
+        let alreadyUp = (try? Observation.sample())?.tun == true
+        if !alreadyUp {
+          try data.prior.setConnected(true, addresses: data.tunnelV6)
+        }
+      } else if case .system = data.prior {
         try data.prior.setConnected(true, addresses: data.tunnelV6)
       }
-    } else if case .system = data.prior {
-      try data.prior.setConnected(true, addresses: data.tunnelV6)
     }
     if !data.alreadyRestored() {
       try ProxyReceipt.apply(file: receipt, previous: nil, restore: data, claimedPort: data.claimedPort)
@@ -477,6 +750,7 @@ extension Session {
     startError = nil
     startRequested = true
     startLocal = localOnly
+    startPhase = "waiting_env"
     startDeadline = ContinuousClock.now.advanced(by: .seconds(100))
     audit.record(source: .uiButton, action: .startRequest, fromState: auditState, toState: localOnly ? .startingLocal : .startingOwned)
     log("正在启动 · 读取已保存的线路")
@@ -490,37 +764,42 @@ extension Session {
     }
     guard !scanning, !scanningDomestic, !switching, !externalChecking, path != nil else { return }
     startRequested = false
+    startPhase = "validating"
     do {
+      let store = LiveSystemProxyStore()
       if isPortMode {
         let bindings = try validatedUpstreamBindings()
         guard !bindings.isEmpty else { throw Problem("请先选择一个可用的本机上游代理端口") }
-        let startBaseline = (profile.upstreamBaseline ?? [:]).filter { k, _ in
-          bindings.keys.contains { groups[$0] == k }
-        }
         if !startLocal {
           let routes = VPNInventory.routes()
           let vpn = try VPNInventory.read()
+          let services = try store.readEnabledServices().map {
+            try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
+          }
           guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
             (try? Observation.sample())?.tun != true
           else {
             throw Problem("检测到活跃 VPN 隧道；为不干扰第三方软件，请改用「仅本地入口」")
           }
-          if let settings = SCDynamicStoreCopyProxies(nil) as? Node {
-            let okOff = ProxyReceipt.available(settings)
-            let matchPort = bindings.values.map(\.port).first { ProxyReceipt.claimable(settings, vergePort: $0) }
-            guard okOff || matchPort != nil else {
-              throw Problem("系统代理指向其他未绑定入口，未覆盖")
-            }
-            claimedSystemProxyPort = matchPort
-            takeoverContext = TakeoverContext(
-              claimedPort: matchPort,
-              claimedOwner: matchPort.map { UpstreamDiscovery.owner(of: $0) },
-              priorBaseline: startBaseline,
-              capturedAt: Date())
+          let snap = PriorNetworkSnapshot.classify(
+            services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+            vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
+          if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
+            throw Problem("原系统代理存在 PAC、多协议冲突或无法核实，未覆盖；可改用「仅开启本地入口」")
           }
+          if let port = snap.claimedPort {
+            guard bindings.values.contains(where: { $0.port == port }) else {
+              throw Problem("原系统代理端口 :\(port) 未绑定到上游模式，未覆盖")
+            }
+          }
+          claimedSystemProxyPort = snap.claimedPort
+          takeoverContext = TakeoverContext(
+            snapshot: snap,
+            capturedAt: Date())
           handoff = PreviousVPN.none
         } else {
           takeoverContext = nil
+          claimedSystemProxyPort = nil
         }
         try start()
         return
@@ -534,24 +813,29 @@ extension Session {
       if !startLocal {
         let routes = VPNInventory.routes()
         let vpn = try VPNInventory.read()
+        let services = try store.readEnabledServices().map {
+          try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
+        }
         guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
           (try? Observation.sample())?.tun != true
         else {
           throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
         }
-        if let settings = SCDynamicStoreCopyProxies(nil) as? Node {
-          let compatiblePorts = upstreams.filter(\.usable).map(\.port)
-          let matchPort = compatiblePorts.first { ProxyReceipt.claimable(settings, vergePort: $0) }
-          guard ProxyReceipt.available(settings) || matchPort != nil else {
-            throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
-          }
-          claimedSystemProxyPort = matchPort
-          takeoverContext = TakeoverContext(
-            claimedPort: matchPort,
-            claimedOwner: matchPort.map { UpstreamDiscovery.owner(of: $0) },
-            priorBaseline: profile.independent.expected,
-            capturedAt: Date())
+        let snap = PriorNetworkSnapshot.classify(
+          services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+          vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
+        if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
+          throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
         }
+        if let port = snap.claimedPort {
+          guard upstreams.contains(where: { $0.port == port && $0.usable }) else {
+            throw Problem("已有其他系统代理端口 :\(port)，未覆盖；可改用「仅开启本地入口」")
+          }
+        }
+        claimedSystemProxyPort = snap.claimedPort
+        takeoverContext = TakeoverContext(
+          snapshot: snap,
+          capturedAt: Date())
         for pin in profile.pins.prefix(3).compactMap({ $0 }) {
           guard let host = nodes[pin.name]?["server"] as? String, !host.hasPrefix("127."),
             !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host.lowercased())
@@ -560,16 +844,19 @@ extension Session {
         handoff = PreviousVPN.none
       } else {
         takeoverContext = nil
+        claimedSystemProxyPort = nil
       }
       try start()
     } catch {
       handoff = nil
       claimedSystemProxyPort = nil
+      takeoverContext = nil
       failStart((error as? Problem)?.errorDescription ?? "代理未能启动，原网络保持不变")
     }
   }
   func failStart(_ text: String) {
     startRequested = false
+    startPhase = "idle"
     startError = text
     audit.record(source: .internal, action: .startFail, fromState: auditState, toState: .idle, errorCode: .startFailed)
     log(text)
@@ -587,7 +874,7 @@ extension Session {
       else { throw Problem("当前 Clash 路由、节点或出口与原策略不符，保留现网") }
     }
     let target = try vpn.target(seal: seal, routes: routes)
-    guard ProxyReceipt.claimable(settings,vergePort:try target.verifiedPort())
+    guard ProxyReceipt.claimable(settings, vergePort: try target.verifiedPort())
     else { throw Problem("已有其他系统代理，未接管") }
     if case .system(let id) = target {
       guard let store = SCDynamicStoreCreate(nil, "IP 出口稳定器" as CFString, nil, nil),

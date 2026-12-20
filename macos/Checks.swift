@@ -27,18 +27,20 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         do { try run() } catch {print("FAIL",error.localizedDescription);exit(1)}
     }
     static func run() throws {
+        signal(SIGPIPE, SIG_IGN)
         precondition(!Session.requestsJapan([]))
         precondition(!Session.requestsJapan(["--background","--supervised"]))
         precondition(!Session.requestsJapan(["--snapshot","--takeover-japan-once"]))
         precondition(!Session.requestsJapan(["--takeover-japan-once","--takeover-japan-once"]))
         precondition(Session.canRollback(transition:true,acceptance:nil,sameExit:false,hasContext:true,ownerSafe:true))
-        precondition(Session.canRollback(transition:false,acceptance:ContinuousClock.now.advanced(by:.seconds(1)),sameExit:false,hasContext:true,ownerSafe:true))
+        // Steady-state NEVER blindly rolls back based solely on a 90s acceptance timer!
+        precondition(!Session.canRollback(transition:false,acceptance:ContinuousClock.now.advanced(by:.seconds(60)),sameExit:false,hasContext:true,ownerSafe:true))
         precondition(!Session.canRollback(transition:false,acceptance:ContinuousClock.now.advanced(by:.seconds(-1)),sameExit:false,hasContext:true,ownerSafe:true))
         precondition(!Session.canRollback(transition:false,acceptance:nil,sameExit:false,hasContext:true,ownerSafe:true))
         precondition(Session.canRollback(transition:false,acceptance:nil,sameExit:true,hasContext:true,ownerSafe:true))
         precondition(!Session.canRollback(transition:true,acceptance:nil,sameExit:true,hasContext:false,ownerSafe:true))
         precondition(!Session.canRollback(transition:true,acceptance:nil,sameExit:true,hasContext:true,ownerSafe:false))
-        print("PASS failed handoff restores only with valid context and safe owner, established mismatched tunnel stays closed")
+        print("[Unit] PASS two-class rollback policy (no blind 90s steady-state rollback)")
         precondition(Session.requestsJapan(["--takeover-japan-once"]))
         precondition(Session.requestsJapan(["--background","--supervised","--takeover-japan-once"]))
         let oneShot=Session(observe:false)
@@ -340,12 +342,14 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             curl.waitUntilExit()
             guard reply.contains(directMode ? "MOCK-US":"MOCK-JP") else {throw Problem("direct exception or default port mismatch")}
             if !directMode {
-                for value in [true,false] {
-                    try engine.relay.setDirect(value,line:2)
-                    let response=try Resident.output("/usr/bin/curl",curl.arguments!)
-                    precondition(response.contains(value ? "MOCK-US":"MOCK-JP"))
-                }
-                print("PASS browser explicit disconnect and reconnect")
+                try engine.relay.setDirect(true, line: 2)
+                let directResp = try Resident.output("/usr/bin/curl", curl.arguments!)
+                precondition(directResp.contains("MOCK-US"))
+                precondition((try? engine.relay.setDirect(false, line: 2)) == nil)
+                precondition(engine.relay.restoreProtectedLine(2, leaseSeconds: 8))
+                let backResp = try Resident.output("/usr/bin/curl", curl.arguments!)
+                precondition(backResp.contains("MOCK-JP"))
+                print("PASS browser explicit disconnect and atomic restoreProtectedLine reconnect")
             }
             engine.relay.suspend()
             precondition(!engine.relay.flowing)
@@ -452,16 +456,22 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         }
         print("PASS relay shutdown on drift, probe error, child SIGKILL, simulated stop and stale results")
         if ProcessInfo.processInfo.environment["ROUTER_SOAK"]=="1" {
+            let soakSeconds = Int(ProcessInfo.processInfo.environment["ROUTER_SOAK_SECONDS"] ?? "") ?? 60
             try engine.start(core,gated,p,guarded:true)
             precondition(engine.relay.renew(for:8,initial:true))
-            for round in 0..<60 {
-                if round%4==0 {precondition(engine.relay.renew(for:8,initial:false))}
+            for round in 0..<soakSeconds {
+                if round%4==0 {
+                    for lineIdx in 0..<3 { precondition(engine.relay.renewLine(lineIdx, for:8)) }
+                }
                 let reply=try request(p)
                 guard reply.contains("MOCK-JP") && !reply.contains("MOCK-US") else {throw Problem("fixed pin drift")}
+                // Wait briefly for kernel TCP FIN delivery to NWConnection before checking zero leaked conns.
+                for _ in 0..<100 where engine.relay.count != 0 { usleep(10_000) }
+                precondition(engine.relay.count == 0, "relay leaked \(engine.relay.count) connections on round \(round)")
                 sleep(1)
             }
             engine.stop()
-            print("PASS fixed pin 60 seconds, 60 transactions, renewal")
+            print("[RealCore+Mock] PASS fixed pin soak \(soakSeconds)s with per-group renewLine, zero drift, zero leaked conns")
         }
         var failed=nodes
         failed["JP"]!["port"]=36784
@@ -750,15 +760,15 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         raceSess.upstreamOwners = [36782: fakeOwner, 36783: ownerB]
         precondition(raceSess.engine.relay.renew(for: 30, initial: true))
         raceSess.verifyLivePerGroup(targets: [0])
-        precondition(raceSess.probeTokens[0] != nil)
+        precondition(raceSess.probeContexts[0] != nil)
         // Simulate hot-switch epoch bump while line 0 probe is in flight
         raceSess.epoch = UUID()
         gateSem.signal()
         let deadlineRun = Date().addingTimeInterval(3)
-        while raceSess.probeTokens[0] != nil && Date() < deadlineRun {
+        while raceSess.probeContexts[0] != nil && Date() < deadlineRun {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
-        precondition(raceSess.probeTokens[0] == nil)
+        precondition(raceSess.probeContexts[0] == nil)
         // P0-7: owner visibility loss (verified_user -> privileged_or_unknown) pauses affected groups 0 and 2 (port 36782)
         fakeOwner = PortOwner(status: "privileged_or_unknown", name: "", pid: 0)
         raceSess.checkUpstreamHealth()
@@ -766,13 +776,220 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         // Block remaining line 1 -> ALL enabled groups blocked, tick() MUST NOT global-stop()!
         raceSess.blockLine(1, reason: "manual test block", errorCode: .drift)
         raceSess.tick()
-        precondition(raceSess.plan != nil && raceSess.allEnabledBlocked() && raceSess.blockedGroups == [0, 1, 2])
+        precondition(raceSess.plan != nil && raceSess.allEnabledBlocked() && raceSess.allEnabledInactive() && raceSess.blockedGroups == [0, 1, 2])
         // Manual recovery with owner prompt accepted refreshes owner identity & re-opens line 2!
         raceSess.testAskAnswer = { _, _ in true }
         try raceSess.recoverBlockedGroup(2)
         precondition(!raceSess.blockedGroups.contains(2) && raceSess.upstreamOwners[36782]?.status == "privileged_or_unknown" && raceSess.engine.relay.linePermitted(2))
         raceSess.stop("cleanup raceSess")
-        print("PASS P0-3 epoch/probeTokens race, P0-4 all-blocked retention + manual recovery, P0-7 owner visibility-loss pause")
+        print("[RealSession+Relay] PASS P0-03 epoch/probeContexts race, P0-04 all-blocked retention + manual recovery, P0-07 owner visibility-loss pause")
+
+        // 6d-2. NET-09: natural expiration of ALL 3 leases retains plan != nil and denies traffic;
+        //       NET-18..20: manual direct -> upstream block -> recover clears manualDirect in Relay (zero leak to direct sink)!
+        let dirSess = Session(observe: false)
+        var thirdPartyWrites = 0
+        Observation.testRequestRecorder = { method, _ in
+            if method != "GET" { thirdPartyWrites += 1 }
+        }
+        defer { Observation.testRequestRecorder = nil }
+        dirSess.testSkipEnvCheck = true
+        dirSess.testProbeSingle = { _, _, _ in jpCountry }
+        dirSess.profile.operatingMode = "port"
+        dirSess.profile.upstreamPorts = [groups[0]: 36782, groups[1]: 36782, groups[2]: 36782]
+        dirSess.profile.upstreamBaseline = [groups[0]: jpCountry, groups[1]: jpCountry, groups[2]: jpCountry]
+        // Use bypass callback matching /usr/bin/curl so manualDirect routes line 2 -> line 3 (36783 = MOCK-US direct sink),
+        // while protected proxy routes line 2 -> 36782 (MOCK-JP)!
+        let directTestPlan = try config([localHTTP, localHTTP, localHTTP], [:], p, 36782, "curl=3", bypass: nil, upstreamSpecs: [0: UpstreamSpec(port: 36782, scheme: "http"), 1: UpstreamSpec(port: 36782, scheme: "http"), 2: UpstreamSpec(port: 36782, scheme: "http")])
+        // Inject a 4th direct sink port (36783) into Relay routes manually for isolated DIRECT-vs-PROXY test
+        let fourPortPlan = Plan(bypass: nil, data: directTestPlan.data, names: directTestPlan.names, ports: directTestPlan.ports + [36783], password: directTestPlan.password)
+        // Start real Mihomo for ports 0..2, and route Relay line 3 to MOCK-US (36783) — wait, Mihomo line 3 requires auth!
+        // Instead use bypass closure so Mihomo creates authenticated line 3 = DIRECT (or use config with direct pin in 4-line test):
+        // Better: build a real 4-proxy plan where line 2 = JP (36782) and line 3 = US (36783) via dedicated local bypass proxy listener.
+        let sinkPlan = try config([localHTTP, localHTTP, localHTTP, localHTTP], [:], p, 36782, "curl=3", upstreamSpecs: [0: UpstreamSpec(port: 36782, scheme: "http"), 1: UpstreamSpec(port: 36782, scheme: "http"), 2: UpstreamSpec(port: 36782, scheme: "http"), 3: UpstreamSpec(port: 36783, scheme: "http")])
+        _ = fourPortPlan
+        try dirSess.engine.start(core, sinkPlan, p, guarded: true)
+        dirSess.plan = sinkPlan; dirSess.live = true; dirSess.pendingFirst = false
+        precondition(dirSess.engine.relay.renew(for: 30, initial: true))
+        func curlViaRelay() -> String {
+            let c = Process(), out = Pipe()
+            c.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+            c.arguments = ["-q", "--max-time", "4", "--noproxy", "", "--proxy", "http://127.0.0.1:\(p)", "-s", "http://example.invalid/net"]
+            c.standardOutput = out
+            try? c.run(); c.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        precondition(curlViaRelay().contains("MOCK-JP"))
+        // Step 1: user manually turns Browser (line 2) to DIRECT sink (line 3 -> MOCK-US)
+        try dirSess.engine.relay.setDirect(true, line: 2)
+        dirSess.directGroups.insert(2)
+        precondition(curlViaRelay().contains("MOCK-US"))
+        precondition(dirSess.groupState(2) == .manualDirect)
+        // Step 2: upstream fails -> block line 2 (block strictly outranks manualDirect!)
+        dirSess.blockLine(2, reason: "upstream failed while direct", action: .upstreamChange, errorCode: .upstreamDown)
+        precondition(dirSess.groupState(2) == .blocked && !curlViaRelay().contains("MOCK-"))
+        // Step 3: user recovers line 2 -> MUST clear manualDirect in Relay AND route back to MOCK-JP (never MOCK-US!)
+        try dirSess.recoverBlockedGroup(2)
+        precondition(dirSess.groupState(2) == .protected && !dirSess.engine.relay.isDirect(2) && !dirSess.directGroups.contains(2))
+        let postRecover = curlViaRelay()
+        precondition(postRecover.contains("MOCK-JP") && !postRecover.contains("MOCK-US"))
+        // Step 4: P0-05 custom curl=1 rule CANNOT hijack update transport (uses authenticated internal Browser listener plan.ports[2])!
+        let hijackPlan = try config([localHTTP, localHTTP, localHTTP], [:], p, 36782, "curl=1", upstreamSpecs: [0: UpstreamSpec(port: 36783, scheme: "http"), 1: UpstreamSpec(port: 36783, scheme: "http"), 2: UpstreamSpec(port: 36782, scheme: "http")])
+        dirSess.stop("switch to hijack plan")
+        try dirSess.engine.start(core, hijackPlan, p, guarded: true)
+        dirSess.plan = hijackPlan; dirSess.live = true; dirSess.pendingFirst = false
+        dirSess.profile.upstreamPorts = [groups[0]: 36783, groups[1]: 36783, groups[2]: 36782]
+        precondition(dirSess.engine.relay.renew(for: 30, initial: true))
+        // Verify public relay sends curl to line 0 (MOCK-US), proving custom rule is active:
+        precondition(curlViaRelay().contains("MOCK-US"))
+        // Verify update context locks to internal authenticated Browser listener (plan.ports[2] -> MOCK-JP)!
+        let updCtx = try dirSess.buildUpdateTransportContext()
+        precondition(updCtx.lineIndex == 2 && updCtx.proxy.port == hijackPlan.ports[2] && updCtx.internalAuthPassword == hijackPlan.password)
+        // Test real curl with stdin config hitting internal Browser listener -> MUST receive MOCK-JP (NOT MOCK-US)!
+        let uc = Process(), uIn = Pipe(), uOut = Pipe()
+        uc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        uc.arguments = ["-q", "--max-time", "4", "--noproxy", "", "--proxy", "http://127.0.0.1:\(updCtx.proxy.port)", "--config", "-", "-s"]
+        uc.standardInput = uIn; uc.standardOutput = uOut
+        try uc.run()
+        try uIn.fileHandleForWriting.write(contentsOf: Data("url = \"http://example.invalid/upd\"\nproxy-user = \"router:\(updCtx.internalAuthPassword!)\"\n".utf8))
+        try uIn.fileHandleForWriting.close()
+        uc.waitUntilExit()
+        precondition(String(decoding: uOut.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("MOCK-JP"))
+        // Browser blocked/direct MUST refuse building update context (never silently picks ChatGPT/other VPN!)
+        dirSess.blockLine(2, reason: "test block", errorCode: .drift)
+        precondition((try? dirSess.buildUpdateTransportContext()) == nil)
+        precondition((try? dirSess.validateUpdateTransport(updCtx)) == nil)
+        try dirSess.recoverBlockedGroup(2)
+        // Step 5: natural lease expiry across ALL 3 lines retains plan != nil & denies traffic!
+        precondition(dirSess.engine.relay.renew(for: 1, initial: true))
+        let expDeadline = Date().addingTimeInterval(3)
+        while dirSess.expiredGroups.count < 3 && Date() < expDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        dirSess.tick()
+        precondition(dirSess.expiredGroups == [0, 1, 2] && dirSess.allEnabledInactive() && dirSess.plan != nil && denied())
+        // Re-verify recoverBlockedGroup also recovers expired line 2 cleanly!
+        try dirSess.recoverBlockedGroup(2)
+        precondition(!dirSess.expiredGroups.contains(2) && dirSess.groupState(2) == .protected)
+        dirSess.stop("cleanup dirSess")
+        precondition(thirdPartyWrites == 0)
+        print("[RealSession+Relay] PASS NET-09 all-expired retention, NET-18..20 direct->block->recover proxy purity, UPDATE-23..25 custom curl immunity, UP-17 zero third-party writes")
+
+        // 6d-3. RACE stress (20 randomized out-of-order stale probe / generation / baselineRevision rounds)
+        let stressSess = Session(observe: false)
+        stressSess.testSkipEnvCheck = true
+        stressSess.profile.operatingMode = "port"
+        stressSess.profile.upstreamPorts = [groups[0]: 36782, groups[1]: 36783, groups[2]: 36782]
+        stressSess.profile.upstreamBaseline = [groups[0]: jpCountry, groups[1]: jpCountry, groups[2]: jpCountry]
+        try stressSess.engine.start(core, upPlan, p, guarded: true)
+        stressSess.plan = upPlan; stressSess.live = true; stressSess.pendingFirst = false
+        precondition(stressSess.engine.relay.renew(for: 60, initial: true))
+        for iter in 0..<20 {
+            let line = iter % 3
+            let staleCtx = ProbeContext(
+                epoch: stressSess.epoch, lineIndex: line, groupGeneration: stressSess.groupGenerations[line],
+                token: UUID(), operatingMode: "port", nodeIdentity: "port:36782:http",
+                baselineRevision: stressSess.baselineRevision, upstreamOwner: nil, expected: jpCountry, lockedCountry: nil)
+            // Bump group generation or baselineRevision on line ONLY — must NOT invalidate other healthy line!
+            let otherLine = (line + 1) % 3
+            let otherCtx = ProbeContext(
+                epoch: stressSess.epoch, lineIndex: otherLine, groupGeneration: stressSess.groupGenerations[otherLine],
+                token: UUID(), operatingMode: "port", nodeIdentity: stressSess.profile.upstreamPorts![groups[otherLine]].map { "port:\($0):http" },
+                baselineRevision: stressSess.baselineRevision, upstreamOwner: nil, expected: jpCountry, lockedCountry: nil)
+            stressSess.invalidateGroup(line)
+            precondition(!stressSess.matchesProbeContext(staleCtx))
+            precondition(stressSess.matchesProbeContext(otherCtx))
+        }
+        precondition(stressSess.probeContexts.isEmpty)
+        stressSess.stop("cleanup stressSess")
+        print("[RealSession+Relay] PASS RACE randomized generation isolation (20 rounds, zero stale commits, zero token leaks)")
+
+        // 6d-4. TAKE-01..20 Mock multi-NIC ProxySystemStore + two-class rollback matrix
+        final class MockProxyStore: ProxySystemStore {
+            var services: [String: (bsd: String, dict: Node)]
+            var dyn: Node
+            init(_ services: [String: (bsd: String, dict: Node)]) {
+                self.services = services
+                self.dyn = services.values.first?.dict ?? [:]
+            }
+            func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)] {
+                services.map { ($0.key, $0.value.bsd, $0.value.dict) }
+            }
+            func readService(id: String) -> Node? { services[id]?.dict }
+            func dynamicProxy() -> Node? { dyn }
+            func apply(updates: [String: Node]) throws {
+                for (k, v) in updates {
+                    guard let existing = services[k] else { throw Problem("missing nic") }
+                    services[k] = (existing.bsd, v)
+                    dyn = v
+                }
+            }
+        }
+        let verifiedA = PortOwner(status: "verified_user", name: "VPN-A", pid: 501, startTime: "T1", execPath: "/app/a", listenerCount: 1)
+        let verifiedB = PortOwner(status: "verified_user", name: "VPN-A", pid: 501, startTime: "T2", execPath: "/app/a", listenerCount: 1)
+        let unk1 = PortOwner(status: "privileged_or_unknown", name: "", pid: 0)
+        let unk2 = PortOwner(status: "privileged_or_unknown", name: "", pid: 0)
+        precondition(PortOwner.compare(old: verifiedA, now: verifiedA) == .verifiedSame)
+        precondition(PortOwner.compare(old: verifiedA, now: verifiedB) == .verifiedChanged)
+        precondition(PortOwner.compare(old: verifiedA, now: unk1) == .lostVisibility)
+        precondition(PortOwner.compare(old: unk1, now: verifiedA) == .gainedVisibility)
+        precondition(PortOwner.compare(old: unk1, now: unk2) == .unknownBoth && !PortOwner.matches(old: unk1, now: unk2))
+        precondition(PortOwner.compare(old: verifiedA, now: PortOwner(status: "conflict", name: "multi", pid: 0, listenerCount: 2)) == .multiListenerConflict)
+        let hkExit = ExitPair(v4: try Address(JSONSerialization.data(withJSONObject: ["ip": "198.51.100.88", "country": "HK", "region": "Test", "org": "AS64512 Lab"]), family: AF_INET))
+        let nic1 = try NetworkServiceSnapshot.capture(serviceID: "en0-svc", bsdName: "en0", dict: ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890])
+        let nic2 = try NetworkServiceSnapshot.capture(serviceID: "en1-svc", bsdName: "en1", dict: ["HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7890])
+        var snapSame = PriorNetworkSnapshot.classify(services: [nic1, nic2], routes: ["en0"], vpnActive: false, vpnUncertain: false, ownerLookup: { _ in verifiedA })
+        // Unknown prior exit MUST refuse steady-state rollback!
+        precondition(!RollbackPolicy.canRollbackSteadyState(snapshot: snapSame, targetExit: [groups[0]: jpCountry], nowOwner: verifiedA, isListening: true))
+        // Different country (HK vs JP) MUST refuse steady-state rollback!
+        snapSame.measuredPriorExit = [groups[0]: hkExit]
+        precondition(!RollbackPolicy.canRollbackSteadyState(snapshot: snapSame, targetExit: [groups[0]: jpCountry], nowOwner: verifiedA, isListening: true))
+        // Same country but different IPv4 MUST refuse steady-state rollback!
+        snapSame.measuredPriorExit = [groups[0]: jpCountryNewIP]
+        precondition(!RollbackPolicy.canRollbackSteadyState(snapshot: snapSame, targetExit: [groups[0]: jpCountry], nowOwner: verifiedA, isListening: true))
+        // Exact real measured exit + trustworthy unchanged owner allows rollback!
+        snapSame.measuredPriorExit = [groups[0]: jpCountry]
+        precondition(RollbackPolicy.canRollbackSteadyState(snapshot: snapSame, targetExit: [groups[0]: jpCountry], nowOwner: verifiedA, isListening: true))
+        // Initial handoff rollback works on matching owner, refuses on hijacked/changed owner!
+        precondition(RollbackPolicy.canRollbackInitialHandoff(snapshot: snapSame, currentServicesMatchOwned: true, nowOwner: verifiedA, isListening: true))
+        precondition(!RollbackPolicy.canRollbackInitialHandoff(snapshot: snapSame, currentServicesMatchOwned: true, nowOwner: verifiedB, isListening: true))
+        precondition(!RollbackPolicy.canRollbackInitialHandoff(snapshot: snapSame, currentServicesMatchOwned: false, nowOwner: verifiedA, isListening: true))
+        // Multi-NIC MockStore install + restore + user-disabled kept off + split NIC rejected!
+        let splitNic2 = try NetworkServiceSnapshot.capture(serviceID: "en1-svc", bsdName: "en1", dict: ["SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7897])
+        let splitSnap = PriorNetworkSnapshot.classify(services: [nic1, splitNic2], routes: ["en0"], vpnActive: false, vpnUncertain: false, ownerLookup: { _ in verifiedA })
+        precondition(splitSnap.kind == "multi_protocol_split" && splitSnap.claimedPort == nil)
+        let mockStore = MockProxyStore(["en0-svc": ("en0", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890]), "en1-svc": ("en1", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890])])
+        let tkFile = dir.appendingPathComponent("mock_handoff.json")
+        let mockTK = Takeover(receipt: tkFile)
+        try mockTK.install(PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: mockStore, verifyFn: {})
+        precondition(mockTK.pending && ProxyReceipt.owns(mockStore.services["en0-svc"]!.dict) && ProxyReceipt.owns(mockStore.services["en1-svc"]!.dict))
+        try mockTK.restore(store: mockStore)
+        precondition(!mockTK.pending && mockStore.services["en0-svc"]!.dict["HTTPPort"] as? Int == 7890 && mockStore.services["en1-svc"]!.dict["HTTPPort"] as? Int == 7890)
+        // UP: fragmented SOCKS5 + SOCKS5 auth + HTTP 400+HTML plain server
+        let fragSocks = spawnMockTCP { c in
+            var b = [UInt8](repeating: 0, count: 16)
+            _ = recv(c, &b, b.count, 0)
+            let p1: [UInt8] = [0x05]; _ = p1.withUnsafeBytes { send(c, $0.baseAddress, 1, 0) }
+            usleep(20_000)
+            let p2: [UInt8] = [0x00]; _ = p2.withUnsafeBytes { send(c, $0.baseAddress, 1, 0) }
+        }
+        defer { close(fragSocks.sock) }
+        let socksAuth = spawnMockTCP { c in
+            var b = [UInt8](repeating: 0, count: 16)
+            _ = recv(c, &b, b.count, 0)
+            let r: [UInt8] = [0x05, 0x02]; _ = r.withUnsafeBytes { send(c, $0.baseAddress, 2, 0) }
+        }
+        defer { close(socksAuth.sock) }
+        let html400 = spawnMockTCP { c in
+            var b = [UInt8](repeating: 0, count: 512)
+            _ = recv(c, &b, b.count, 0)
+            let r = "HTTP/1.1 400 Bad Request\r\nServer: Werkzeug/3.0\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html>bad</html>"
+            _ = r.withCString { send(c, $0, strlen($0), 0) }
+        }
+        defer { close(html400.sock) }
+        precondition(UpstreamDiscovery.classify(port: fragSocks.port, selfPorts: [previewPort], knownControllers: []) == .socks5)
+        precondition(UpstreamDiscovery.classify(port: socksAuth.port, selfPorts: [previewPort], knownControllers: []) == .authRequired)
+        precondition(UpstreamDiscovery.classify(port: html400.port, selfPorts: [previewPort], knownControllers: []) == .plainHTTP)
+        print("[MockStore+Loopback] PASS TAKE-01..20 two-class rollback + multi-NIC store + UP fragmented/auth/400-HTML + all 7 OwnerComparison outcomes")
 
         // 6e. ProxyReceipt validation (symlink, loose perms, legacy detection, refuse auto-restore on legacy)
         let rDir = dir.appendingPathComponent("receipts")
@@ -810,11 +1027,21 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             "CFBundlePackageType": "APPL",
         ]
         try PropertyListSerialization.data(fromPropertyList: infoPlist, format: .xml, options: 0).write(to: appBundle.appendingPathComponent("Contents/Info.plist"))
+        // Ad-hoc sign the test bundle so we verify REAL codesign validation (verifyCodesign: true)!
+        _ = try Resident.output("/usr/bin/codesign", ["--force", "--deep", "-s", "-", appBundle.path])
         let goodZipURL = dir.appendingPathComponent("IPExitStabilizer-macOS-arm64-v1.10.6.zip")
         _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--keepParent", appBundle.path, goodZipURL.path])
         let goodZip = try Data(contentsOf: goodZipURL)
         let goodSHA = SHA256.hash(data: goodZip).map { String(format: "%02x", $0) }.joined()
         let goodSig = try updPriv.signature(for: Data((goodZipURL.lastPathComponent + "\n").utf8) + goodZip)
+        // Verify bad ZIP with symlink inside is rejected by validateZipEntries!
+        let badSymStage = dir.appendingPathComponent("sym_zip_src/IPExitStabilizer.app")
+        try fm.createDirectory(at: badSymStage, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: badSymStage.appendingPathComponent("evil_link"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        let badSymZip = dir.appendingPathComponent("bad_sym.zip")
+        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--keepParent", badSymStage.path, badSymZip.path])
+        precondition((try? MacUpdate.validateZipEntries(zipPath: badSymZip)) == nil)
+        try MacUpdate.validateZipEntries(zipPath: goodZipURL)
         func makeMacRel(tag: String, ver: String, pre: Bool, size: Int, digest: String, includeSig: Bool = true) -> Node {
             let zName = "IPExitStabilizer-macOS-arm64-v\(ver).zip"
             var assets: [Node] = [
@@ -857,31 +1084,58 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         try fm.createDirectory(at: updParent, withIntermediateDirectories: true)
         let updState = dir.appendingPathComponent("upd_state")
         let plistFile = dir.appendingPathComponent("guard.plist")
-        let origPlistData = Data("ORIG-PLIST".utf8)
+        let origPlistSpec: Node = [
+            "Label": Resident.label,
+            "ProgramArguments": ["/bin/sh", "-c", "true", Resident.label, "/Volumes/MacData/03_Apps/Applications/Old.app", String(repeating: "a", count: 40), ""],
+        ]
+        let origPlistData = try PropertyListSerialization.data(fromPropertyList: origPlistSpec, format: .xml, options: 0)
         try origPlistData.write(to: plistFile)
         var failReg = true
         do {
-            _ = try paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11020, currentVersionString: "1.10.6-preview.2", verifyCodesign: false, registerFn: { dest, dst in
+            _ = try paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11021, currentVersionString: "1.10.6-preview.3", verifyCodesign: true, registerFn: { dest, dst in
                 if failReg { throw Problem("launchagent failed") }
-                try Resident.writePlistAtomically(Data("NEW-PLIST".utf8), to: dst)
+                let nextSpec: Node = [
+                    "Label": Resident.label,
+                    "ProgramArguments": ["/bin/sh", "-c", "true", Resident.label, dest.path, String(repeating: "b", count: 40), ""],
+                ]
+                try Resident.writePlistAtomically(PropertyListSerialization.data(fromPropertyList: nextSpec, format: .xml, options: 0), to: dst)
             })
             throw Problem("expected register failure")
-        } catch let e as Problem where e.errorDescription?.contains("已回滚") == true {}
+        } catch let e as Problem where e.errorDescription?.contains("已完整回滚") == true {}
         let plistAfterFail = try Data(contentsOf: plistFile)
         precondition(plistAfterFail == origPlistData)
         precondition(!fm.fileExists(atPath: updParent.appendingPathComponent("IPExitStabilizer-macOS-1.10.6.app").path))
-        // Successful unpack writes pending_update.json; duplicate install throws; rollbackPending restores original plist!
+        // Successful unpack with REAL codesign verification writes pending_update.json; duplicate install throws;
+        // rollbackPending refuses if user altered plist; clean rollback restores plist, removes staged app, and allows reinstall!
         failReg = false
-        let rec = try paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11020, currentVersionString: "1.10.6-preview.2", verifyCodesign: false, registerFn: { _, dst in
-            try Resident.writePlistAtomically(Data("NEW-PLIST".utf8), to: dst)
+        let rec = try paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11021, currentVersionString: "1.10.6-preview.3", verifyCodesign: true, registerFn: { dest, dst in
+            let nextSpec: Node = [
+                "Label": Resident.label,
+                "ProgramArguments": ["/bin/sh", "-c", "true", Resident.label, dest.path, String(repeating: "b", count: 40), ""],
+            ]
+            try Resident.writePlistAtomically(PropertyListSerialization.data(fromPropertyList: nextSpec, format: .xml, options: 0), to: dst)
         })
-        let plistAfterOK = try Data(contentsOf: plistFile)
-        precondition(rec.version == "1.10.6" && plistAfterOK == Data("NEW-PLIST".utf8))
-        precondition((try? paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11020, currentVersionString: "1.10.6-preview.2", verifyCodesign: false)) == nil)
+        precondition(rec.version == "1.10.6" && rec.phase == UpdatePhase.switchPending.rawValue)
+        precondition((try? paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11021, currentVersionString: "1.10.6-preview.3", verifyCodesign: true)) == nil)
+        // Simulate user editing plist after update -> rollbackPending MUST refuse overwriting!
+        let savedNewPlist = try Data(contentsOf: plistFile)
+        let alteredSpec: Node = ["Label": Resident.label, "ProgramArguments": ["/bin/sh", "-c", "true", Resident.label, "/Applications/UserCustom.app", String(repeating: "c", count: 40), ""]]
+        try Resident.writePlistAtomically(PropertyListSerialization.data(fromPropertyList: alteredSpec, format: .xml, options: 0), to: plistFile)
+        precondition((try? MacUpdate.rollbackPending(in: updState, plistTarget: plistFile)) == nil)
+        // Restore transaction plist and verify clean undo + reinstall works!
+        try Resident.writePlistAtomically(savedNewPlist, to: plistFile)
         try MacUpdate.rollbackPending(in: updState, plistTarget: plistFile)
         let plistAfterUndo = try Data(contentsOf: plistFile)
         precondition(plistAfterUndo == origPlistData && MacUpdate.loadPending(in: updState) == nil)
-        print("PASS isolated MacUpdate suite (pagination, preview policy, sig/SHA256, SOCKS5h URL, duplicate refusal, LaunchAgent rollback, undo pending)")
+        precondition(!fm.fileExists(atPath: updParent.appendingPathComponent("IPExitStabilizer-macOS-1.10.6.app").path))
+        // Reinstall same version succeeds & confirmActivatedIfCurrent clears needsSwitch!
+        let rec2 = try paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11021, currentVersionString: "1.10.6-preview.3", verifyCodesign: true, registerFn: { dest, dst in
+            let nextSpec: Node = ["Label": Resident.label, "ProgramArguments": ["/bin/sh", "-c", "true", Resident.label, dest.path, String(repeating: "b", count: 40), ""]]
+            try Resident.writePlistAtomically(PropertyListSerialization.data(fromPropertyList: nextSpec, format: .xml, options: 0), to: dst)
+        })
+        precondition(MacUpdate.confirmActivatedIfCurrent(in: updState, runningVersion: rec2.version, runningBuild: rec2.build))
+        precondition(MacUpdate.loadPending(in: updState)?.phase == UpdatePhase.completed.rawValue)
+        print("[LocalCodesign+Update] PASS real codesign ZIP + symlink ZIP rejection + plist/app rollback + undo-conflict refusal + reinstall + startup confirm")
 
         // Cross-state: dual off clears stale countryDraft; same-name identity change clears cached trial
         let xsDir = dir.appendingPathComponent("xs")

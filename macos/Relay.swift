@@ -2,112 +2,243 @@ import Foundation
 import Network
 
 // Serialize lifecycle changes, limit buffering to a single chunk per direction.
+// Per-line route versions ensure in-flight handshakes and expired leases never leak bytes.
 final class Relay {
-    private let queue=DispatchQueue(label:"local.proxy.relay")
-    private let lookup=DispatchQueue(label:"local.proxy.owner")
-    private var server:NWListener?
-    private var clients=[UUID:[NWConnection]]()
-    private var active=false
-    private var routes=[Int:(port:Int, secret:String)]()
-    private var lines=[UUID:Int]()
+    private let queueKey = DispatchSpecificKey<Bool>()
+    private let queue = DispatchQueue(label: "local.proxy.relay")
+    init() { queue.setSpecific(key: queueKey, value: true) }
+    private let lookup = DispatchQueue(label: "local.proxy.owner")
+    private var server: NWListener?
+    private var clients = [UUID: [NWConnection]]()
+    private var active = false
+    private var routes = [Int: (port: Int, secret: String)]()
+    private var lines = [UUID: Int]()
+    private var clientVersions = [UUID: UInt64]()
     private var manualDirect = Set<Int>()
     private var blockedLines = Set<Int>()
     private var lineDeadlines = [Int: ContinuousClock.Instant]()
+    private var lineGenerations = [Int: UUID]()
+    private var lineRouteVersions = [Int: UInt64]()
     private var perLineMode = false
-    func setBlocked(_ value:Bool, line:Int) -> Int {
+    private var deadline: ContinuousClock.Instant?
+    private var generation = UUID()
+    private var started = Set<UUID>(), ended = Set<UUID>()
+
+    // Callbacks invoked on main queue for reliable Relay -> Session sync.
+    var onLineExpired: ((Int) -> Void)?
+    var onListenerFailed: (() -> Void)?
+
+    private func bumpVersionLocked(_ line: Int) {
+        lineRouteVersions[line] = (lineRouteVersions[line] ?? 0) &+ 1
+    }
+
+    func lineRouteVersion(_ line: Int) -> UInt64 {
+        queue.sync { lineRouteVersions[line] ?? 0 }
+    }
+
+    func isDirect(_ line: Int) -> Bool {
+        queue.sync { manualDirect.contains(line) }
+    }
+
+    func isBlocked(_ line: Int) -> Bool {
+        queue.sync { blockedLines.contains(line) }
+    }
+
+    func isExpired(_ line: Int) -> Bool {
+        queue.sync {
+            guard active, perLineMode, (0..<3).contains(line), !manualDirect.contains(line) else { return false }
+            guard let dl = lineDeadlines[line] else { return true }
+            return ContinuousClock.now >= dl
+        }
+    }
+
+    func expiredLines(_ enabledIndices: [Int]) -> Set<Int> {
+        queue.sync {
+            guard active, perLineMode else { return [] }
+            var out = Set<Int>()
+            let now = ContinuousClock.now
+            for line in enabledIndices where (0..<3).contains(line) {
+                if blockedLines.contains(line) || manualDirect.contains(line) { continue }
+                if let dl = lineDeadlines[line] {
+                    if now >= dl { out.insert(line) }
+                } else {
+                    out.insert(line)
+                }
+            }
+            return out
+        }
+    }
+
+    func blockedSnapshot() -> Set<Int> { queue.sync { blockedLines } }
+    func directSnapshot() -> Set<Int> { queue.sync { manualDirect } }
+
+    func setBlocked(_ value: Bool, line: Int) -> Int {
         queue.sync {
             guard (0..<3).contains(line) else { return 0 }
             if value {
                 blockedLines.insert(line)
                 lineDeadlines.removeValue(forKey: line)
                 lineGenerations.removeValue(forKey: line)
+                bumpVersionLocked(line)
                 return dropLine(line)
             } else {
                 blockedLines.remove(line)
+                bumpVersionLocked(line)
                 return 0
             }
         }
     }
-    func blockedSnapshot() -> Set<Int> { queue.sync { blockedLines } }
-    func renewLine(_ line: Int, for seconds: Int) -> Bool {
+
+    // Atomically recover a line to its protected proxy route:
+    // clears manualDirect AND blockedLines, bumps route version, drops old connections,
+    // and installs a fresh monotonic lease in one queue-serialized transaction.
+    @discardableResult
+    func restoreProtectedLine(_ line: Int, leaseSeconds: Int) -> Bool {
         queue.sync {
-            guard active, (0..<3).contains(line), !blockedLines.contains(line), seconds > 0 else { return false }
+            guard active, (0..<3).contains(line), routes[line] != nil, leaseSeconds > 0 else { return false }
             perLineMode = true
-            let next = ContinuousClock.now.advanced(by: .seconds(seconds))
-            lineDeadlines[line] = next
-            if let existing = deadline {
-                if next > existing { deadline = next }
-            } else {
-                deadline = next
-            }
-            let stamp = UUID()
-            lineGenerations[line] = stamp
-            queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
-                guard let self, self.lineGenerations[line] == stamp else { return }
-                self.lineDeadlines.removeValue(forKey: line)
-                _ = self.dropLine(line)
-            }
+            manualDirect.remove(line)
+            blockedLines.remove(line)
+            bumpVersionLocked(line)
+            _ = dropLine(line)
+            scheduleLineLeaseLocked(line, seconds: leaseSeconds)
             return true
         }
     }
+
+    private func scheduleLineLeaseLocked(_ line: Int, seconds: Int) {
+        let next = ContinuousClock.now.advanced(by: .seconds(seconds))
+        lineDeadlines[line] = next
+        if let existing = deadline {
+            if next > existing { deadline = next }
+        } else {
+            deadline = next
+        }
+        let stamp = UUID()
+        lineGenerations[line] = stamp
+        queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
+            guard let self, self.lineGenerations[line] == stamp else { return }
+            self.lineDeadlines.removeValue(forKey: line)
+            self.lineGenerations.removeValue(forKey: line)
+            self.bumpVersionLocked(line)
+            _ = self.dropLine(line)
+            let cb = self.onLineExpired
+            if !self.lineDeadlines.values.contains(where: { ContinuousClock.now < $0 }) {
+                self.deadline = .now
+            }
+            if let cb {
+                DispatchQueue.main.async { cb(line) }
+            }
+        }
+    }
+
+    func renewLine(_ line: Int, for seconds: Int) -> Bool {
+        queue.sync {
+            guard active, (0..<3).contains(line), routes[line] != nil,
+                  !blockedLines.contains(line), !manualDirect.contains(line), seconds > 0
+            else { return false }
+            perLineMode = true
+            scheduleLineLeaseLocked(line, seconds: seconds)
+            return true
+        }
+    }
+
     func linePermitted(_ line: Int) -> Bool {
         queue.sync { lineAllowedLocked(line) }
     }
+
     private func lineAllowedLocked(_ line: Int) -> Bool {
         guard active, !blockedLines.contains(line) else { return false }
+        if manualDirect.contains(line) {
+            return routes[3] != nil
+        }
         if perLineMode {
             guard let dl = lineDeadlines[line] else { return line >= 3 && permitted }
             return ContinuousClock.now < dl
         }
         return permitted
     }
-    private var lineGenerations = [Int: UUID]()
-    func setDirect(_ value:Bool, line:Int) throws {
+
+    func handshakeAllowedOnQueue(_ id: UUID, line: Int, routeVersion: UInt64) -> Bool {
+        func check() -> Bool {
+            guard active, clients[id] != nil, clientVersions[id] == routeVersion,
+                  lineRouteVersions[line] == routeVersion, lineAllowedLocked(line)
+            else { return false }
+            return true
+        }
+        return DispatchQueue.getSpecific(key: queueKey) == true ? check() : queue.sync(execute: check)
+    }
+
+    func setDirect(_ value: Bool, line: Int) throws {
         try queue.sync {
-            guard lineAllowedLocked(line), (0..<3).contains(line), routes[3] != nil, routes[line] != nil
-            else { throw Problem("本机入口不可用或本组已阻断") }
-            if value { manualDirect.insert(line) } else { manualDirect.remove(line) }
+            guard active, (0..<3).contains(line), routes[3] != nil, routes[line] != nil else {
+                throw Problem("本机入口不可用")
+            }
+            guard !blockedLines.contains(line) else {
+                throw Problem("本组已因异常阻断，无法切换为直连或未复核放行")
+            }
+            if value {
+                manualDirect.insert(line)
+                lineDeadlines.removeValue(forKey: line)
+                lineGenerations.removeValue(forKey: line)
+            } else {
+                // Re-enabling protected proxy from manualDirect ALWAYS requires restoreProtectedLine after re-probe.
+                throw Problem("请通过复核流程恢复固定代理")
+            }
+            bumpVersionLocked(line)
             _ = dropLine(line)
         }
     }
-    private func dropLine(_ line:Int) -> Int {
+
+    private func dropLine(_ line: Int) -> Int {
         let old = lines.compactMap { $0.value == line ? $0.key : nil }
         for id in old { finish(id) }
         return old.count
     }
-    func clear(line:Int) -> Int { queue.sync { dropLine(line) } }
+
+    // Clear stalled connections ONLY — never changes node, lease, direct, block, or other lines.
+    func clear(line: Int) -> Int { queue.sync { dropLine(line) } }
+
     // Resolve queued clients only after the transaction. An error leaves old clients intact.
-    func replace(line:Int, with plan:Plan, commit:() throws -> Void) throws {
+    func replace(line: Int, with plan: Plan, commit: () throws -> Void) throws {
         try queue.sync {
             guard active, (0..<3).contains(line), plan.ports.indices.contains(line),
                   routes[line] != nil else { throw Problem("入口已关闭，未切换") }
             try commit()
-            routes[line]=(plan.ports[line], plan.password)
+            routes[line] = (plan.ports[line], plan.password)
+            bumpVersionLocked(line)
             _ = dropLine(line)
         }
     }
-    // Only a fresh, confirmed verification can open a protected relay.
-    private var deadline: ContinuousClock.Instant?
-    private var generation = UUID()
+
     private var permitted: Bool { active && (deadline.map { ContinuousClock.now < $0 } ?? true) }
+
     var flowing: Bool {
         queue.sync {
             guard active else { return false }
             if perLineMode {
-                return lineDeadlines.contains { !blockedLines.contains($0.key) && ContinuousClock.now < $0.value }
+                let now = ContinuousClock.now
+                return lineDeadlines.contains {
+                    !blockedLines.contains($0.key) && !manualDirect.contains($0.key) && now < $0.value
+                }
             }
             return permitted
         }
     }
+
     var count: Int { queue.sync { clients.count } }
+
     private func closeGate() {
         deadline = .now
-        perLineMode = false
+        perLineMode = true
         lineDeadlines.removeAll()
         lineGenerations.removeAll()
+        for line in 0..<3 { bumpVersionLocked(line) }
         for id in Array(clients.keys) { finish(id) }
     }
+
     func suspend() { queue.sync { closeGate() } }
+
     func renew(for seconds: Int, initial: Bool) -> Bool {
         queue.sync {
             guard active, seconds > 0, initial || permitted else { closeGate(); return false }
@@ -117,147 +248,208 @@ final class Relay {
                 perLineMode = true
                 lineDeadlines.removeAll()
                 lineGenerations.removeAll()
-                for line in 0..<3 where routes[line] != nil && !blockedLines.contains(line) {
-                    lineDeadlines[line] = next
-                    let lStamp = UUID()
-                    lineGenerations[line] = lStamp
-                    queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
-                        guard let self, self.lineGenerations[line] == lStamp else { return }
-                        self.lineDeadlines.removeValue(forKey: line)
-                        _ = self.dropLine(line)
-                    }
+                for line in 0..<3 where routes[line] != nil && !blockedLines.contains(line) && !manualDirect.contains(line) {
+                    scheduleLineLeaseLocked(line, seconds: seconds)
                 }
             }
             let stamp = UUID()
             generation = stamp
             queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
                 guard let self, self.generation == stamp else { return }
-                if !self.lineDeadlines.values.contains(where: { ContinuousClock.now < $0 }) {
-                    self.closeGate()
+                let now = ContinuousClock.now
+                if !self.lineDeadlines.values.contains(where: { now < $0 }) {
+                    self.deadline = .now
                 }
             }
             return true
         }
     }
-    var ready:Bool {queue.sync{active}}
-    func start(_ port:Int,_ names:[String:Int],_ targets:[Int],_ password:String, guarded:Bool=false,bypass:LocalBypass?=nil) throws {
-        let params=NWParameters.tcp
-        params.allowLocalEndpointReuse=true
-        params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(port))!)
-        let listener=try NWListener(using:params)
-        let done=DispatchSemaphore(value:0)
+
+    var ready: Bool { queue.sync { active } }
+
+    func start(_ port: Int, _ names: [String: Int], _ targets: [Int], _ password: String, guarded: Bool = false, bypass: LocalBypass? = nil) throws {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(port))!)
+        let listener = try NWListener(using: params)
+        let done = DispatchSemaphore(value: 0)
         queue.sync {
-            server=listener
-            routes=Dictionary(uniqueKeysWithValues:targets.enumerated().map { ($0.offset,($0.element,password)) })
-            generation=UUID()
-            deadline=guarded ? .now : nil
+            server = listener
+            routes = Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($0.offset, ($0.element, password)) })
+            generation = UUID()
+            perLineMode = guarded
+            lineDeadlines.removeAll()
+            lineGenerations.removeAll()
+            manualDirect.removeAll()
+            blockedLines.removeAll()
+            lineRouteVersions = [0: 1, 1: 1, 2: 1, 3: 1]
+            deadline = guarded ? .now : nil
         }
-        listener.stateUpdateHandler={ [weak self, weak listener] state in
-            guard self?.server === listener else { return }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard let self, self.server === listener else { return }
             switch state {
-            case .ready:self?.active=true;done.signal()
-            case .failed,.cancelled:self?.active=false;done.signal()
-            default:break
+            case .ready:
+                self.active = true
+                done.signal()
+            case .failed:
+                let wasActive = self.active
+                self.active = false
+                done.signal()
+                if wasActive, let cb = self.onListenerFailed {
+                    DispatchQueue.main.async { cb() }
+                }
+            case .cancelled:
+                self.active = false
+                done.signal()
+            default:
+                break
             }
         }
-        listener.newConnectionHandler={ [weak self, weak listener] client in
-            guard let self=self, self.server === listener, self.permitted,self.clients.count<256,
-                  case .hostPort(_,let remote)=client.endpoint else {client.cancel();return}
-            let id=UUID()
-            self.clients[id]=[client]
-            self.queue.asyncAfter(deadline:.now()+12){[weak self] in
-                if self?.started.contains(id)==false {self?.finish(id)}
+        listener.newConnectionHandler = { [weak self, weak listener] client in
+            guard let self, self.server === listener, self.active,
+                  self.permitted || !self.manualDirect.isEmpty,
+                  self.clients.count < 256,
+                  case .hostPort(_, let remote) = client.endpoint else {
+                client.cancel()
+                return
+            }
+            let id = UUID()
+            self.clients[id] = [client]
+            self.queue.asyncAfter(deadline: .now() + 12) { [weak self] in
+                if self?.started.contains(id) == false { self?.finish(id) }
             }
             self.lookup.async { [weak self] in
-                var path=[CChar](repeating:0,count:4096)
-                let pid=ownerPath(Int32(remote.rawValue),Int32(port),&path,4096)
-                let ok=pid>0
-                let line=resolvedLine(String(cString:path),pid,names,bypass)
+                var path = [CChar](repeating: 0, count: 4096)
+                let pid = ownerPath(Int32(remote.rawValue), Int32(port), &path, 4096)
+                let ok = pid > 0
+                let line = resolvedLine(String(cString: path), pid, names, bypass)
                 self?.queue.async { [weak self] in
-                    guard let self=self,self.clients[id] != nil else {return}
-                    guard ok, self.lineAllowedLocked(line), let route=self.routes[self.manualDirect.contains(line) ? 3 : line] else {self.finish(id);return}
-                    self.lines[id]=line
-                    let target=route.port
-                    let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
-                    self.clients[id]=[client,dest]
-                    for c in [client,dest] {
-                        c.stateUpdateHandler={ [weak self] state in
+                    guard let self, self.clients[id] != nil else { return }
+                    guard ok, self.lineAllowedLocked(line),
+                          let route = self.routes[self.manualDirect.contains(line) ? 3 : line]
+                    else { self.finish(id); return }
+                    let rVer = self.lineRouteVersions[line] ?? 0
+                    self.lines[id] = line
+                    self.clientVersions[id] = rVer
+                    let target = route.port
+                    let dest = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(target))!, using: .tcp)
+                    self.clients[id] = [client, dest]
+                    for c in [client, dest] {
+                        c.stateUpdateHandler = { [weak self] state in
                             switch state {
-                            case .failed,.waiting,.cancelled:self?.finish(id)
-                            default:break
+                            case .failed, .waiting, .cancelled: self?.finish(id)
+                            default: break
                             }
                         }
-                        c.start(queue:self.queue)
+                        c.start(queue: self.queue)
                     }
-                    self.handshake(id,client,dest,route.secret)
+                    self.handshake(id, client, dest, route.secret, line: line, routeVersion: rVer)
                 }
             }
         }
-        listener.start(queue:queue)
-        guard done.wait(timeout:.now()+3) == .success,ready else {stop();throw Problem("无法绑定本机入口。")}
+        listener.start(queue: queue)
+        guard done.wait(timeout: .now() + 3) == .success, ready else {
+            stop()
+            throw Problem("无法绑定本机入口。")
+        }
     }
-    private var started=Set<UUID>(), ended=Set<UUID>()
-    func begin(_ id:UUID,_ a:NWConnection,_ b:NWConnection,http:Bool=false,complete:Bool=false){
-        guard permitted, clients[id] != nil else {finish(id);return}
-        if let line = lines[id], !lineAllowedLocked(line) { finish(id); return }
+
+    func begin(_ id: UUID, _ a: NWConnection, _ b: NWConnection, http: Bool = false, complete: Bool = false) {
+        guard clients[id] != nil, let line = lines[id], let ver = clientVersions[id],
+              active, lineRouteVersions[line] == ver, lineAllowedLocked(line)
+        else { finish(id); return }
         started.insert(id)
-        if complete { ended.insert(id); queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)} }
-        else {pump(id,a,b,http)}
-        pump(id,b,a)
+        if complete {
+            ended.insert(id)
+            queue.asyncAfter(deadline: .now() + 60) { [weak self] in self?.finish(id) }
+        } else {
+            pump(id, a, b, http)
+        }
+        pump(id, b, a)
     }
-    func finish(_ id:UUID){ lines.removeValue(forKey:id);started.remove(id);ended.remove(id); clients.removeValue(forKey:id)?.forEach{$0.cancel()} }
-    private func pump(_ id:UUID,_ a:NWConnection,_ b:NWConnection,_ http:Bool=false){
-        a.receive(minimumIncompleteLength:1,maximumLength:65536){ [weak self] data,_,end,error in
-            guard let self=self,self.clients[id] != nil else {return}
-            guard self.permitted,error==nil,end || data?.isEmpty==false else {self.finish(id);return}
-            if let line=self.lines[id], !self.lineAllowedLocked(line) {self.finish(id);return}
+
+    func finish(_ id: UUID) {
+        lines.removeValue(forKey: id)
+        clientVersions.removeValue(forKey: id)
+        started.remove(id)
+        ended.remove(id)
+        clients.removeValue(forKey: id)?.forEach { $0.cancel() }
+    }
+
+    private func pump(_ id: UUID, _ a: NWConnection, _ b: NWConnection, _ http: Bool = false) {
+        a.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, end, error in
+            guard let self, self.clients[id] != nil else { return }
+            guard error == nil, end || data?.isEmpty == false,
+                  let line = self.lines[id], let ver = self.clientVersions[id],
+                  self.active, self.lineRouteVersions[line] == ver, self.lineAllowedLocked(line)
+            else { self.finish(id); return }
             if end && http {
-                // HTTP requests already carry framing. Let the core finish the response.
-                self.ended.insert(id)
-                if let data=data,!data.isEmpty {b.send(content:data,completion:.contentProcessed{_ in})}
-                self.queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)}
+                if let data = data, !data.isEmpty {
+                    b.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] err in
+                        guard let self, self.clients[id] != nil else { return }
+                        if err != nil || !self.ended.insert(id).inserted { self.finish(id) }
+                        else { self.queue.asyncAfter(deadline: .now() + 60) { [weak self] in self?.finish(id) } }
+                    })
+                } else if !self.ended.insert(id).inserted {
+                    self.finish(id)
+                } else {
+                    self.queue.asyncAfter(deadline: .now() + 60) { [weak self] in self?.finish(id) }
+                }
                 return
             }
-            b.send(content:data,contentContext:end ? .finalMessage:.defaultMessage,isComplete:true,completion:.contentProcessed{ [weak self] err in
-                guard let self=self,self.clients[id] != nil else {return}
-                if err != nil {self.finish(id)}
+            b.send(content: data, contentContext: end ? .finalMessage : .defaultMessage, isComplete: true, completion: .contentProcessed { [weak self] err in
+                guard let self, self.clients[id] != nil else { return }
+                if err != nil { self.finish(id) }
                 else if end {
-                    if !self.ended.insert(id).inserted {self.finish(id)}
-                    else {self.queue.asyncAfter(deadline:.now()+60){[weak self] in self?.finish(id)}}
-                } else {self.pump(id,a,b,http)}
+                    if !self.ended.insert(id).inserted { self.finish(id) }
+                    else { self.queue.asyncAfter(deadline: .now() + 60) { [weak self] in self?.finish(id) } }
+                } else { self.pump(id, a, b, http) }
             })
         }
     }
-    func stop(){queue.sync {
-        generation=UUID();perLineMode=false;lineGenerations.removeAll();lineDeadlines.removeAll();server?.cancel();server=nil;active=false;routes.removeAll();manualDirect.removeAll();blockedLines.removeAll()
-        for id in Array(clients.keys){finish(id)}
-    }}
+
+    func stop() {
+        queue.sync {
+            generation = UUID()
+            perLineMode = false
+            lineGenerations.removeAll()
+            lineDeadlines.removeAll()
+            lineRouteVersions.removeAll()
+            server?.cancel()
+            server = nil
+            active = false
+            routes.removeAll()
+            manualDirect.removeAll()
+            blockedLines.removeAll()
+            for id in Array(clients.keys) { finish(id) }
+        }
+    }
 }
 
 // Explicit helper > explicit parent > built-in process > built-in parent.
 // The slash prefix is reserved because process names never contain a slash.
-func routeIndex(_ executable:String,_ names:[String:Int])->Int {
-    let name=URL(fileURLWithPath:executable).lastPathComponent.lowercased()
-    let owner=executable.components(separatedBy:".app/Contents/Frameworks/").first ?? ""
-    let bundle=URL(fileURLWithPath:owner).lastPathComponent.lowercased()
-    if owner != executable && name.hasPrefix(bundle+" helper") {
-        if let explicit=names["/"+name] ?? names["/"+bundle] {return explicit}
+func routeIndex(_ executable: String, _ names: [String: Int]) -> Int {
+    let name = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
+    let owner = executable.components(separatedBy: ".app/Contents/Frameworks/").first ?? ""
+    let bundle = URL(fileURLWithPath: owner).lastPathComponent.lowercased()
+    if owner != executable && name.hasPrefix(bundle + " helper") {
+        if let explicit = names["/" + name] ?? names["/" + bundle] { return explicit }
         return names[name] ?? names[bundle] ?? names["/"] ?? 3
     }
     return names[name] ?? names["/"] ?? 3
 }
 
 // Explicit rules and browser/AI identities always outrank local exceptions.
-func resolvedLine(_ path:String,_ pid:Int32,_ names:[String:Int],_ bypass:LocalBypass?)->Int {
-    let normal=routeIndex(path,names)
-    guard pid>0,normal==2,names["/"]==2,let bypass else {return normal}
-    let uri=URL(fileURLWithPath:path)
-    let leaf=uri.lastPathComponent.lowercased()
-    guard names[leaf]==nil else {return normal}
-    if let root=path.range(of:".app/Contents/") {
-        let owner=URL(fileURLWithPath:String(path[..<root.lowerBound])).lastPathComponent.lowercased()
-        if let explicit=names["/"+owner] {return explicit}
-        if let known=names[owner] {return known}
+func resolvedLine(_ path: String, _ pid: Int32, _ names: [String: Int], _ bypass: LocalBypass?) -> Int {
+    let normal = routeIndex(path, names)
+    guard pid > 0, normal == 2, names["/"] == 2, let bypass else { return normal }
+    let uri = URL(fileURLWithPath: path)
+    let leaf = uri.lastPathComponent.lowercased()
+    guard names[leaf] == nil else { return normal }
+    if let root = path.range(of: ".app/Contents/") {
+        let owner = URL(fileURLWithPath: String(path[..<root.lowerBound])).lastPathComponent.lowercased()
+        if let explicit = names["/" + owner] { return explicit }
+        if let known = names[owner] { return known }
     }
-    return bypass(path,pid) ? 3 : normal
+    return bypass(path, pid) ? 3 : normal
 }

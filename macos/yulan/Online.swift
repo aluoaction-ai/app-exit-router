@@ -1,7 +1,22 @@
 import AppKit
+import Foundation
 
-// Only a native secure field can supply a subscription. The bridge never sees its URL.
-// Never falls back to direct internet, never disables TLS, never switches proxies mid-operation.
+// Immutable snapshot locking an entire update or online-subscription operation
+// to ONE verified route/proxy, owner, node identity, and baseline revision.
+// Never falls back direct, never disables TLS, never switches VPN or group mid-flight.
+struct UpdateTransportContext: Equatable {
+  let txID: String
+  let operatingMode: String       // "subscription" | "port" | "idle_external"
+  let sessionEpoch: UUID
+  let lineIndex: Int?             // 2 for Browser when stabilizer is active
+  let groupGeneration: UInt64
+  let proxy: VerifiedProxy
+  let internalAuthPassword: String? // Passed via curl stdin --config - ONLY (never argv/logs)
+  let nodeIdentity: String?
+  let baselineRevision: Int
+  let targetVersion: String?
+}
+
 enum Online {
   static func validate(_ raw: String) throws -> URL {
     guard raw.utf8.count <= 4096, raw.utf8.allSatisfy({ $0 > 32 && $0 < 127 }),
@@ -28,64 +43,87 @@ enum Online {
     return try validate(secret.stringValue)
   }
 
-  static func resolveProxy(preferredPort: Int? = nil, selfOwnedPort: Int? = nil) throws -> VerifiedProxy {
-    if let p = selfOwnedPort {
-      guard listening(p) else { throw Problem("稳定器本地入口未监听，已取消请求（不会回退直连）") }
-      let owner = UpstreamDiscovery.owner(of: p)
-      return VerifiedProxy(port: p, scheme: "http", owner: owner, sourceLabel: "稳定器入口 :\(p)")
+  static func resolveProxy(
+    preferredPort: Int? = nil,
+    selfPorts: Set<Int> = [previewPort],
+    excludedControllers: Set<Int>? = nil,
+    internalBrowserPort: Int? = nil,
+    internalOwner: PortOwner? = nil
+  ) throws -> VerifiedProxy {
+    let controllers = excludedControllers ?? UpstreamDiscovery.dynamicExcludedControllers()
+    if let p = internalBrowserPort {
+      guard listening(p) else { throw Problem("受保护浏览器内部通道未就绪，已取消（不会改选其他线路或直连）") }
+      let owner = internalOwner ?? UpstreamDiscovery.owner(of: p)
+      return VerifiedProxy(port: p, scheme: "http", owner: owner, sourceLabel: "浏览器保护线路（内部通道）")
     }
-    if let p = preferredPort, (1024...65535).contains(p), p != previewPort,
-      !UpstreamDiscovery.reservedControlPorts.contains(p)
-    {
-      let cap = UpstreamDiscovery.classify(port: p, selfPorts: [previewPort])
+    if let p = preferredPort, (1024...65535).contains(p), !selfPorts.contains(p), !controllers.contains(p) {
+      let cap = UpstreamDiscovery.classify(port: p, selfPorts: selfPorts, knownControllers: controllers)
       guard cap.usable else { throw Problem("所选上游端口 :\(p) 不可用（\(cap.display)），未改用其他 VPN") }
       let owner = UpstreamDiscovery.owner(of: p)
-      let name = UpstreamDiscovery.attributedVendor(owner: owner) ?? "本机端口"
+      let name = UpstreamDiscovery.attributedVendor(owner: owner) ?? "本机端口（归属待核实）"
       return VerifiedProxy(port: p, scheme: cap.preferredScheme, owner: owner, sourceLabel: "\(name) :\(p)")
     }
     let sys = UpstreamDiscovery.currentSystemProxyPorts()
-    if !sys.hasPAC, sys.ports.count == 1, let p = sys.ports.first,
-      p != previewPort, !UpstreamDiscovery.reservedControlPorts.contains(p)
-    {
-      let cap = UpstreamDiscovery.classify(port: p, selfPorts: [previewPort])
+    guard !sys.hasPAC else {
+      throw Problem("检测到系统 PAC/自动代理，请先在「上游端口模式」选择明确端口（不会静默改选）")
+    }
+    if sys.ports.count > 1 {
+      throw Problem("检测到多个冲突的系统代理端口，请先在「上游端口模式」明确选择入口")
+    }
+    if let p = sys.ports.first, !selfPorts.contains(p), !controllers.contains(p) {
+      let cap = UpstreamDiscovery.classify(port: p, selfPorts: selfPorts, knownControllers: controllers)
       guard cap.usable else { throw Problem("当前系统代理 :\(p) 不兼容（\(cap.display)），已取消下载") }
       let owner = UpstreamDiscovery.owner(of: p)
-      let name = UpstreamDiscovery.attributedVendor(owner: owner) ?? "系统代理"
+      let name = UpstreamDiscovery.attributedVendor(owner: owner) ?? "系统代理（归属待核实）"
       return VerifiedProxy(port: p, scheme: cap.preferredScheme, owner: owner, sourceLabel: "\(name) :\(p)")
     }
-    if let sample = try? Observation.sample(), sample.guarded, (1024...65535).contains(sample.port) {
-      let cap = UpstreamDiscovery.classify(port: sample.port, selfPorts: [previewPort])
-      guard cap.usable else { throw Problem("观察到的本机代理 :\(sample.port) 不可用") }
-      let owner = UpstreamDiscovery.owner(of: sample.port)
-      return VerifiedProxy(port: sample.port, scheme: cap.preferredScheme, owner: owner, sourceLabel: "Clash :\(sample.port)")
-    }
-    throw Problem("未确认可用的本机代理入口，已取消下载（不会回退直连）")
+    throw Problem("未确认可用的本机代理入口，请先开启代理或在「上游端口模式」选定端口（不会回退直连）")
   }
 
-  static func verifyProxyUnchanged(_ proxy: VerifiedProxy) throws {
+  // Strictly rejects unknown-to-unknown silently claiming same owner for updates unless owner is verified_user.
+  static func verifyProxyUnchanged(_ proxy: VerifiedProxy, ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)) throws {
     guard listening(proxy.port) else {
-      throw Problem("代理端口 :\(proxy.port) 已断开，已中止操作（未改用其他 VPN）")
+      throw Problem("代理端口 :\(proxy.port) 已断开，已中止操作（未改用其他 VPN 或直连）")
     }
-    let now = UpstreamDiscovery.owner(of: proxy.port)
-    guard PortOwner.matches(old: proxy.owner, now: now) else {
+    let now = ownerLookup(proxy.port)
+    let cmp = PortOwner.compare(old: proxy.owner, now: now)
+    switch cmp {
+    case .verifiedSame:
+      return
+    case .unknownBoth:
+      // Root/unreadable proxy accepted at check time: keep allowed ONLY if still listening and unconflicted.
+      if now.status == "privileged_or_unknown" && now.listenerCount == 1 { return }
+      throw Problem("代理端口 :\(proxy.port) 监听状态异常，已中止操作")
+    case .multiListenerConflict:
+      throw Problem("代理端口 :\(proxy.port) 出现多监听进程冲突，已中止操作")
+    default:
       throw Problem("代理端口 :\(proxy.port) 监听进程已更换，已中止操作")
     }
+  }
+
+  static func isAllowedOfficialHost(_ host: String) -> Bool {
+    ["api.github.com", "github.com", "release-assets.githubusercontent.com"].contains(host)
   }
 
   static func fetch(
     _ url: URL,
     asset: Bool = false,
     proxy pinnedProxy: VerifiedProxy? = nil,
+    internalAuthPassword: String? = nil,
     allowOfficialHostsOnly: Bool = false,
-    redirectsRemaining: Int = 1
+    redirectsRemaining: Int = 1,
+    preflightCheck: (() throws -> Void)? = nil,
+    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)
   ) throws -> Data {
     let checked = try validate(url.absoluteString)
     if allowOfficialHostsOnly {
-      guard ["api.github.com", "github.com", "release-assets.githubusercontent.com"]
-        .contains(checked.host ?? "") else { throw Problem("非官方更新域名") }
+      guard isAllowedOfficialHost(checked.host ?? "") else {
+        throw Problem("非官方更新域名，已拒绝")
+      }
     }
     let proxy = try pinnedProxy ?? resolveProxy()
-    try verifyProxyUnchanged(proxy)
+    try preflightCheck?()
+    try verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
     let limit = asset ? 32 * 1024 * 1024 : 8 * 1024 * 1024
     let p = Process()
     let input = Pipe()
@@ -103,12 +141,16 @@ enum Online {
     p.standardError = FileHandle.nullDevice
     try p.run()
     defer { if p.isRunning { p.terminate() } }
-    try input.fileHandleForWriting.write(
-      contentsOf: Data("url = \"\(checked.absoluteString)\"\n".utf8))
+    var cfgLines = "url = \"\(checked.absoluteString)\"\n"
+    if let pw = internalAuthPassword, !pw.isEmpty, !pw.contains("\n"), !pw.contains("\"") {
+      // Credentials are fed via stdin only — never visible in argv, logs, or error text.
+      cfgLines += "proxy-user = \"router:\(pw)\"\n"
+    }
+    try input.fileHandleForWriting.write(contentsOf: Data(cfgLines.utf8))
     try input.fileHandleForWriting.close()
     var bytes = Data()
     while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-      guard bytes.count + chunk.count <= limit + 5 else { throw Problem("响应超出限制") }
+      guard bytes.count + chunk.count <= limit + 512 else { throw Problem("响应超出限制") }
       bytes.append(chunk)
     }
     p.waitUntilExit()
@@ -119,17 +161,21 @@ enum Online {
       let last = text.split(separator: "\n").last, let redirected = URL(string: String(last)),
       redirected.host == "release-assets.githubusercontent.com"
     {
-      // Re-verify the exact same proxy snapshot across redirect!
-      try verifyProxyUnchanged(proxy)
+      try preflightCheck?()
+      try verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
       return try fetch(
         redirected, asset: true, proxy: proxy,
+        internalAuthPassword: internalAuthPassword,
         allowOfficialHostsOnly: allowOfficialHostsOnly,
-        redirectsRemaining: redirectsRemaining - 1)
+        redirectsRemaining: redirectsRemaining - 1,
+        preflightCheck: preflightCheck,
+        ownerLookup: ownerLookup)
     }
     guard p.terminationStatus == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {
       throw Problem("下载未成功（网络错误或代理断开，未回退直连）")
     }
-    try verifyProxyUnchanged(proxy)
+    try preflightCheck?()
+    try verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
     return Data(bytes.dropLast(asset ? 5 : 3))
   }
 }
