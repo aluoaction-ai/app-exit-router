@@ -45,6 +45,32 @@ extension Session {
   func liveChange(_ path: String, _ body: [String:String]) throws {
     guard maySwitch, !hotBusy, let id = body["group"] ?? body["id"],
       let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("请等待线路就绪") }
+    if path == "/api/route-lines", body["action"] == "set_bypass" {
+      guard ["0","1"].contains(body["bypass_direct"] ?? ""), takeover.pending else {
+        throw Problem("请先接管系统代理")
+      }
+      let value = body["bypass_direct"] == "1"
+      if value == directGroups.contains(i) { return }
+      let stamp = epoch
+      if value {
+        let extra = i == 2 ? "未单独分流的应用也会直连。" : ""
+        guard ask("断开" + labels[i] + "的代理？", "将使用本机原网络，可能暴露真实公网 IP。" + extra + "仅本次接管有效。")
+        else { throw Problem("已取消，仍使用固定节点") }
+      } else {
+        guard measured[id] == profile.expected[id], measured[id] != nil,
+          Date().timeIntervalSince(updated) < 90 else { throw Problem("原固定出口尚未复核") }
+      }
+      guard stamp == epoch, maySwitch, !hotBusy else { throw Problem("网络状态已改变") }
+      try checkEnvironment(previewCore,verifySignature:false,owned:true)
+      try engine.relay.setDirect(value,line:i)
+      if value { directGroups.insert(i) } else { directGroups.remove(i) }
+      writeHealth()
+      log(labels[i] + (value ? " · 已手动直连" : " · 已恢复固定代理"))
+      return
+    }
+    guard !directGroups.contains(i) || path == "/api/clear-stall" else {
+      throw Problem("请先接上代理再更换线路")
+    }
     if path == "/api/clear-stall" {
       startError = nil
       let n = engine.relay.clear(line:i)
@@ -149,5 +175,101 @@ extension Session {
     startError = message
     log(message)
     DispatchQueue.global().async { spare.stop() }
+  }
+}
+
+extension Session {
+  static func swappedName(_ key: String) -> String {
+    if key.hasPrefix("1 · ") { return "2 · " + key.dropFirst(4) }
+    if key.hasPrefix("2 · ") { return "1 · " + key.dropFirst(4) }
+    return key
+  }
+  static func swappedCatalogs(_ catalogs: [[String:Node]]) -> [[String:Node]] {
+    catalogs.reversed().map { catalog in
+      Dictionary(uniqueKeysWithValues: catalog.map { (swappedName($0.key),$0.value) })
+    }
+  }
+  // Tests use a detached in-memory copy. No public relay, system proxy, or pin writes.
+  func testCountry(_ i:Int,slot:Int) throws {
+    guard !snapshot, !testingCountry, !hotBusy, !starting, !scanning, !damaged, !installing,
+      (0..<3).contains(i), (1...2).contains(slot), let country = countryDraft[i] ?? lock(i),
+      !takeover.pending || live else { throw Problem("请先锁定国家并等待线路就绪") }
+    let tester = Session(observe:false)
+    tester.profile = profile
+    tester.profile.pins = [nil,nil,nil,nil]
+    tester.profile.countries = [groups[i]:country]
+    tester.catalogs = catalogs
+    tester.sources = sources
+    tester.sourceIDs = sourceIDs
+    tester.observation = observation
+    let items = catalogs[slot-1].keys.filter { Market.code($0)==country }.sorted()
+    guard !items.isEmpty else { throw Problem("没有同国候选") }
+    let useTunnel = plan == nil && observation?.tun == true
+    let owned = takeover.pending
+    let stamp = epoch
+    let id = groups[i]
+    try verifyCore(previewCore)
+    testingCountry = true
+    for key in items { trials[key] = nil }
+    DispatchQueue.global(qos:.utility).async { [weak self] in
+      defer { DispatchQueue.main.async { [weak self] in self?.testingCountry = false } }
+      for key in items {
+        guard DispatchQueue.main.sync(execute:{ [weak self] in
+          guard let self else { return false }
+          return stamp == self.epoch && !self.starting && !self.hotBusy && !self.installing
+            && self.sourceIDs == tester.sourceIDs && self.takeover.pending == owned
+        }) else { return }
+        guard let raw = tester.nodes[key], let binding = try? Binding(key,raw),
+          let host = raw["server"] as? String, !host.contains(":"), !host.hasPrefix("127."),
+          !["0.0.0.0","localhost"].contains(host.lowercased()) else { continue }
+        let result:String
+        do {
+          if useTunnel {
+            guard let view = try? Observation.sample(), view.guarded, view.seal == tester.observation?.seal else { return }
+          } else { try checkEnvironment(previewCore,verifySignature:false,owned:owned) }
+          tester.profile.pins[i] = binding
+          let candidate = try tester.candidatePlan(prepare:useTunnel)
+          let spare = Engine()
+          defer { spare.stop() }
+          try spare.start(previewCore,candidate,previewPort,guarded:true,internalOnly:true)
+          let start = ContinuousClock.now
+          guard let a = try probe(candidate,[id])[id] else { throw Problem("无结果") }
+          let time = start.duration(to:.now).components
+          let ms = time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000
+          if a.v4.country != country { result = "地区不符" }
+          else if try probe(candidate,[id])[id] != a { result = "出口变化" }
+          else { result = "两次一致 · " + String(ms) + " ms" }
+        } catch {
+          let message = (error as? Problem)?.errorDescription ?? ""
+          if message.contains("网络代码 35") { result = "握手失败" }
+          else if message.contains("网络代码 22") { result = "检测服务拒绝请求" }
+          else if message.contains("网络代码 28") { result = "检测超时" }
+          else { result = "检测失败" }
+        }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.epoch == stamp, self.sourceIDs == tester.sourceIDs else { return }
+          self.trials[key] = (binding,result,ContinuousClock.now.advanced(by:.seconds(300)))
+        }
+      }
+    }
+  }
+  func promotedSources() throws -> Profile {
+    guard profile.dual == true, catalogs.count == 2, !catalogs[1].isEmpty,
+      !starting, !installing, !hotBusy, !scanning, !switching, !takeover.pending || plan != nil
+    else { throw Problem("请先载入备用订阅或等待当前操作完成") }
+    var next = profile
+    var refs = [String:String]()
+    for i in 0..<2 {
+      if !sourceIDs[i].isEmpty { refs[String(1-i)] = sourceIDs[i] }
+      else if sourceURLs[i] != nil { refs[String(1-i)] = "manual" }
+      else if let old = profile.sources?[String(i)] { refs[String(1-i)] = old }
+    }
+    next.sources = refs
+    for i in 0..<3 {
+      guard let pin = profile.pins[i] else { continue }
+      // A label swap must never rebind a stale subscription or change the exit.
+      next.pins[i] = pin.renumbered(Self.swappedName(pin.name))
+    }
+    return next
   }
 }

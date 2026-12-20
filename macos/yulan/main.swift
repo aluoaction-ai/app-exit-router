@@ -320,6 +320,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       if(url!=='/api/status')return response;
       const data=await response.json();
       if(mode==='waiting')data.starting=true;
+      if(mode==='recovery')data.recovery=true;
+      if(mode==='monitored'){data.clash_tun=true;data.owned=false;data.guard_groups=[true,true,true];data.guard_counts=[0,0,0];}
       if(mode==='failed')data.start_error='模拟线路握手失败';
       if(mode==='on'){data.active=true;data.paused=false;}
       return {ok:true,json:async()=>data};
@@ -328,6 +330,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(intents.join('')==='1'&&toggle.disabled,'one enable request');
     mode='failed';await refresh();await refresh();
     assert(!toggle.disabled&&document.getElementById('healthAlertText').textContent.includes('模拟线路握手失败'),'visible error');
+    mode='recovery';await refresh();
+    assert(toggle.textContent==='恢复原网络','recovery state');
+    mode='monitored';await refresh();
+    assert(toggle.textContent==='接管代理'&&document.getElementById('statusText').textContent.includes('Clash 后台 TUN'),'monitor after recovery');
     mode='on';await refresh();
     assert(toggle.textContent==='关闭代理','on');
     toggle.click();await wait(160);await refresh();
@@ -335,6 +341,17 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     request=original;
     const cards=Array.from(document.querySelectorAll('.route-card'));
     assert(cards.length===3&&latestStatus.route_lines.length===3,'cards');
+    if(latestStatus.dual){
+      const promote=document.querySelector('.mac-promote');
+      const oldPrimary=latestStatus.source_ids[0],newPrimary=latestStatus.source_ids[1];
+      assert(promote&&!promote.disabled&&oldPrimary!==newPrimary,'promote available');
+      promote.click();await until(()=>latestStatus.source_ids[0]===newPrimary);
+      await saveSetting('dual_vpn_channels',false);
+      await until(()=>!latestStatus.dual&&latestStatus.source_ids[0]===newPrimary);
+      await saveSetting('dual_vpn_channels',true);
+      await until(()=>latestStatus.dual&&!promote.disabled);
+      promote.click();await until(()=>latestStatus.source_ids[0]===oldPrimary);
+    }
     switchTab('whitelist');
     assert(document.querySelectorAll('#domesticList input:checked').length===6,'six direct defaults');
     const check=document.querySelector('#domesticList input');
@@ -387,6 +404,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     await refresh();
     const first=cards[0],menu=first.querySelector('.card-node-sel'),large=first.querySelector('.card-country-sel');
     const clear=first.querySelector('.rc-controls button');
+    const bypass=first.querySelector('.rc-top-right button');
+    assert(first.querySelector('.mac-country-test')?.offsetWidth&&!first.querySelector('.mac-country-test').disabled,'country test button');
+    assert(bypass&&!bypass.disabled&&bypass.offsetWidth&&bypass.textContent==='断开代理','independent switch');
     assert(clear&&clear.offsetWidth&&!clear.disabled&&large.disabled&&!menu.disabled,'live controls');
     clear.click();await until(()=>sent.length===1&&!menu.disabled);
     assert(sent[0][0]==='/api/clear-stall'&&sent[0][1].id===latestStatus.route_lines[0].id,'scoped clear');
@@ -397,6 +417,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     blockedCountry=false;await refresh();
     choose(large,'HK');await until(()=>sent.length===3);
     assert(sent[2][0]==='/api/route-lines'&&sent[2][1].country==='HK','country after close');
+    await until(()=>!bypass.disabled);
+    bypass.click();await until(()=>sent.length===4);
+    assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
     request=original;await refresh();
     return true;
     """
@@ -416,14 +439,25 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   }
 }
 // Diagnostic path uses only a closed loopback relay. No system settings, no handoff.
-if CommandLine.arguments.contains("--check-pins") {
+if CommandLine.arguments.contains("--check-pins") || CommandLine.arguments.contains("--check-saved-pins") {
   do {
     let test = Session(observe: false)
     test.profile = try test.decode(test.file)
     test.restoreSources(Subscription.scan())
     test.localApps = DomesticApp.scan([])
     test.observation = try Observation.sample()
-    try test.useCurrentJapan()
+    let saved = CommandLine.arguments.contains("--check-saved-pins")
+    if !saved { try test.useCurrentJapan() }
+    if saved && test.profile.dual == true && !test.catalogs[1].isEmpty {
+      let swapped = try test.promotedSources()
+      let restored = Session(observe:false)
+      restored.profile = swapped
+      restored.restoreSources(test.sources)
+      _ = try restored.profile.independent.validate(restored.nodes)
+      guard restored.sourceIDs == Array(test.sourceIDs.reversed()),
+        restored.profile.expected == test.profile.expected else { throw Problem("主备预演不一致") }
+      print("PASS primary swap on detected subscriptions, no changes saved")
+    }
     let view = try Observation.sample()
     guard view.capable, view.warning == nil, view.seal == test.profile.ruleSeal,
       test.enabled.count == 3, test.pending.isEmpty, !test.takeover.pending
@@ -440,10 +474,9 @@ if CommandLine.arguments.contains("--check-pins") {
         let result = try probe(candidate, [id])
         guard let pair = result[id], let cc = test.profile.countries?[id] else { continue }
         let region = pair.v4.country == cc
-        print(
-          "probe", id, "country matches", region, "same as fixed JP",
-          test.profile.externalBaseline?[groups[0]] == pair)
-        if region && test.profile.externalBaseline?[groups[0]] == pair { passed += 1 }
+        let match = test.profile.expected[id] == pair
+        print("probe", id, "country matches", region, "JP", cc == "JP", "same as baseline", match)
+        if region && match { passed += 1 }
       } catch { print("probe", id, (error as? Problem)?.errorDescription ?? "不可用") }
     }
     guard passed == 3, !test.engine.relay.flowing else { throw Problem("未能通过三组测试") }
@@ -481,6 +514,7 @@ if CommandLine.arguments.contains("--check-sources") {
     test.observation = try Observation.sample()
     test.restoreSources(Subscription.scan())
     let state = test.status()
+    print("Qianmo slots", test.sourceIDs.map { id in test.sources.contains { $0.id == id && $0.vendor == "阡陌星云" } })
     let lines = state["route_lines"] as! [Node]
     print(
       "vendors", Set(test.sources.map { $0.vendor }).count, "sources", test.sources.count, "counts",
@@ -490,10 +524,25 @@ if CommandLine.arguments.contains("--check-sources") {
     guard test.armed, lines.allSatisfy({ ($0["current_node"] as? String ?? "") != "" }) else {
       exit(2)
     }
+    if CommandLine.arguments.contains("--test-country") {
+      guard let slot = Int(CommandLine.arguments.last ?? ""), (1...2).contains(slot) else { exit(5) }
+      let original = try Data(contentsOf:test.file)
+      _ = try test.handle("/api/test-country?id=" + groups[0] + "&slot=" + String(slot),[:])
+      let deadline = Date().addingTimeInterval(180)
+      while test.testingCountry && Date() < deadline {
+        RunLoop.current.run(until:Date().addingTimeInterval(0.15))
+      }
+      guard !test.testingCountry, !test.trials.isEmpty, !test.engine.relay.flowing,
+        try Data(contentsOf:test.file) == original else { exit(6) }
+      print("country test complete, profile unchanged",test.trials.count,
+        "two observations matched",test.trials.values.filter { $0.result.hasPrefix("两次一致") }.count,
+        "handshake failed",test.trials.values.filter { $0.result == "握手失败" }.count)
+    }
     if CommandLine.arguments.contains("--verify-exits") {
       let real = try RouteProbe.check()
       let baseline = test.profile.externalBaseline
-      print("IPv4 matches", groups.filter { real[$0] == baseline?[$0] }.count)
+      print("IPv4 matches", groups.filter { real[$0] == baseline?[$0] }.count,
+        "JP by group", groups.map { real[$0]?.v4.country == "JP" })
       guard baseline == real else { exit(3) }
       test.external = real
       let inventory = try VPNInventory.read()

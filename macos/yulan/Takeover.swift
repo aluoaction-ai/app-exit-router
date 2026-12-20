@@ -223,6 +223,9 @@ struct ProxyReceipt: Codable {
   static func restoring(_ now: Node, _ old: Node, vergePort: Int? = nil) throws -> Node {
     let selected = now.filter { keys.contains($0.key) }
     if NSDictionary(dictionary: selected).isEqual(to: old) { return now }
+    // Clash has already restored its tunnel. A user-disabled proxy supersedes the
+    // old system proxy. Do not turn it back on or prevent recovery on other NICs.
+    if vergePort != nil && available(now) { return now }
     guard owns(now), claimable(old,vergePort:vergePort) else { throw Problem("系统代理已被其他程序修改，未覆盖") }
     var next = now
     for key in keys { next[key] = old[key] }
@@ -241,6 +244,10 @@ struct ProxyReceipt: Codable {
         let old = try? PropertyListSerialization.propertyList(from: raw, format: nil) as? Node
       else { return false }
       let now = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
+      if case .verge = prior, Self.available(now) {
+        count += 1
+        continue
+      }
       if !NSDictionary(dictionary: now.filter { Self.keys.contains($0.key) }).isEqual(to: old) {
         return false
       }
@@ -286,7 +293,9 @@ struct ProxyReceipt: Codable {
       }
       saved[id] = try PropertyListSerialization.data(
         fromPropertyList: current.filter { keys.contains($0.key) }, format: .binary, options: 0)
-      guard SCNetworkProtocolSetConfiguration(proto, next as CFDictionary) else { throw invalid }
+      if !NSDictionary(dictionary: current).isEqual(to: next) {
+        guard SCNetworkProtocolSetConfiguration(proto, next as CFDictionary) else { throw invalid }
+      }
     }
     guard !saved.isEmpty else { throw invalid }
     if let previous {
@@ -348,7 +357,13 @@ struct Takeover {
   func restore() throws {
     guard pending else { return }
     let data = try JSONDecoder().decode(ProxyReceipt.self, from: Data(contentsOf: receipt))
-    try data.prior.setConnected(true, addresses: data.tunnelV6)
+    if case .verge = data.prior, try data.prior.connected(),
+      let view = try? Observation.sample(), view.tun, view.seal != "",
+      let live = SCDynamicStoreCopyProxies(nil) as? Node, ProxyReceipt.available(live) {
+      guard view.guarded else { throw Problem("原隧道尚未恢复，保留恢复记录") }
+    } else {
+      try data.prior.setConnected(true, addresses: data.tunnelV6)
+    }
     if !data.alreadyRestored() {
       try ProxyReceipt.apply(file: receipt, previous: nil, restore: data)
     }

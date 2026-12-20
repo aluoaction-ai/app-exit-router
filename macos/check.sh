@@ -31,4 +31,4 @@ mock=$!
 trap 'kill "$mock" 2>/dev/null || true' EXIT
 sleep 1
 kill -0 "$mock"
-out/Quark "$1"
+out/Quark "$1" --isolated-tests

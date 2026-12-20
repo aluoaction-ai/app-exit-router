@@ -76,7 +76,19 @@ function main(config, profileName) {
     }
     config['proxy-groups']=groups.map(g=>g.type==='select'?g:{name:g.name,type:'select',proxies:['REJECT']});
     const rest=(config.rules || []).filter(r=>!policy.rules.includes(r) && !/^MATCH,/i.test(r));
-    config.rules=policy.rules.concat(rest,['MATCH,Guard-Other']);
+    // TUN-only selectors never send an unmatched app to DIRECT. An explicit
+    // HTTP/SOCKS request continues through the original process rules.
+    const scoped=[];
+    ['Guard-OpenAI','Guard-Google','Guard-Browser'].forEach((target,i)=>{
+      const name='IPExit-TUN-'+i;
+      if(!groups.some(g=>g.name===target)||groups.some(g=>g.name===name)||nodes.some(n=>n.name===name))
+        throw new Error('invalid tunnel scope');
+      const tests=policy.rules.filter(r=>/^PROCESS-(PATH-REGEX|NAME),/.test(r)&&r.endsWith(','+target));
+      if(!tests.length)throw new Error('missing process policy');
+      config['proxy-groups'].push({name,type:'select',proxies:[target,'REJECT']});
+      for(const rule of tests)scoped.push('AND,((IN-TYPE,TUN),('+rule.slice(0,-target.length-1)+')),'+name);
+    });
+    config.rules=scoped.concat(policy.rules,rest,['MATCH,Guard-Other']);
   } catch (_) {
     config.rules=['MATCH,REJECT'];
   }

@@ -62,7 +62,7 @@ enum GroupGuard {
     guard groups.indices.contains(index) else { return [] }
     return Set(
       rows.compactMap { r in
-        guard let chain = r["chains"] as? [String], chain.last == Observation.names[index],
+        guard let chain = r["chains"] as? [String], (chain.last == Observation.names[index] || (chain.last == Observation.tunName(index) && chain.contains(Observation.names[index]))),
           let id = r["id"] as? String
         else { return nil }
         return UUID(uuidString: id)

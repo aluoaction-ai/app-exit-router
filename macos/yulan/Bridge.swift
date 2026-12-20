@@ -10,6 +10,13 @@ extension Session {
           NSWorkspace.shared.runningApplications.compactMap { $0.executableURL?.lastPathComponent })
       ).sorted()
   }
+  func tunHint(_ i:Int) -> String {
+    guard plan == nil else { return "独立入口仅接管 TCP，未启用 TUN" }
+    guard let view = observation, view.tun else { return "未检测到受支持的 TUN" }
+    guard let on = view.tunChoices[i] else { return "Clash 全局接管，当前策略无分组开关" }
+    if !armed { return "请先核对并绑定分组策略" }
+    return on ? "本组 TUN 流量走固定节点" : "仅允许显式代理，阻断本组 TUN 流量"
+  }
   func status() -> Node {
     let valid = !damaged && (try? profile.independent.validate(nodes)) != nil
     let flowing = live && !pendingFirst && engine.relay.flowing
@@ -31,6 +38,10 @@ extension Session {
       .map { cc in
         ["code": cc, "name": Market.label(cc), "count": byCountry[cc]?.count ?? 0]
       }
+    var tested = [String:String]()
+    for (key,trial) in trials where trial.until > .now {
+      if let node = pool[key], (try? Binding(key,node)) == trial.binding { tested[key] = trial.result }
+    }
     let occupied = occupiedGroups()
     let lines: [Node] = groups.indices.prefix(3).map { i in
       let id = groups[i]
@@ -51,6 +62,10 @@ extension Session {
       let locked = profile.expected[id]?.display ?? "未锁定"
       return [
         "id": id, "name": labels[i], "builtin": true,
+        "bypass_direct": directGroups.contains(i),
+        "tun_enabled": observation?.tun == true && (observation?.tunChoices[i] ?? true),
+        "can_tun": armed && plan == nil && observation?.tunChoices[i] != nil && !externalChecking && denied.isEmpty,
+        "tun_hint": tunHint(i),
         "can_country": (!occupied.contains(i) || countryDraft[i] != nil) && (plan == nil || maySwitch),
         "pending_country": countryDraft[i] != nil, "can_switch": maySwitch, "can_clear": maySwitch,
         "icon": ["gpt", "gemini", "browser", "custom"][i],
@@ -95,6 +110,7 @@ extension Session {
       "japan_available": armed && liveNode(0) != nil
         && profile.externalBaseline?[groups[0]]?.v4.country == "JP"
         && denied.isEmpty,
+      "testing_country": testingCountry, "trial_results": tested,
       "hot_busy": hotBusy, "reason": reason, "busy": installing, "starting": starting, "start_error": startError ?? "",
       "recovery": takeover.pending && plan == nil,
       "owned": takeover.pending && plan != nil,
@@ -168,11 +184,16 @@ extension Session {
     guard
       !snapshot
         || (interactionCheck
-          && ["/api/route-lines", "/api/select", "/api/domestic/set"].contains(parts.path))
+          && ["/api/route-lines", "/api/select", "/api/domestic/set", "/api/channels/promote", "/api/settings/set"].contains(parts.path))
     else { throw Problem("只读预览") }
     if q("slot") == "2" && profile.dual != true { throw Problem("请先在设置中开启双通道") }
     if installing || switching { throw Problem("正在处理异常组，请稍候") }
     switch parts.path {
+    case "/api/test-country":
+      guard let i = groups.prefix(3).firstIndex(of:q("id")), let slot = Int(q("slot")),
+        slot == 1 || (slot == 2 && profile.dual == true) else { throw Problem("请选择通道") }
+      try testCountry(i,slot:slot)
+      return ok
     case "/api/toggle":
       guard let value = body["enable"], ["0", "1"].contains(value) else { throw Problem("缺少开关状态") }
       if value == "1" && body["mode"] == "japan" {
@@ -191,6 +212,16 @@ extension Session {
         }
       }
       try setEnabled(value == "1", localOnly: body["mode"] == "local")
+      return ok
+    case "/api/tun":
+      guard let i = groups.prefix(3).firstIndex(of:body["id"] ?? ""), let seal = profile.ruleSeal,
+        let enable = body["enable"], ["0","1"].contains(enable), armed, !starting, plan == nil,
+        !takeover.pending, !externalChecking, denied.isEmpty else { throw Problem("请先核对 TUN 固定策略") }
+      guard ask(enable == "1" ? "接入本组 TUN？" : "停用本组 TUN？",
+        labels[i] + "的显式代理规则不会改变。停用会断开本组 TUN 连接并阻断未走代理的流量。") else {
+        throw Problem("已取消")
+      }
+      observation = try Observation.setTUNGroup(i,on:enable == "1",seal:seal)
       return ok
     case "/api/external/recover":
       guard let i = Int(q("index")) else { throw Problem("未知分组") }
@@ -249,22 +280,61 @@ extension Session {
       guard live, !checking else { throw Problem("需先启动并完成首次验证") }
       verify()
       return ok
+    case "/api/channels/promote":
+      guard !scanning, profile.dual == true, !catalogs[1].isEmpty else {
+        throw Problem("请先打开双通道并载入第二条订阅")
+      }
+      let promoted = try promotedSources()
+      let oldTrials = trials
+      try persist(promoted)
+      trials = [:]
+      for (key,value) in oldTrials {
+        let name = Self.swappedName(key)
+        trials[name] = (value.binding.renumbered(name),value.result,value.until)
+      }
+      sourceURLs.swapAt(0,1)
+      sourceIDs.swapAt(0,1)
+      sourceIssue.swapAt(0,1)
+      catalogs = Self.swappedCatalogs(catalogs)
+      log("已交换主备订阅，原固定节点和出口基准保持不变")
+      return ok
     case "/api/settings/set":
+      if snapshot && q("dual_vpn_channels").isEmpty { throw Problem("只读预览") }
       if ["0", "1"].contains(q("dual_vpn_channels")) {
-        guard plan == nil else { throw Problem("请先停止独立入口") }
+        guard !starting, !hotBusy, !scanning else { throw Problem("请等待操作完成") }
         var next = profile
         next.dual = q("dual_vpn_channels") == "1"
+        if next.dual == true && catalogs[1].isEmpty && sourceIDs[1].isEmpty && next.sources?["1"] == nil,
+          let item = sources.first(where:{ $0.vendor == "阡陌星云" && $0.id != sourceIDs[0] }) {
+          var refs = next.sources ?? [:]
+          refs["1"] = item.id
+          next.sources = refs
+        }
         if next.dual == true && !sourceIDs[0].isEmpty && sourceIDs[0] == sourceIDs[1] {
           next.sources?.removeValue(forKey: "1")
           sourceIDs[1] = ""
           catalogs[1] = [:]
           sourceURLs[1] = nil
         }
-        guard
-          next.dual == true
-            || !next.pins.prefix(3).contains(where: { $0?.name.hasPrefix("2 · ") == true })
-        else { throw Problem("请先将通道 2 的绑定改为主通道，或清除对应预设") }
+        if next.dual != true {
+          let affected = (0..<3).filter { next.pins[$0]?.name.hasPrefix("2 · ") == true }
+          if !affected.isEmpty {
+            guard plan == nil else { throw Problem("请先将使用备用订阅的组手动切到主通道，再关闭双通道") }
+            let names = affected.map { labels[$0] }.joined(separator: "、")
+            guard ask("只保留主通道？", names + "仍在使用备用订阅。将清除这些组的节点选择，保留国家和基准。请在主通道重新选节点，期间禁止启动。") else {
+              throw Problem("已保留双通道")
+            }
+          }
+          for i in affected {
+            next.pins[i] = nil
+            next.manualRebind?[groups[i]] = nil
+          }
+        }
         try persist(next)
+        if next.dual == true, catalogs[1].isEmpty, let id = next.sources?["1"],
+          let spare = sources.first(where:{ $0.id == id }), plan == nil {
+          load(spare,1)
+        }
         log(next.dual == true ? "双通道已开启 · 不自动切换" : "单通道已开启")
       } else if ["dark", "light"].contains(q("theme")) {
         var next = profile

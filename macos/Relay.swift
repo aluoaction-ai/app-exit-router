@@ -10,6 +10,15 @@ final class Relay {
     private var active=false
     private var routes=[Int:(port:Int, secret:String)]()
     private var lines=[UUID:Int]()
+    private var manualDirect = Set<Int>()
+    func setDirect(_ value:Bool, line:Int) throws {
+        try queue.sync {
+            guard permitted, (0..<3).contains(line), routes[3] != nil, routes[line] != nil
+            else { throw Problem("本机入口不可用") }
+            if value { manualDirect.insert(line) } else { manualDirect.remove(line) }
+            _ = dropLine(line)
+        }
+    }
     private func dropLine(_ line:Int) -> Int {
         let old = lines.compactMap { $0.value == line ? $0.key : nil }
         for id in old { finish(id) }
@@ -86,7 +95,7 @@ final class Relay {
                 let line=resolvedLine(String(cString:path),pid,names,bypass)
                 self?.queue.async { [weak self] in
                     guard let self=self,self.clients[id] != nil else {return}
-                    guard self.permitted,ok,let route=self.routes[line] else {self.finish(id);return}
+                    guard self.permitted,ok,let route=self.routes[self.manualDirect.contains(line) ? 3 : line] else {self.finish(id);return}
                     self.lines[id]=line
                     let target=route.port
                     let dest=NWConnection(host:"127.0.0.1",port:NWEndpoint.Port(rawValue:UInt16(target))!,using:.tcp)
@@ -138,7 +147,7 @@ final class Relay {
         }
     }
     func stop(){queue.sync {
-        generation=UUID();server?.cancel();server=nil;active=false;routes.removeAll()
+        generation=UUID();server?.cancel();server=nil;active=false;routes.removeAll();manualDirect.removeAll()
         for id in Array(clients.keys){finish(id)}
     }}
 }

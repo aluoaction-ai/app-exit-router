@@ -32,7 +32,13 @@ struct ExitPair: Codable, Equatable {
 }
 
 struct Binding: Codable, Equatable {
-  let name, identity: String
+  private(set) var name: String
+  let identity: String
+  func renumbered(_ newName: String) -> Binding {
+    var copy = self
+    copy.name = newName
+    return copy
+  }
   init(_ name: String, _ node: Node) throws {
     guard let kind = node["type"] as? String,
       [

@@ -48,6 +48,9 @@ final class Session {
   var replacements = [Int:(Engine, Plan)]()
   var countryDraft = [Int:String]()
   var hotBusy = false
+  var directGroups = Set<Int>()
+  var testingCountry = false
+  var trials = [String:(binding:Binding, result:String, until:ContinuousClock.Instant)]()
   var profile = Profile(), catalogs = [[String: Node](), [String: Node]()]
   var sourceURLs = [URL?](repeating: nil, count: 2)
   var sources = [Subscription]()
@@ -68,7 +71,7 @@ final class Session {
   }
   var japanDeadline: ContinuousClock.Instant?
   var independentVerified: Bool {
-    takeover.pending && live && !pendingFirst && engine.relay.flowing
+    takeover.pending && directGroups.isEmpty && live && !pendingFirst && engine.relay.flowing
       && engine.child?.isRunning == true && enabled == Set(groups.prefix(3))
       && matches(profile.independent.expected, measured, enabled)
   }
@@ -116,7 +119,7 @@ final class Session {
     Set(groups.indices.prefix(3).compactMap { profile.pins[$0] == nil ? nil : groups[$0] })
   }
   let directory =
-    snapshot
+    (snapshot || (Bundle.main.bundleIdentifier == nil && CommandLine.arguments.contains("--isolated-tests")))
     ? fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     : fm.homeDirectoryForCurrentUser.appendingPathComponent(
       "Library/Application Support/io.github.aluoaction-ai.router-preview")
@@ -224,6 +227,7 @@ final class Session {
     plan = nil
     engine.stop()
     hotBusy = false
+    directGroups.removeAll()
     countryDraft.removeAll()
     for (child,_) in replacements.values { child.stop() }
     replacements.removeAll()
@@ -319,8 +323,7 @@ final class Session {
   func candidatePlan(prepare: Bool = false) throws -> Plan {
     let pins = try profile.independent.validate(nodes)
     let allowed = localApps.filter { $0.enabled(profile) && $0.url != nil }
-    let bypass: LocalBypass? =
-      allowed.isEmpty ? nil : { path, pid in DomesticApp.allows(path, pid, allowed) }
+    let bypass: LocalBypass = { path, pid in !allowed.isEmpty && DomesticApp.allows(path, pid, allowed) }
     var selected = nodes
     if prepare {
       let text = try Resident.output("/sbin/route", ["-n", "get", "default"])
@@ -335,7 +338,8 @@ final class Session {
         "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml")
       let fixed = (try? readNodes(generated, strict: true)) ?? [:]
       var resolved = [String: String]()
-      for pin in Set(pins.prefix(3)) {
+      // An isolated country test has one real node. The other lines stay on REJECT.
+      for pin in Set(pins.prefix(3)) where pin != blocked {
         guard let host = selected[pin]?["server"] as? String else { throw Problem("固定节点缺失") }
         if let liveIndex = groups.indices.first(where: { liveNode($0) == pin }),
           let key = observation?.targets[liveIndex], var saved = fixed[key],
@@ -372,6 +376,12 @@ final class Session {
       let result = Result {
         if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
         let sample = try probe(plan, ids, overrides: overrides)
+        if staging {
+          let repeatSample = try probe(plan,ids,overrides:overrides)
+          guard matches(sample,repeatSample,ids) else {
+            throw Problem("接管前两次 IPv4 实测不一致，已保留原网络。请手动选择稳定节点。")
+          }
+        }
         if !staging { try checkEnvironment(previewCore, verifySignature: false, owned: own) }
         return sample
       }

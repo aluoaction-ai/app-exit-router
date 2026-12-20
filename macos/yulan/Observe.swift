@@ -14,6 +14,7 @@ struct Observation {
   var rejected = Set<Int>()
   var ready = Set<Int>()
   var seal = ""
+  var tunChoices = [Int:Bool]()
   var pathOK = false
   var guarded: Bool { tun && pathOK && mode == "规则" && manual.allSatisfy { $0 } }
   var capable: Bool { guarded && ready.count == 4 && !seal.isEmpty }
@@ -60,6 +61,57 @@ struct Observation {
   static func setGroup(_ i: Int, _ value: String) throws {
     guard names.indices.contains(i) else { throw Problem("未知分组") }
     _ = try exchange("proxies/" + names[i], "PUT", ["name": value])
+  }
+  static func tunName(_ i: Int) -> String { "IPExit-TUN-" + String(i) }
+  static func tunStates(_ proxies: [String:Node], _ rules:[Node]) -> [Int:Bool] {
+    var result = [Int:Bool]()
+    for i in 0..<3 {
+      let key = tunName(i)
+      guard let selector = proxies[key], selector["type"] as? String == "Selector",
+        selector["all"] as? [String] == [names[i],"REJECT"],
+        let value = selector["now"] as? String, [names[i],"REJECT"].contains(value),
+        let first = rules.firstIndex(where:{ $0["proxy"] as? String == names[i] })
+      else { continue }
+      let original = rules.compactMap { rule -> String? in
+        guard rule["proxy"] as? String == names[i],
+          let type = rule["type"] as? String, ["ProcessPathRegex","ProcessName"].contains(type),
+          let path = rule["payload"] as? String, !path.isEmpty else { return nil }
+        return "((InType,TUN) && (" + type + "," + path + "))"
+      }
+      let scoped = rules.prefix(first).filter { $0["proxy"] as? String == key }
+      guard !original.isEmpty, scoped.count == original.count,
+        scoped.allSatisfy({ ($0["type"] as? String)?.lowercased() == "and"
+          && ($0["extra"] as? Node)?["disabled"] as? Bool != true }),
+        scoped.compactMap({ $0["payload"] as? String }).sorted() == original.sorted()
+      else { continue }
+      result[i] = value == names[i]
+    }
+    return result
+  }
+  static func setTUNGroup(_ i: Int, on: Bool, seal: String) throws -> Observation {
+    let prior = try sample()
+    guard (0..<3).contains(i), prior.capable, prior.seal == seal,
+      prior.tunChoices[i] != nil, prior.warning == nil else { throw Problem("未核实 TUN 分组策略") }
+    if prior.tunChoices[i] != on {
+      _ = try exchange("proxies/" + tunName(i), "PUT", ["name":on ? names[i] : "REJECT"])
+    }
+    let final = try sample()
+    guard final.capable, final.seal == seal, final.tunChoices[i] == on else {
+      throw Problem("TUN 分组变更未确认")
+    }
+    if !on {
+      func remaining() throws -> [Node] {
+        let raw = try read("connections")["connections"]
+        if raw is NSNull { return [] }
+        guard let rows = raw as? [Node] else { throw Problem("无法核对旧连接") }
+        return rows.filter { ($0["chains"] as? [String])?.last == tunName(i) }
+      }
+      for row in try remaining() {
+        if let id = UUID(uuidString: row["id"] as? String ?? "") { try? closeConnection(id) }
+      }
+      guard try remaining().isEmpty else { throw Problem("已拒绝本组新 TUN 连接，旧连接尚未完全断开") }
+    }
+    return final
   }
   static func closeConnection(_ id: UUID) throws {
     _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil)
@@ -165,6 +217,7 @@ struct Observation {
     view.port = cfg["mixed-port"] as? Int ?? 0
     let rules = try read("rules")["rules"] as? [Node] ?? []
     view.checkGroups(proxies, rules)
+    view.tunChoices = tunStates(proxies,rules)
     let spec = rules.map { r in ["type", "payload", "proxy"].map { r[$0] as? String ?? "" } }
     let data = try JSONEncoder().encode([view.targets] + spec)
     view.seal = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -218,7 +271,7 @@ struct Observation {
     }
     guard app != "未归属" || target != "其他" else { return }
     let chain = conn["chains"] as? [String] ?? []
-    if let last = chain.last, let i = Self.names.firstIndex(of: last) { sessions[i] += 1 }
+    if let i = Self.names.indices.first(where: { chain.contains(Self.names[$0]) }) { sessions[i] += 1 }
     let types = chain.map { proxies[$0]?["type"] as? String ?? "Unknown" }
     let activeAuto = types.contains { ["URLTest", "Fallback", "LoadBalance"].contains($0) }
     let old = chain.indices.dropFirst().contains { i in

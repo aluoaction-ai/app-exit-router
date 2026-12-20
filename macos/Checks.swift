@@ -158,6 +158,16 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         testSources.profile.dual=true
         testSources.profile.countries=[groups[0]:"JP"]
         testSources.profile.pins[0]=try Binding("2 · 日本 02",sampleNode)
+        let swapped = try testSources.promotedSources()
+        precondition(swapped.pins[0]?.name=="1 · 日本 02" && swapped.pins[0]?.identity == testSources.profile.pins[0]?.identity && swapped.sources?["0"]==two.id)
+        let tunKey=Observation.tunName(0)
+        let tunRule:Node=["type":"AND","proxy":tunKey,"payload":"((InType,TUN) && (ProcessPathRegex,demo))"]
+        let sourceRule:Node=["type":"ProcessPathRegex","proxy":Observation.names[0],"payload":"demo"]
+        let tunOff:Node=["type":"Selector","all":[Observation.names[0],"REJECT"],"now":"REJECT"]
+        precondition(Observation.tunStates([tunKey:tunOff],[tunRule,sourceRule])[0]==false)
+        precondition(Observation.tunStates([tunKey:tunOff],[sourceRule,tunRule]).isEmpty)
+        precondition(Observation.tunStates([tunKey:tunOff],[]).isEmpty)
+        print("PASS secondary promotion preserves node identity, TUN capability gating")
         precondition(testSources.nodes.count==3 && (try? testSources.profile.validate(testSources.nodes)) != nil)
         testSources.profile.countries=[groups[0]:"HK"]
         precondition((try? testSources.profile.validate(testSources.nodes))==nil)
@@ -319,6 +329,14 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             let reply=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
             curl.waitUntilExit()
             guard reply.contains(directMode ? "MOCK-US":"MOCK-JP") else {throw Problem("direct exception or default port mismatch")}
+            if !directMode {
+                for value in [true,false] {
+                    try engine.relay.setDirect(value,line:2)
+                    let response=try Resident.output("/usr/bin/curl",curl.arguments!)
+                    precondition(response.contains(value ? "MOCK-US":"MOCK-JP"))
+                }
+                print("PASS browser explicit disconnect and reconnect")
+            }
             engine.relay.suspend()
             precondition(!engine.relay.flowing)
             engine.stop()
@@ -328,6 +346,12 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let claimed=try ProxyReceipt.pointingHere(originalProxy,vergePort:7897)
         let restoredVerge=try ProxyReceipt.restoring(claimed,originalProxy,vergePort:7897)
         precondition(NSDictionary(dictionary:restoredVerge).isEqual(to:originalProxy))
+        let off:Node=["HTTPEnable":0,"HTTPProxy":"127.0.0.1","HTTPPort":7897]
+        let keepOff=try ProxyReceipt.restoring(off,originalProxy,vergePort:7897)
+        precondition(NSDictionary(dictionary:keepOff).isEqual(to:off))
+        precondition((try? ProxyReceipt.restoring(off,originalProxy)) == nil)
+        let foreign:Node=["HTTPEnable":1,"HTTPProxy":"127.0.0.1","HTTPPort":8999]
+        precondition((try? ProxyReceipt.restoring(foreign,originalProxy,vergePort:7897)) == nil)
         precondition(!ProxyReceipt.claimable(originalProxy,vergePort:nil))
         precondition(!ProxyReceipt.claimable(originalProxy,vergePort:8888))
         var pac=originalProxy;pac["ProxyAutoConfigEnable"]=1
