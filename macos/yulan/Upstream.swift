@@ -12,6 +12,7 @@ enum PortCapability: String, Codable {
   case selfPort = "self_port"
   case tunOnly = "tun_only"
   case plainHTTP = "plain_http"
+  case indeterminate = "indeterminate"
   case unreachable = "unreachable"
 
   var usable: Bool {
@@ -28,6 +29,7 @@ enum PortCapability: String, Codable {
     case .selfPort: return "稳定器自身端口（已排除，防止回环）"
     case .tunOnly: return "仅系统隧道（未提供可用本机代理端口）"
     case .plainHTTP: return "普通 HTTP 服务（非代理端口，已排除）"
+    case .indeterminate: return "协议不确定（未确认是否为可用代理）"
     case .unreachable: return "未监听或无响应"
     }
   }
@@ -68,11 +70,13 @@ struct PortOwner: Codable, Equatable {
     self.pid = pid
     self.startTime = startTime
     self.execPath = execPath
-    self.listenerCount = listenerCount ?? (status == "not_listening" ? 0 : (status == "conflict" ? 2 : 1))
+    // -1 means listener count could NOT be enumerated (NEVER fabricate 1 for privileged/unknown).
+    self.listenerCount = listenerCount ?? (status == "not_listening" ? 0 : (status == "conflict" ? 2 : (status == "verified_user" ? 1 : -1)))
   }
 
   var isTrustworthyForAutoRollback: Bool {
     status == "verified_user" && pid > 0 && listenerCount == 1
+      && !startTime.isEmpty && !execPath.isEmpty
   }
 
   static func compare(old: PortOwner, now: PortOwner) -> OwnerComparison {
@@ -80,9 +84,19 @@ struct PortOwner: Codable, Equatable {
     if now.status == "conflict" || now.listenerCount > 1 { return .multiListenerConflict }
     if old.status == "verified_user" {
       guard now.status == "verified_user" else { return .lostVisibility }
+      // Missing startTime or execPath is visibility loss, never silently skipped.
+      if (!old.startTime.isEmpty && now.startTime.isEmpty) || (!old.execPath.isEmpty && now.execPath.isEmpty) {
+        return .lostVisibility
+      }
+      if (old.startTime.isEmpty && !now.startTime.isEmpty) || (old.execPath.isEmpty && !now.execPath.isEmpty) {
+        return .lostVisibility
+      }
+      if old.startTime.isEmpty || old.execPath.isEmpty {
+        return (now.pid == old.pid && now.name == old.name) ? .unknownBoth : .verifiedChanged
+      }
       let sameCore = (now.pid == old.pid && now.name == old.name)
-      let sameStart = old.startTime.isEmpty || now.startTime.isEmpty || old.startTime == now.startTime
-      let samePath = old.execPath.isEmpty || now.execPath.isEmpty || old.execPath == now.execPath
+      let sameStart = (old.startTime == now.startTime)
+      let samePath = (old.execPath == now.execPath)
       return (sameCore && sameStart && samePath) ? .verifiedSame : .verifiedChanged
     }
     if now.status == "verified_user" { return .gainedVisibility }
@@ -293,13 +307,13 @@ enum UpstreamDiscovery {
     return String(decoding: collected, as: UTF8.self)
   }
 
-  private static func probeSOCKS5(_ port: Int) -> (ok: Bool, authRequired: Bool) {
+  private static func probeSOCKS5(_ port: Int) -> (ok: Bool, authRequired: Bool, rejected: Bool) {
     let fd = connectLoopback(port, timeoutMs: 400)
-    guard fd >= 0 else { return (false, false) }
+    guard fd >= 0 else { return (false, false, false) }
     defer { close(fd) }
     let hello: [UInt8] = [0x05, 0x01, 0x00]
     guard hello.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == 3 else {
-      return (false, false)
+      return (false, false, false)
     }
     // Loop to handle fragmented 1+1 byte SOCKS5 greeting responses.
     var buf = [UInt8]()
@@ -309,10 +323,11 @@ enum UpstreamDiscovery {
       if n <= 0 { break }
       buf.append(contentsOf: tmp.prefix(n))
     }
-    guard buf.count >= 2, buf[0] == 0x05 else { return (false, false) }
-    if buf[1] == 0x00 { return (true, false) }
-    if buf[1] == 0x02 { return (false, true) }
-    return (false, false)
+    guard buf.count >= 2, buf[0] == 0x05 else { return (false, false, false) }
+    if buf[1] == 0x00 { return (true, false, false) }
+    if buf[1] == 0x02 { return (false, true, false) }
+    if buf[1] == 0xFF { return (false, false, true) }
+    return (false, false, true)
   }
 
   private static func httpStatusCode(_ reply: String) -> Int? {
@@ -335,9 +350,10 @@ enum UpstreamDiscovery {
   }
 
   // Strictly distinguishes real HTTP proxies from Clash/Mihomo control APIs and ordinary HTTP servers.
-  // Uses GET / + CONNECT example.invalid:0 + optional absolute-URI GET example.invalid:0 (no outbound traffic).
-  private static func probeHTTPProxy(_ port: Int) -> (isProxy: Bool, authRequired: Bool, isControlAPI: Bool, isPlainHTTP: Bool) {
+  // Uses GET / + CONNECT example.invalid:0 + mandatory absolute-URI GET example.invalid:0 (no outbound traffic).
+  private static func probeHTTPProxy(_ port: Int) -> (isProxy: Bool, authRequired: Bool, isControlAPI: Bool, isPlainHTTP: Bool, indeterminate: Bool) {
     var sawHTMLOrWebBanner = false
+    var rootLooksWeb = false
     if let rootReply = exchangeLoopback(
       port, request: "GET / HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n")
     {
@@ -346,46 +362,61 @@ enum UpstreamDiscovery {
         || lower.contains("\"hello\":\"clash\"") || lower.contains("\"hello\": \"clash\"")
         || (lower.contains("application/json") && lower.contains("unauthorized"))
       {
-        return (false, false, true, false)
+        return (false, false, true, false, false)
       }
-      if httpStatusCode(rootReply) == 407 || lower.contains("proxy-authenticate:") {
-        return (false, true, false, false)
+      let rootCode = httpStatusCode(rootReply)
+      if rootCode == 407 || lower.contains("proxy-authenticate:") {
+        return (false, true, false, false, false)
       }
       if looksLikeWebServer(rootReply) {
         sawHTMLOrWebBanner = true
+      }
+      if let rc = rootCode, [200, 301, 302, 304, 404].contains(rc) {
+        rootLooksWeb = true
       }
     }
     guard let connectReply = exchangeLoopback(
       port, request: "CONNECT example.invalid:0 HTTP/1.1\r\nHost: example.invalid:0\r\nConnection: close\r\n\r\n"),
       let code = httpStatusCode(connectReply)
-    else { return (false, false, false, false) }
+    else { return (false, false, false, false, false) }
     let lower = connectReply.lowercased()
     if code == 407 || lower.contains("proxy-authenticate:") {
-      return (false, true, false, false)
+      return (false, true, false, false, false)
     }
     if [200, 404, 405, 501].contains(code) {
-      return (false, false, false, true)
+      return (false, false, false, true, false)
     }
-    if looksLikeWebServer(connectReply) || sawHTMLOrWebBanner {
-      return (false, false, false, true)
+    if looksLikeWebServer(connectReply) || sawHTMLOrWebBanner || rootLooksWeb {
+      return (false, false, false, true, false)
     }
     guard [400, 403, 502, 503].contains(code) else {
-      return (false, false, false, false)
+      return (false, false, false, false, true)
     }
-    // Cross-check with an absolute-URI proxy request to a non-routable target (port 0).
-    // Ordinary web servers often return 404/200/HTML; real HTTP proxies return non-HTML 400/403/502/503 or 407.
-    if let absReply = exchangeLoopback(
+    // Mandatory cross-check with absolute-URI proxy request to non-routable target (port 0).
+    // Missing/inconclusive response becomes .indeterminate rather than guessing .http proxy.
+    guard let absReply = exchangeLoopback(
       port, request: "GET http://example.invalid:0/ HTTP/1.1\r\nHost: example.invalid:0\r\nConnection: close\r\n\r\n"),
       let absCode = httpStatusCode(absReply)
-    {
-      if absCode == 407 || absReply.lowercased().contains("proxy-authenticate:") {
-        return (false, true, false, false)
-      }
-      if absCode == 200 || absCode == 404 || absCode == 405 || absCode == 501 || looksLikeWebServer(absReply) {
-        return (false, false, false, true)
-      }
+    else {
+      return (false, false, false, false, true)
     }
-    return (true, false, false, false)
+    let absLower = absReply.lowercased()
+    if absCode == 407 || absLower.contains("proxy-authenticate:") {
+      return (false, true, false, false, false)
+    }
+    if [200, 404, 405, 501].contains(absCode) || looksLikeWebServer(absReply) {
+      return (false, false, false, true, false)
+    }
+    if [400, 403, 502, 503].contains(absCode) {
+      // Reject generic plain-text REST/web servers that echo identical non-proxy 403/400 JSON bodies.
+      let isJSONBody = lower.contains("content-type: application/json") || absLower.contains("content-type: application/json")
+      let hasProxyHint = lower.contains("proxy-") || absLower.contains("proxy-") || lower.contains("via:") || absLower.contains("via:")
+      if isJSONBody && !hasProxyHint {
+        return (false, false, false, false, true)
+      }
+      return (true, false, false, false, false)
+    }
+    return (false, false, false, false, true)
   }
 
   static func classify(
@@ -404,15 +435,18 @@ enum UpstreamDiscovery {
     if socks.ok { return .socks5 }
     if http.isProxy { return .http }
     if http.isPlainHTTP { return .plainHTTP }
+    if http.indeterminate || socks.rejected { return .indeterminate }
     return .unreachable
   }
 
   static func dynamicExcludedControllers(
-    root: URL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+    root: URL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"),
+    extraPorts: Set<Int> = []
   ) -> Set<Int> {
-    var controllers = reservedControlPorts
+    var controllers = reservedControlPorts.union(extraPorts)
     let folders = [
       ("io.github.clash-verge-rev.clash-verge-rev", "config.yaml"),
+      ("io.github.clash-verge-rev.clash-verge-rev", "verge.yaml"),
       ("com.qianmoltd.qianmo", "config.yaml"),
       ("com.follow.clash", "config.yaml"),
       ("mihomo-party", "config.yaml"),
@@ -461,7 +495,8 @@ enum UpstreamDiscovery {
         execPath: exec,
         listenerCount: 1)
     }
-    return PortOwner(status: "privileged_or_unknown", name: "", pid: 0, listenerCount: 1)
+    // Unenumerated (e.g. root) listener count MUST be -1 (unknown), never fabricated as 1.
+    return PortOwner(status: "privileged_or_unknown", name: "", pid: 0, startTime: "", execPath: "", listenerCount: -1)
   }
 
   // Never infer VPN vendor strictly from a port number. Require matching verified process name.
@@ -493,6 +528,7 @@ enum UpstreamDiscovery {
     if cap == .controlAPI { throw Problem("检测到该端口是控制接口，已拒绝添加") }
     if cap == .selfPort { throw Problem("检测到该端口为稳定器自身端口，已拒绝添加") }
     if cap == .plainHTTP { throw Problem("检测到该端口是普通 HTTP 服务（非代理），已拒绝添加") }
+    if cap == .indeterminate { throw Problem("该端口协议不确定，未能证实为可用代理，已拒绝添加") }
     if cap == .authRequired { throw Problem("检测到该端口需要认证，暂不支持无密调用") }
     let own = owner(of: port)
     if own.status == "conflict" { throw Problem("检测到该端口存在多个监听进程冲突，已拒绝添加") }

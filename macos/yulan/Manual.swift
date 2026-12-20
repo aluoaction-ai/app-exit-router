@@ -75,24 +75,36 @@ extension Session {
     live && !pendingFirst && !starting && !installing && !damaged && !switching
       && plan != nil && engine.relay.flowing && engine.child?.isRunning == true
   }
+  var mayRecoverDirectOrBlocked: Bool {
+    live && !pendingFirst && !starting && !installing && !damaged && !switching
+      && plan != nil && engine.relay.ready && engine.child?.isRunning == true
+  }
   func liveChange(_ path: String, _ body: [String:String]) throws {
-    guard maySwitch, !hotBusy, let id = body["group"] ?? body["id"],
+    guard let id = body["group"] ?? body["id"],
       let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("请等待线路就绪") }
     if path == "/api/route-lines", body["action"] == "set_bypass" {
       guard ["0","1"].contains(body["bypass_direct"] ?? ""), takeover.pending else {
         throw Problem("请先接管系统代理")
       }
       let value = body["bypass_direct"] == "1"
+      guard !hotBusy else { throw Problem("正在切换节点，请稍候") }
       if value == directGroups.contains(i) { return }
       let stamp = epoch
       if value {
+        guard maySwitch || (mayRecoverDirectOrBlocked && !directGroups.isEmpty) else {
+          throw Problem("请等待线路就绪")
+        }
         guard !blockedGroups.contains(i), !engine.relay.isBlocked(i) else {
           throw Problem("本组因出口异常已阻断，不能切换为直连")
         }
-        guard ask("断开" + labels[i] + "的代理？", "将使用本机原网络，可能暴露真实公网 IP。" + (i == 2 ? "未单独分流的应用也会直连。" : "") + "仅本次接管有效。")
+        guard confirmPrompt("断开" + labels[i] + "的代理？", "将使用本机原网络，可能暴露真实公网 IP。" + (i == 2 ? "未单独分流的应用也会直连。" : "") + "仅本次接管有效。")
         else { throw Problem("已取消，仍使用固定节点") }
-        guard stamp == epoch, maySwitch || !directGroups.isEmpty, !hotBusy else { throw Problem("网络状态已改变") }
-        try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
+        guard stamp == epoch, maySwitch || (mayRecoverDirectOrBlocked && !directGroups.isEmpty), !hotBusy else {
+          throw Problem("网络状态已改变")
+        }
+        if !(isolatedTestMode && testSkipEnvCheck) {
+          try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
+        }
         try engine.relay.setDirect(true, line: i)
         invalidateGroup(i)
         directGroups.insert(i)
@@ -105,11 +117,13 @@ extension Session {
         log(labels[i] + " · 已手动直连（存在真实 IP 暴露风险）")
         return
       } else {
-        // Reconnecting from direct (even >90s later) goes through atomic internal re-probe & lease renewal.
+        // Reconnecting from direct works even when ALL groups are direct/blocked/expired (never gated on relay.flowing!).
+        guard mayRecoverDirectOrBlocked else { throw Problem("入口未就绪，请重新接管") }
         try recoverBlockedGroup(i)
         return
       }
     }
+    guard maySwitch, !hotBusy else { throw Problem("请等待线路就绪") }
     if path == "/api/clear-stall" {
       startError = nil
       let n = engine.relay.clear(line:i)
@@ -142,7 +156,8 @@ extension Session {
     let stamp = epoch
     let startGen = groupGenerations[i]
     let startRev = baselineRevision
-    hotBusy = true
+    let switchID = UUID()
+    hotSwitchID = switchID
     startError = nil
     log("正在隔离核验新节点 · 现有连接保持不变")
     DispatchQueue.global(qos:.userInitiated).async {
@@ -151,7 +166,11 @@ extension Session {
         try checkEnvironment(previewCore, owned: own, allowLocalOnly: !own)
         var endpoint = raw
         if !Observation.publicEndpoint(host) {
-          endpoint["server"] = try Observation.upstreamIPv4(host)
+          do {
+            endpoint["server"] = try Observation.upstreamIPv4(host)
+          } catch {
+            throw Problem("节点域名无法解析（当前依赖外部 Clash DNS 接口；稳定器运行不受影响，请改用 IP 节点或等待独立 DNS）")
+          }
         }
         var pins = Array(repeating:blocked,count:3)
         pins[i] = name
@@ -162,7 +181,10 @@ extension Session {
         return (candidate,sample)
       }
       DispatchQueue.main.async {
-        guard stamp == self.epoch, self.groupGenerations[i] == startGen, self.hotBusy else { spare.stop(); return }
+        guard stamp == self.epoch, self.groupGenerations[i] == startGen, self.hotSwitchID == switchID else {
+          self.finishHotSwitch(id: switchID, spare: spare, error: nil)
+          return
+        }
         do {
           let (candidate,sample) = try result.get()
           guard self.maySwitch, self.baselineRevision == startRev else { throw Problem("原线路状态已变化") }
@@ -172,14 +194,23 @@ extension Session {
               name + "\n新 IPv4 · " + sample.display + "\n确认后替换本组基准并断开本组旧连接。")
             else { throw Problem("已取消切换") }
           }
-          guard stamp == self.epoch, self.groupGenerations[i] == startGen, self.baselineRevision == startRev, self.maySwitch else { spare.stop(); return }
+          guard stamp == self.epoch, self.groupGenerations[i] == startGen,
+                self.baselineRevision == startRev, self.maySwitch,
+                self.hotSwitchID == switchID else {
+            self.finishHotSwitch(id: switchID, spare: spare, error: Problem("切换期间状态已变化"))
+            return
+          }
           DispatchQueue.global(qos:.userInitiated).async {
             let confirmed = try? probe(candidate,[id])[id]
             DispatchQueue.main.async {
-              guard stamp == self.epoch, self.groupGenerations[i] == startGen else { spare.stop(); return }
+              guard stamp == self.epoch, self.groupGenerations[i] == startGen,
+                    self.hotSwitchID == switchID else {
+                self.finishHotSwitch(id: switchID, spare: spare, error: nil)
+                return
+              }
               do {
                 guard confirmed == sample, self.maySwitch, spare.child?.isRunning == true,
-                  self.takeover.pending == own, self.hotBusy, self.baselineRevision == startRev,
+                  self.takeover.pending == own, self.baselineRevision == startRev,
                   let original = self.nodes[name], try Binding(name,original) == binding
                 else { throw Problem("复核不一致或入口已关闭") }
                 try checkEnvironment(previewCore, verifySignature: false, owned: own, allowLocalOnly: !own)
@@ -205,7 +236,7 @@ extension Session {
                 if baselineChanged { self.baselineRevision += 1 }
                 guard self.engine.relay.restoreProtectedLine(i, leaseSeconds: 90) else {
                   self.blockLine(i, reason: "切换后租约建立失败，已阻断本组", errorCode: .leaseExpired)
-                  self.hotBusy = false
+                  self.finishHotSwitch(id: switchID, spare: nil, error: nil)
                   if let retired { DispatchQueue.global().async { retired.0.stop() } }
                   return
                 }
@@ -220,7 +251,7 @@ extension Session {
                 self.groupLastVerified[i] = Date()
                 self.updated = Date()
                 self.measured[id] = sample
-                self.hotBusy = false
+                self.finishHotSwitch(id: switchID, spare: nil, error: nil)
                 let activeState: AuditState = self.takeover.pending ? .owned : .localActive
                 self.audit.record(
                   source: .uiButton, action: .presetSave,
@@ -228,21 +259,25 @@ extension Session {
                 self.log(labels[i] + " · 已切换并锁定新 IPv4，仅本组重连")
                 self.verifyLivePerGroup(targets: [i])
                 if let retired { DispatchQueue.global().async { retired.0.stop() } }
-              } catch { self.cancelSwitch(error, spare) }
+              } catch { self.finishHotSwitch(id: switchID, spare: spare, error: error) }
             }
           }
         } catch {
-          if stamp == self.epoch { self.cancelSwitch(error, spare) } else { spare.stop() }
+          self.finishHotSwitch(id: switchID, spare: stamp == self.epoch ? spare : spare, error: stamp == self.epoch ? error : nil)
         }
       }
     }
   }
-  private func cancelSwitch(_ error: Error,_ spare: Engine) {
-    hotBusy = false
-    let message = ((error as? Problem)?.errorDescription ?? "切换失败") + " · 原节点未更换"
-    startError = message
-    log(message)
-    DispatchQueue.global().async { spare.stop() }
+  func finishHotSwitch(id: UUID, spare: Engine?, error: Error?) {
+    if hotSwitchID == id {
+      hotSwitchID = nil
+      if let error {
+        let message = ((error as? Problem)?.errorDescription ?? "切换失败") + " · 原节点未更换"
+        startError = message
+        log(message)
+      }
+    }
+    if let spare { DispatchQueue.global().async { spare.stop() } }
   }
 }
 

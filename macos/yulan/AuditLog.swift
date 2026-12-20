@@ -181,51 +181,75 @@ final class AuditLog {
   }
 
   private func writeLineLocked(_ line: Data) {
-    do {
-      if dir.resolvingSymlinksInPath().path != dir.path && fm.fileExists(atPath: dir.path) {
-        return
-      }
-      try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      var dst = stat()
-      guard lstat(dir.path, &dst) == 0,
-        (dst.st_mode & S_IFMT) == S_IFDIR,
-        dst.st_uid == getuid()
-      else { return }
-      var fst = stat()
-      if lstat(file.path, &fst) == 0 {
-        guard (fst.st_mode & S_IFMT) == S_IFREG, fst.st_uid == getuid() else { return }
-        if Int(fst.st_size) + line.count > maxBytes {
-          var rst = stat()
-          if lstat(rotated.path, &rst) == 0, (rst.st_mode & S_IFMT) != S_IFREG {
-            return
-          }
-          _ = try? fm.removeItem(at: rotated)
-          if (try? fm.moveItem(at: file, to: rotated)) == nil {
-            // Rotation failed: stop appending unboundedly without crashing fail-closed proxy.
-            return
-          }
+    // Use dir_fd + O_DIRECTORY | O_NOFOLLOW traversal, verify 0700/0600, UID, st_nlink == 1, and fchmod return.
+    // Normalize macOS system root aliases (/var -> /private/var, /tmp -> /private/tmp) only;
+    // every user/app path component is strictly traversed with O_DIRECTORY | O_NOFOLLOW.
+    let rawPath = dir.path
+    guard rawPath.hasPrefix("/") else { return }
+    let path: String
+    if rawPath.hasPrefix("/var/") {
+      path = "/private" + rawPath
+    } else if rawPath.hasPrefix("/tmp/") {
+      path = "/private" + rawPath
+    } else {
+      path = rawPath
+    }
+    let dFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW
+    var dfd = open("/", dFlags)
+    guard dfd >= 0 else { return }
+    defer { close(dfd) }
+    let components = URL(fileURLWithPath: path).pathComponents.filter { $0 != "/" && $0 != "." }
+    if components.contains("..") { return }
+    for (idx, comp) in components.enumerated() {
+      var nxt = openat(dfd, comp, dFlags)
+      if nxt < 0 && idx == components.count - 1 && errno == ENOENT {
+        if mkdirat(dfd, comp, 0o700) == 0 {
+          nxt = openat(dfd, comp, dFlags)
         }
       }
-      let fd = open(file.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
-      guard fd >= 0 else { return }
-      defer { close(fd) }
-      var openSt = stat()
-      guard fstat(fd, &openSt) == 0,
-        (openSt.st_mode & S_IFMT) == S_IFREG,
-        openSt.st_uid == getuid()
-      else { return }
-      _ = fchmod(fd, 0o600)
-      line.withUnsafeBytes { raw in
-        guard let base = raw.baseAddress else { return }
-        var written = 0
-        while written < raw.count {
-          let n = write(fd, base.advanced(by: written), raw.count - written)
-          if n <= 0 { break }
-          written += n
+      if nxt < 0 { return }
+      close(dfd)
+      dfd = nxt
+    }
+    var dst = stat()
+    guard fstat(dfd, &dst) == 0,
+      (dst.st_mode & S_IFMT) == S_IFDIR,
+      dst.st_uid == getuid()
+    else { return }
+    if (dst.st_mode & 0o077) != 0 {
+      guard fchmod(dfd, 0o700) == 0 else { return }
+    }
+    var fst = stat()
+    if fstatat(dfd, "events.jsonl", &fst, AT_SYMLINK_NOFOLLOW) == 0 {
+      guard (fst.st_mode & S_IFMT) == S_IFREG, fst.st_uid == getuid(), fst.st_nlink == 1 else { return }
+      if Int(fst.st_size) + line.count > maxBytes {
+        var rst = stat()
+        if fstatat(dfd, "events.jsonl.1", &rst, AT_SYMLINK_NOFOLLOW) == 0 {
+          guard (rst.st_mode & S_IFMT) == S_IFREG, rst.st_uid == getuid(), rst.st_nlink == 1 else { return }
+          guard unlinkat(dfd, "events.jsonl.1", 0) == 0 else { return }
         }
+        guard renameat(dfd, "events.jsonl", dfd, "events.jsonl.1") == 0 else { return }
+        _ = fsync(dfd)
       }
-    } catch {
-      // Audit logging must never disrupt fail-closed proxy operations.
+    }
+    let fd = openat(dfd, "events.jsonl", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var openSt = stat()
+    guard fstat(fd, &openSt) == 0,
+      (openSt.st_mode & S_IFMT) == S_IFREG,
+      openSt.st_uid == getuid(),
+      openSt.st_nlink == 1,
+      fchmod(fd, 0o600) == 0
+    else { return }
+    line.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      var written = 0
+      while written < raw.count {
+        let n = write(fd, base.advanced(by: written), raw.count - written)
+        if n <= 0 { break }
+        written += n
+      }
     }
   }
 }

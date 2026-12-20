@@ -11,6 +11,8 @@ final class Relay {
     private var server: NWListener?
     private var clients = [UUID: [NWConnection]]()
     private var active = false
+    private var globallySuspended = false
+    private var listenerID = UUID()
     private var routes = [Int: (port: Int, secret: String)]()
     private var lines = [UUID: Int]()
     private var clientVersions = [UUID: UInt64]()
@@ -24,9 +26,25 @@ final class Relay {
     private var generation = UUID()
     private var started = Set<UUID>(), ended = Set<UUID>()
 
-    // Callbacks invoked on main queue for reliable Relay -> Session sync.
-    var onLineExpired: ((Int) -> Void)?
-    var onListenerFailed: (() -> Void)?
+    // Callbacks carry exact identity/generation tuples so stale events can never pollute a new line or listener.
+    var onLineExpired: ((UUID, Int, UInt64, UUID) -> Void)?
+    var onListenerFailed: ((UUID) -> Void)?
+
+    var currentListenerID: UUID { queue.sync { listenerID } }
+    var isSuspended: Bool { queue.sync { globallySuspended } }
+
+    func lineLeaseGeneration(_ line: Int) -> UUID? {
+        queue.sync { lineGenerations[line] }
+    }
+
+    func lineRemainingSeconds(_ line: Int) -> Int {
+        queue.sync {
+            guard active, !globallySuspended, !blockedLines.contains(line), !manualDirect.contains(line) else { return 0 }
+            guard let dl = lineDeadlines[line] else { return perLineMode ? 0 : (deadline.map { max(0, Int(ContinuousClock.now.duration(to: $0).components.seconds)) } ?? 0) }
+            let rem = ContinuousClock.now.duration(to: dl).components.seconds
+            return Int(max(0, rem))
+        }
+    }
 
     private func bumpVersionLocked(_ line: Int) {
         lineRouteVersions[line] = (lineRouteVersions[line] ?? 0) &+ 1
@@ -46,7 +64,7 @@ final class Relay {
 
     func isExpired(_ line: Int) -> Bool {
         queue.sync {
-            guard active, perLineMode, (0..<3).contains(line), !manualDirect.contains(line) else { return false }
+            guard active, !globallySuspended, perLineMode, (0..<3).contains(line), !manualDirect.contains(line) else { return false }
             guard let dl = lineDeadlines[line] else { return true }
             return ContinuousClock.now >= dl
         }
@@ -54,7 +72,7 @@ final class Relay {
 
     func expiredLines(_ enabledIndices: [Int]) -> Set<Int> {
         queue.sync {
-            guard active, perLineMode else { return [] }
+            guard active, !globallySuspended, perLineMode else { return [] }
             var out = Set<Int>()
             let now = ContinuousClock.now
             for line in enabledIndices where (0..<3).contains(line) {
@@ -77,6 +95,7 @@ final class Relay {
             guard (0..<3).contains(line) else { return 0 }
             if value {
                 blockedLines.insert(line)
+                manualDirect.remove(line)
                 lineDeadlines.removeValue(forKey: line)
                 lineGenerations.removeValue(forKey: line)
                 bumpVersionLocked(line)
@@ -92,10 +111,11 @@ final class Relay {
     // Atomically recover a line to its protected proxy route:
     // clears manualDirect AND blockedLines, bumps route version, drops old connections,
     // and installs a fresh monotonic lease in one queue-serialized transaction.
+    // Never bypasses globallySuspended.
     @discardableResult
     func restoreProtectedLine(_ line: Int, leaseSeconds: Int) -> Bool {
         queue.sync {
-            guard active, (0..<3).contains(line), routes[line] != nil, leaseSeconds > 0 else { return false }
+            guard active, !globallySuspended, (0..<3).contains(line), routes[line] != nil, leaseSeconds > 0 else { return false }
             perLineMode = true
             manualDirect.remove(line)
             blockedLines.remove(line)
@@ -116,8 +136,10 @@ final class Relay {
         }
         let stamp = UUID()
         lineGenerations[line] = stamp
+        let myListener = listenerID
+        let myRouteVersion = lineRouteVersions[line] ?? 0
         queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
-            guard let self, self.lineGenerations[line] == stamp else { return }
+            guard let self, self.listenerID == myListener, self.lineGenerations[line] == stamp else { return }
             self.lineDeadlines.removeValue(forKey: line)
             self.lineGenerations.removeValue(forKey: line)
             self.bumpVersionLocked(line)
@@ -127,16 +149,22 @@ final class Relay {
                 self.deadline = .now
             }
             if let cb {
-                DispatchQueue.main.async { cb(line) }
+                DispatchQueue.main.async { cb(myListener, line, myRouteVersion, stamp) }
             }
         }
     }
 
-    func renewLine(_ line: Int, for seconds: Int) -> Bool {
+    // Only renews an ALREADY active, non-expired, non-suspended lease.
+    // Naturally expired lines require explicit restoreProtectedLine() after re-verification.
+    func renewLine(_ line: Int, for seconds: Int, expectedLeaseGen: UUID? = nil) -> Bool {
         queue.sync {
-            guard active, (0..<3).contains(line), routes[line] != nil,
+            guard active, !globallySuspended, (0..<3).contains(line), routes[line] != nil,
                   !blockedLines.contains(line), !manualDirect.contains(line), seconds > 0
             else { return false }
+            if perLineMode {
+                guard let dl = lineDeadlines[line], ContinuousClock.now < dl else { return false }
+            }
+            if let expectedLeaseGen, lineGenerations[line] != expectedLeaseGen { return false }
             perLineMode = true
             scheduleLineLeaseLocked(line, seconds: seconds)
             return true
@@ -148,7 +176,7 @@ final class Relay {
     }
 
     private func lineAllowedLocked(_ line: Int) -> Bool {
-        guard active, !blockedLines.contains(line) else { return false }
+        guard active, !globallySuspended, !blockedLines.contains(line) else { return false }
         if manualDirect.contains(line) {
             return routes[3] != nil
         }
@@ -159,9 +187,10 @@ final class Relay {
         return permitted
     }
 
-    func handshakeAllowedOnQueue(_ id: UUID, line: Int, routeVersion: UInt64) -> Bool {
+    func handshakeAllowedOnQueue(_ id: UUID, listenerID: UUID, line: Int, routeVersion: UInt64) -> Bool {
         func check() -> Bool {
-            guard active, clients[id] != nil, clientVersions[id] == routeVersion,
+            guard active, !globallySuspended, self.listenerID == listenerID,
+                  clients[id] != nil, clientVersions[id] == routeVersion,
                   lineRouteVersions[line] == routeVersion, lineAllowedLocked(line)
             else { return false }
             return true
@@ -171,7 +200,7 @@ final class Relay {
 
     func setDirect(_ value: Bool, line: Int) throws {
         try queue.sync {
-            guard active, (0..<3).contains(line), routes[3] != nil, routes[line] != nil else {
+            guard active, !globallySuspended, (0..<3).contains(line), routes[3] != nil, routes[line] != nil else {
                 throw Problem("本机入口不可用")
             }
             guard !blockedLines.contains(line) else {
@@ -211,11 +240,11 @@ final class Relay {
         }
     }
 
-    private var permitted: Bool { active && (deadline.map { ContinuousClock.now < $0 } ?? true) }
+    private var permitted: Bool { active && !globallySuspended && (deadline.map { ContinuousClock.now < $0 } ?? true) }
 
     var flowing: Bool {
         queue.sync {
-            guard active else { return false }
+            guard active, !globallySuspended else { return false }
             if perLineMode {
                 let now = ContinuousClock.now
                 return lineDeadlines.contains {
@@ -228,9 +257,12 @@ final class Relay {
 
     var count: Int { queue.sync { clients.count } }
 
+    // Global suspend strictly outranks manualDirect, domestic exceptions, and all protected leases.
     private func closeGate() {
+        globallySuspended = true
         deadline = .now
         perLineMode = true
+        manualDirect.removeAll()
         lineDeadlines.removeAll()
         lineGenerations.removeAll()
         for line in 0..<3 { bumpVersionLocked(line) }
@@ -241,10 +273,11 @@ final class Relay {
 
     func renew(for seconds: Int, initial: Bool) -> Bool {
         queue.sync {
-            guard active, seconds > 0, initial || permitted else { closeGate(); return false }
+            guard active, seconds > 0, initial || (!globallySuspended && permitted) else { closeGate(); return false }
             let next = ContinuousClock.now.advanced(by: .seconds(seconds))
             deadline = next
             if initial {
+                globallySuspended = false
                 perLineMode = true
                 lineDeadlines.removeAll()
                 lineGenerations.removeAll()
@@ -254,8 +287,9 @@ final class Relay {
             }
             let stamp = UUID()
             generation = stamp
+            let myListener = listenerID
             queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
-                guard let self, self.generation == stamp else { return }
+                guard let self, self.listenerID == myListener, self.generation == stamp else { return }
                 let now = ContinuousClock.now
                 if !self.lineDeadlines.values.contains(where: { now < $0 }) {
                     self.deadline = .now
@@ -273,7 +307,10 @@ final class Relay {
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(port))!)
         let listener = try NWListener(using: params)
         let done = DispatchSemaphore(value: 0)
+        let myListener = UUID()
         queue.sync {
+            listenerID = myListener
+            globallySuspended = false
             server = listener
             routes = Dictionary(uniqueKeysWithValues: targets.enumerated().map { ($0.offset, ($0.element, password)) })
             generation = UUID()
@@ -286,7 +323,7 @@ final class Relay {
             deadline = guarded ? .now : nil
         }
         listener.stateUpdateHandler = { [weak self, weak listener] state in
-            guard let self, self.server === listener else { return }
+            guard let self, self.server === listener, self.listenerID == myListener else { return }
             switch state {
             case .ready:
                 self.active = true
@@ -296,7 +333,7 @@ final class Relay {
                 self.active = false
                 done.signal()
                 if wasActive, let cb = self.onListenerFailed {
-                    DispatchQueue.main.async { cb() }
+                    DispatchQueue.main.async { cb(myListener) }
                 }
             case .cancelled:
                 self.active = false
@@ -306,7 +343,8 @@ final class Relay {
             }
         }
         listener.newConnectionHandler = { [weak self, weak listener] client in
-            guard let self, self.server === listener, self.active,
+            guard let self, self.server === listener, self.listenerID == myListener,
+                  self.active, !self.globallySuspended,
                   self.permitted || !self.manualDirect.isEmpty,
                   self.clients.count < 256,
                   case .hostPort(_, let remote) = client.endpoint else {
@@ -324,8 +362,8 @@ final class Relay {
                 let ok = pid > 0
                 let line = resolvedLine(String(cString: path), pid, names, bypass)
                 self?.queue.async { [weak self] in
-                    guard let self, self.clients[id] != nil else { return }
-                    guard ok, self.lineAllowedLocked(line),
+                    guard let self, self.listenerID == myListener, self.clients[id] != nil else { return }
+                    guard ok, !self.globallySuspended, self.lineAllowedLocked(line),
                           let route = self.routes[self.manualDirect.contains(line) ? 3 : line]
                     else { self.finish(id); return }
                     let rVer = self.lineRouteVersions[line] ?? 0
@@ -343,7 +381,7 @@ final class Relay {
                         }
                         c.start(queue: self.queue)
                     }
-                    self.handshake(id, client, dest, route.secret, line: line, routeVersion: rVer)
+                    self.handshake(id, client, dest, route.secret, listenerID: myListener, line: line, routeVersion: rVer)
                 }
             }
         }
@@ -410,6 +448,8 @@ final class Relay {
 
     func stop() {
         queue.sync {
+            listenerID = UUID()
+            globallySuspended = true
             generation = UUID()
             perLineMode = false
             lineGenerations.removeAll()

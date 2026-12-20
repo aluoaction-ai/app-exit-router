@@ -244,6 +244,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
             "launch_agent_updated": p.launchAgentUpdated,
           ]
         }
+        let pLabel: String = offeredContext?.proxy.sourceLabel ?? ""
+        let pScheme: String = offeredContext?.proxy.scheme.uppercased() ?? ""
         replyHandler([
           "ok": true,
           "phase": pending != nil ? (pending?["phase"] ?? updatePhase.rawValue) : updatePhase.rawValue,
@@ -251,8 +253,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           "has_offer": offered != nil,
           "offer_version": offered?.version ?? "",
           "offer_prerelease": offered?.prerelease ?? false,
-          "proxy_label": offeredContext.map { $0.proxy.sourceLabel } ?? "",
-          "proxy_scheme": offeredContext.map { $0.proxy.scheme.uppercased() } ?? "",
+          "proxy_label": pLabel,
+          "proxy_scheme": pScheme,
           "pending_update": pending ?? NSNull(),
         ], nil)
         return
@@ -282,8 +284,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           else {
             throw Problem("请先点击「重试检查」确认可用更新与受保护代理入口")
           }
-          if let pending = MacUpdate.loadPending(in: session.directory), pending.needsSwitch {
-            throw Problem("已有待切换版本 v\(pending.version)，请先切换或撤销后再安装")
+          if let pending = MacUpdate.loadPending(in: session.directory), pending.blocksNewInstall {
+            throw Problem(pending.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止启动新更新，请先手动核查恢复状态" : "已有待切换版本 v\(pending.version)，请先切换或撤销后再安装")
           }
           try session.validateUpdateTransport(oldCtx)
           ctx = oldCtx
@@ -300,6 +302,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
         updateRequestSeq &+= 1
         let mySeq = updateRequestSeq
+        let cancelToken = UpdateCancellationToken()
+        session.activeUpdateCancel?.cancel("已发起新的更新任务")
+        session.activeUpdateCancel = cancelToken
         downloading = true
         let stateDir = session.directory
         let effectiveAllowPreview = release ? allowPreview : offeredAllowPreview
@@ -312,7 +317,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
                 try self.session.validateUpdateTransport(ctx)
               } catch { failure = error }
             }
-            if let failure { throw failure }
+            if let failure {
+              cancelToken.cancel((failure as? Problem)?.errorDescription ?? "受保护线路已变更")
+              throw failure
+            }
           }
           let result = Result { () throws -> (MacUpdate?, PendingUpdateRecord?) in
             if let item {
@@ -322,6 +330,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
                 stateDir: stateDir,
                 allowPreviewChannel: effectiveAllowPreview,
                 preflightCheck: preflight,
+                cancelToken: cancelToken,
                 ownerLookup: { self.session.currentOwner(of: $0) })
               return (nil, record)
             }
@@ -331,10 +340,14 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
               installedVersion: MacUpdate.current,
               allowPreviewChannel: effectiveAllowPreview,
               preflightCheck: preflight,
+              cancelToken: cancelToken,
               ownerLookup: { self.session.currentOwner(of: $0) })
             return (found, nil)
           }
           DispatchQueue.main.async {
+            if self.session.activeUpdateCancel === cancelToken {
+              self.session.activeUpdateCancel = nil
+            }
             if self.updateRequestSeq == mySeq { self.downloading = false }
             guard self.updateRequestSeq == mySeq else {
               replyHandler(["ok": false, "stale": true, "error": "已发起新的更新检查"], nil)
@@ -430,6 +443,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           replyHandler(["ok": true], nil)
           return
         }
+        let cancelToken = UpdateCancellationToken()
+        session.activeUpdateCancel?.cancel("已发起新的订阅读取")
+        session.activeUpdateCancel = cancelToken
         downloading = true
         DispatchQueue.global(qos: .utility).async {
           let preflight: () throws -> Void = {
@@ -438,16 +454,22 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
               do { try self.session.validateUpdateTransport(ctx) }
               catch { failure = error }
             }
-            if let failure { throw failure }
+            if let failure {
+              cancelToken.cancel((failure as? Problem)?.errorDescription ?? "代理状态已变更")
+              throw failure
+            }
           }
           let result = Result {
             try parseNodes(
               Online.fetch(
                 source, proxy: ctx.proxy, internalAuthPassword: ctx.internalAuthPassword,
-                preflightCheck: preflight),
+                preflightCheck: preflight, cancelToken: cancelToken),
               strict: true)
           }
           DispatchQueue.main.async {
+            if self.session.activeUpdateCancel === cancelToken {
+              self.session.activeUpdateCancel = nil
+            }
             self.downloading = false
             do {
               try self.session.applyCatalog(result.get(), i, source)
@@ -574,7 +596,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
             return {ok:false,json:async()=>({ok:false,phase:'failed',error:'代理端口 :7890 监听进程已更换，已中止操作（未回退直连）',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',can_retry:true,needs_recheck:true})};
           }
           if(exampleUpdateRollback){
-            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.6-preview.3',version:'1.10.6-preview.3',signed:true,available:false,prerelease:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6-preview.3',phase:'rollbackFailed',previous_version:'1.10.6-preview.2',launch_agent_updated:true}})};
+            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.6-preview.4',version:'1.10.6-preview.4',signed:true,available:false,prerelease:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6-preview.4',phase:'rollbackFailed',previous_version:'1.10.6-preview.3',launch_agent_updated:true}})};
           }
           return {ok:true,json:async()=>({ok:true,phase:'available',tag:'1.10.6',version:'1.10.6',signed:true,available:true,prerelease:false,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:null})};
         }
@@ -654,6 +676,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       if(mode==='failed')data.start_error='模拟线路握手失败';
       if(mode==='on'){
         data.active=true;data.owned=true;data.paused=false;data.clash_tun=false;
+        data.controller={kind:'stabilizer_owned',label:'稳定器已接管系统代理',port:17891,detail:'遵循系统代理的 TCP 经 127.0.0.1:17891 转发',external_conflict:false};
         data.route_lines.forEach(l=>{l.measured_country='JP';l.ok=true;});
       }
       return {ok:true,json:async()=>data};
@@ -796,6 +819,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         if(url!=='/api/status')return response;
         const data=await response.json();
         Object.assign(data,{active:true,owned:true,paused:true,all_inactive:true,clash_tun:false,watching:true,supervised:true,
+          controller:{kind:'stabilizer_owned',label:'稳定器已接管系统代理',port:17891,detail:'遵循系统代理的 TCP 经 127.0.0.1:17891 转发',external_conflict:false},
           blocked_groups:[0,1,2],expired_groups:[],reason:'警告 · 全部已启用组已阻断，等待人工复核恢复',port_alive:true});
         data.route_lines.forEach(l=>{
           const node=l.node.slice(0,4)+'日本 03 · 东京专线';
@@ -819,6 +843,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         const data=await response.json();
         if(exampleDark)data.settings.theme='dark';
         Object.assign(data,{active:true,owned:true,paused:false,clash_tun:false,watching:true,supervised:true,
+          controller:{kind:'stabilizer_owned',label:'稳定器已接管系统代理',port:17891,detail:'遵循系统代理的 TCP 经 127.0.0.1:17891 转发',external_conflict:false},
           blocked_groups:[1],reason:'警告 · 1 组已阻断，其余保持运行',port_alive:true});
         data.route_lines.forEach((l,i)=>{
           const node=l.node.slice(0,4)+'日本 03 · 东京专线';
@@ -847,6 +872,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         const data=await response.json();
         if(exampleDark)data.settings.theme='dark';
         Object.assign(data,{active:true,owned:true,paused:false,clash_tun:false,watching:true,supervised:true,
+          controller:{kind:'stabilizer_owned',label:'稳定器已接管系统代理',port:17891,detail:'遵循系统代理的 TCP 经 127.0.0.1:17891 转发',external_conflict:false},
           reason:'稳定器接管中 · 模拟数据',port_alive:true});
         data.route_lines.forEach(l=>{
           const node=l.node.slice(0,4)+'日本 03 · 东京专线';
@@ -1076,9 +1102,14 @@ if CommandLine.arguments.contains("--routes") {
 }
 if CommandLine.arguments.contains("--check-release") {
   do {
+    let allowPre = CommandLine.arguments.contains("--allow-preview") || (MacUpdate.isPreviewBuild && !CommandLine.arguments.contains("--stable-only"))
     let proxy = try Online.resolveProxy()
-    let release = try MacUpdate.latest(proxy: proxy)
-    print("macOS arm64", release.version, "available", release.available, "signed", release.signed, "proxy", proxy.scheme)
+    guard proxy.owner.isTrustworthyForAutoRollback else {
+      print("代理属主不可核实，已拒绝高安全更新检查")
+      exit(1)
+    }
+    let release = try MacUpdate.latest(proxy: proxy, allowPreviewChannel: allowPre)
+    print("macOS arm64", release.version, "available", release.isAvailable(allowPreviewChannel: allowPre), "signed", release.signed, "preview_channel", allowPre, "proxy", proxy.scheme)
     exit(0)
   } catch {
     print("官方版本不可用")

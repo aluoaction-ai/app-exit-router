@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -8,7 +9,9 @@ enum UpdatePhase: String, Codable, Equatable {
   case available = "available"
   case downloading = "downloading"
   case verifying = "verifying"
+  case preparing = "preparing"
   case staged = "staged"
+  case registering = "registering"
   case switchPending = "switchPending"
   case activating = "activating"
   case completed = "completed"
@@ -32,17 +35,26 @@ struct PendingUpdateRecord: Codable, Equatable {
   let previousProgramArguments: [String]?
   let previousPlistSHA256: String?
   let previousPlistBase64: String?
+  let newPlistSHA256: String?
   let launchAgentUpdated: Bool
   let installedAt: Int
 
   var needsSwitch: Bool {
     phase == UpdatePhase.switchPending.rawValue || phase == UpdatePhase.staged.rawValue
   }
+
+  var blocksNewInstall: Bool {
+    needsSwitch
+      || phase == UpdatePhase.rollbackFailed.rawValue
+      || phase == UpdatePhase.preparing.rawValue
+      || phase == UpdatePhase.registering.rawValue
+      || phase == UpdatePhase.rollingBack.rawValue
+  }
 }
 
 struct MacUpdate {
   static var current: String {
-    Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.6-preview.3"
+    Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.6-preview.4"
   }
   static var currentBuild: Int {
     Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
@@ -86,24 +98,38 @@ struct MacUpdate {
     return (nums, n)
   }
 
+  // Strict total order across ALL valid versions (stable > preview for same core).
+  // Eliminates order-dependent selection bugs in selectBest().
+  static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult? {
+    guard let a = parseVersion(lhs), let b = parseVersion(rhs) else { return nil }
+    if a.core != b.core {
+      return b.core.lexicographicallyPrecedes(a.core) ? .orderedDescending : .orderedAscending
+    }
+    switch (a.preview, b.preview) {
+    case (nil, nil): return .orderedSame
+    case (nil, .some): return .orderedDescending
+    case (.some, nil): return .orderedAscending
+    case (.some(let ap), .some(let bp)):
+      if ap == bp { return .orderedSame }
+      return ap > bp ? .orderedDescending : .orderedAscending
+    }
+  }
+
   static func isUpgrade(
     _ candidate: String,
     prerelease: Bool = false,
     over installed: String,
     allowPreviewChannel: Bool = false
   ) -> Bool {
-    guard let a = parseVersion(candidate), let b = parseVersion(installed) else { return false }
+    guard let a = parseVersion(candidate), let b = parseVersion(installed),
+      let ord = compareVersions(candidate, installed)
+    else { return false }
     if prerelease || a.preview != nil {
       // Stable builds NEVER upgrade or downgrade to preview builds.
       guard allowPreviewChannel, b.preview != nil else { return false }
-      if a.core != b.core { return b.core.lexicographicallyPrecedes(a.core) }
-      guard let ap = a.preview, let bp = b.preview else { return false }
-      return ap > bp
+      return ord == .orderedDescending
     }
-    // Candidate is stable.
-    if b.core.lexicographicallyPrecedes(a.core) { return true }
-    if a.core == b.core && b.preview != nil { return true }
-    return false
+    return ord == .orderedDescending
   }
 
   static func newer(_ lhs: String, than rhs: String) -> Bool {
@@ -163,8 +189,10 @@ struct MacUpdate {
         tag: tag, version: version, size: size, digest: digest, signed: signed, prerelease: isPre)
       if let best = result {
         if best.signed && !signed { continue }
-        if best.signed == signed && !isUpgrade(version, prerelease: isPre, over: best.version, allowPreviewChannel: allowPrerelease) {
-          continue
+        if best.signed == signed {
+          guard let ord = compareVersions(version, best.version), ord == .orderedDescending else {
+            continue
+          }
         }
       }
       result = value
@@ -180,11 +208,13 @@ struct MacUpdate {
     installedVersion: String = current,
     allowPreviewChannel: Bool = false,
     preflightCheck: (() throws -> Void)? = nil,
+    cancelToken: UpdateCancellationToken? = nil,
     ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
     fetchPage: ((Int, VerifiedProxy) throws -> Data)? = nil
   ) throws -> MacUpdate {
     var collected = [Node]()
     for page in 1...10 {
+      if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "更新检查已中止") }
       try preflightCheck?()
       try Online.verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
       let raw: Data
@@ -194,7 +224,8 @@ struct MacUpdate {
         let url = try Online.validate("https://api.github.com/repos/" + repo + "/releases?per_page=100&page=\(page)")
         raw = try Online.fetch(
           url, proxy: proxy, internalAuthPassword: internalAuthPassword,
-          allowOfficialHostsOnly: true, preflightCheck: preflightCheck, ownerLookup: ownerLookup)
+          allowOfficialHostsOnly: true, preflightCheck: preflightCheck,
+          cancelToken: cancelToken, ownerLookup: ownerLookup)
       }
       guard let items = try JSONSerialization.jsonObject(with: raw) as? [Node] else {
         throw Problem("发布列表格式无效或触发限流")
@@ -222,9 +253,11 @@ struct MacUpdate {
     internalAuthPassword: String? = nil,
     publicKeyBase64: String = MacUpdate.verifier,
     preflightCheck: (() throws -> Void)? = nil,
+    cancelToken: UpdateCancellationToken? = nil,
     ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
     fetchAsset: ((URL, VerifiedProxy) throws -> Data)? = nil
   ) throws -> Data {
+    if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
     try preflightCheck?()
     try Online.verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
     let sigURL = try Online.validate(url + ".sig")
@@ -233,65 +266,109 @@ struct MacUpdate {
     let archive: Data
     if let fetchAsset {
       sig = try fetchAsset(sigURL, proxy)
+      if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
       try preflightCheck?()
       try Online.verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
       archive = try fetchAsset(zipURL, proxy)
     } else {
       sig = try Online.fetch(
         sigURL, asset: true, proxy: proxy, internalAuthPassword: internalAuthPassword,
-        allowOfficialHostsOnly: true, preflightCheck: preflightCheck, ownerLookup: ownerLookup)
+        allowOfficialHostsOnly: true, preflightCheck: preflightCheck,
+        cancelToken: cancelToken, ownerLookup: ownerLookup)
+      if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
       try preflightCheck?()
       try Online.verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
       archive = try Online.fetch(
         zipURL, asset: true, proxy: proxy, internalAuthPassword: internalAuthPassword,
-        allowOfficialHostsOnly: true, preflightCheck: preflightCheck, ownerLookup: ownerLookup)
+        allowOfficialHostsOnly: true, preflightCheck: preflightCheck,
+        cancelToken: cancelToken, ownerLookup: ownerLookup)
     }
+    if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
     try preflightCheck?()
     try Online.verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
     try verify(archive, sig, publicKeyBase64: publicKeyBase64)
     return archive
   }
 
-  // Strictly validate ZIP entries before unpacking: reject traversal, duplicates, symlinks,
-  // unusual file types, extra top-level folders, and zip bombs.
+  // Structural ZIP validation via built-in python3 zipfile (no fragile column splitting).
+  // Rejects unrecognized/encrypted entries, symlinks, special files, traversal, NFC/case collisions, and zip bombs.
   static func validateZipEntries(zipPath: URL) throws {
-    let listing = try Resident.output("/usr/bin/unzip", ["-Z", "-l", zipPath.path])
-    let lines = listing.split(separator: "\n")
-    guard lines.count >= 3 else { throw Problem("Mac 包内容为空或损坏") }
-    var seen = Set<String>()
-    var totalUncompressed = 0
-    var entryCount = 0
-    for raw in lines {
-      let line = raw.trimmingCharacters(in: .whitespaces)
-      if line.isEmpty || line.hasPrefix("Archive:") || line.hasPrefix("Zip file size:")
-        || line.contains("bytes uncompressed") || line.contains("bytes compressed")
-      {
-        continue
+    let pyScript = #"""
+import stat, sys, unicodedata, zipfile
+zp, limit = sys.argv[1], int(sys.argv[2])
+try:
+    zf = zipfile.ZipFile(zp, "r")
+except Exception:
+    sys.stderr.write("bad zip\n"); sys.exit(2)
+with zf:
+    infos = zf.infolist()
+    if not infos or len(infos) >= 200:
+        sys.stderr.write("entry count invalid\n"); sys.exit(3)
+    seen = set()
+    total = 0
+    for info in infos:
+        name = info.filename
+        if info.flag_bits & 0x1:
+            sys.stderr.write("encrypted entry rejected\n"); sys.exit(4)
+        if not name.startswith("IPExitStabilizer.app/") or name.startswith("/") or "\\" in name:
+            sys.stderr.write("bad prefix or slash\n"); sys.exit(5)
+        if any(ord(c) < 32 or ord(c) == 127 for c in name):
+            sys.stderr.write("control char rejected\n"); sys.exit(6)
+        parts = name.split("/")
+        if any(p == ".." for p in parts):
+            sys.stderr.write("path traversal rejected\n"); sys.exit(7)
+        mode = (info.external_attr >> 16)
+        ftype = stat.S_IFMT(mode)
+        if ftype == stat.S_IFLNK:
+            sys.stderr.write("symlink rejected\n"); sys.exit(8)
+        if ftype not in (0, stat.S_IFREG, stat.S_IFDIR):
+            sys.stderr.write("special file rejected\n"); sys.exit(9)
+        norm = unicodedata.normalize("NFC", name.rstrip("/")).casefold()
+        if norm in seen:
+            sys.stderr.write("normalized duplicate rejected\n"); sys.exit(10)
+        seen.add(norm)
+        if info.file_size < 0:
+            sys.stderr.write("negative size rejected\n"); sys.exit(11)
+        total += info.file_size
+        if total > limit:
+            sys.stderr.write("uncompressed limit exceeded\n"); sys.exit(12)
+"""#
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    p.arguments = ["-c", pyScript, zipPath.path, String(maxUncompressedBytes)]
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else {
+      throw Problem("Mac 包结构校验失败（含异常条目、加密、符号链接、规范化重名或超限）")
+    }
+  }
+
+  private static func validateExtractedTree(at root: URL) throws {
+    let entries = try fm.contentsOfDirectory(atPath: root.path).filter { !$0.hasSuffix(".zip") }
+    guard entries == ["IPExitStabilizer.app"] else {
+      throw Problem("Mac 包解压顶层结构异常")
+    }
+    let app = root.appendingPathComponent("IPExitStabilizer.app")
+    var totalBytes = 0
+    var count = 0
+    guard let e = fm.enumerator(at: app, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey], options: []) else {
+      throw Problem("无法复核解压目录树")
+    }
+    for case let item as URL in e {
+      var st = stat()
+      guard lstat(item.path, &st) == 0 else { throw Problem("无法检查解压条目") }
+      let ft = st.st_mode & S_IFMT
+      guard ft == S_IFREG || ft == S_IFDIR else {
+        throw Problem("解压结果包含符号链接或非常规文件")
       }
-      // Example: -rwxr-xr-x  2.1 unx  1779232 bX   662586 defN 26-Dec-21 01:01 IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer
-      let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-      guard parts.count >= 10 else { continue }
-      let mode = String(parts[0])
-      guard mode.count == 10,
-        ["-", "d", "l", "b", "c", "p", "s"].contains(String(mode.prefix(1)))
-      else { continue }
-      guard let size = Int(parts[3]), size >= 0 else { throw Problem("ZIP 条目大小无效") }
-      let entryName = parts[9...].joined(separator: " ")
-      if mode.hasPrefix("l") { throw Problem("Mac 包禁止包含符号链接条目") }
-      guard mode.hasPrefix("-") || mode.hasPrefix("d") else {
-        throw Problem("Mac 包包含不支持的文件类型")
-      }
-      guard entryName.hasPrefix("IPExitStabilizer.app/"),
-        !entryName.contains(".."), !entryName.contains("\\"), !entryName.hasPrefix("/")
-      else { throw Problem("Mac 包内部应用结构异常（须为 IPExitStabilizer.app/）") }
-      guard seen.insert(entryName).inserted else { throw Problem("Mac 包存在重复条目") }
-      totalUncompressed += size
-      entryCount += 1
-      guard entryCount < 200, totalUncompressed <= maxUncompressedBytes else {
-        throw Problem("Mac 包条目数量或解压体积超出限制")
+      if ft == S_IFREG { totalBytes += Int(st.st_size) }
+      count += 1
+      guard count < 200, totalBytes <= maxUncompressedBytes else {
+        throw Problem("解压结果条目数或体积超出限制")
       }
     }
-    guard entryCount > 0 else { throw Problem("Mac 包未包含有效文件") }
   }
 
   func install(
@@ -302,16 +379,22 @@ struct MacUpdate {
     parentOverride: URL? = nil,
     plistTarget: URL = Resident.target,
     preflightCheck: (() throws -> Void)? = nil,
+    cancelToken: UpdateCancellationToken? = nil,
     ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
     registerFn: ((URL, URL) throws -> Void)? = nil
   ) throws -> PendingUpdateRecord {
     guard isAvailable(installedVersion: Self.current, allowPreviewChannel: allowPreviewChannel) else {
       throw Problem("没有可安装的新版或未开启预览版更新通道")
     }
+    if let existing = Self.loadPending(in: stateDir), existing.blocksNewInstall {
+      throw Problem(existing.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止启动新更新，请先处理恢复状态" : "已有待处理更新事务，请先完成或撤销")
+    }
     let parent = try parentOverride ?? Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
     let archive = try download(
       proxy: proxy, internalAuthPassword: internalAuthPassword,
-      preflightCheck: preflightCheck, ownerLookup: ownerLookup)
+      preflightCheck: preflightCheck, cancelToken: cancelToken, ownerLookup: ownerLookup)
+    if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止，未安装") }
+    try preflightCheck?()
     return try unpack(
       archive, in: parent, stateDir: stateDir, plistTarget: plistTarget, registerFn: registerFn)
   }
@@ -326,8 +409,12 @@ struct MacUpdate {
     currentVersionString: String = MacUpdate.current,
     previousAppPath: String? = Bundle.main.bundleURL.path,
     verifyCodesign: Bool = true,
-    registerFn: ((URL, URL) throws -> Void)? = nil
+    registerFn: ((URL, URL) throws -> Void)? = nil,
+    postRegisterHook: (() throws -> Void)? = nil
   ) throws -> PendingUpdateRecord {
+    if let existing = Self.loadPending(in: stateDir), existing.blocksNewInstall {
+      throw Problem(existing.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止叠加安装" : "已有未完成的更新事务")
+    }
     let dir = parent.appendingPathComponent(".router-" + UUID().uuidString)
     try fm.createDirectory(
       at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -336,6 +423,7 @@ struct MacUpdate {
     try archive.write(to: zip, options: .withoutOverwriting)
     try Self.validateZipEntries(zipPath: zip)
     _ = try Resident.output("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path])
+    try Self.validateExtractedTree(at: dir)
     let app = dir.appendingPathComponent("IPExitStabilizer.app")
     guard let bundle = Bundle(url: app), bundle.bundleIdentifier == expectedBundleID,
       bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version.split(separator: "-")[0].description,
@@ -360,8 +448,41 @@ struct MacUpdate {
     }
     let shouldRegister = previousPlist != nil && (registerFn != nil || Resident.registered)
     let txID = UUID().uuidString
-    try fm.moveItem(at: app, to: dest)
+    func makeRecord(phase: UpdatePhase, newSHA: String? = nil, updated: Bool = false) -> PendingUpdateRecord {
+      PendingUpdateRecord(
+        txID: txID, phase: phase.rawValue, version: version, build: nextBuild,
+        appPath: dest.path, installParent: parent.path, bundleID: expectedBundleID,
+        previousVersion: currentVersionString, previousAppPath: previousAppPath,
+        previousLaunchAgentLabel: previousInfo?["Label"] as? String,
+        previousProgramArguments: previousInfo?["ProgramArguments"] as? [String],
+        previousPlistSHA256: previousSHA,
+        previousPlistBase64: previousPlist?.base64EncodedString(),
+        newPlistSHA256: newSHA,
+        launchAgentUpdated: updated,
+        installedAt: Int(Date().timeIntervalSince1970))
+    }
+    // WAL step 1: persist preparing record BEFORE moving the new app bundle into installParent.
+    try Self.savePending(makeRecord(phase: .preparing), in: stateDir)
+    do {
+      try fm.moveItem(at: app, to: dest)
+    } catch {
+      try? fm.removeItem(at: Self.pendingFile(in: stateDir))
+      throw error
+    }
+    // WAL step 2: advance to registering / staged.
+    do {
+      try Self.savePending(makeRecord(phase: shouldRegister ? .registering : .staged), in: stateDir)
+    } catch {
+      var rbErrors = [String]()
+      do { try fm.removeItem(at: dest) } catch { rbErrors.append("新包清理失败") }
+      if rbErrors.isEmpty {
+        try? fm.removeItem(at: Self.pendingFile(in: stateDir))
+        throw Problem("事务记录更新失败，已完整清理新包")
+      }
+      throw Problem("事务记录更新失败且新包清理未完成")
+    }
     var didUpdatePlist = false
+    var newPlistSHA: String?
     if shouldRegister {
       do {
         if let registerFn {
@@ -370,9 +491,14 @@ struct MacUpdate {
           try Resident.register(dest, to: plistTarget)
         }
         didUpdatePlist = true
+        guard let written = Resident.readRegisteredData(at: plistTarget) else {
+          throw Problem("写后无法安全读取新守护配置")
+        }
+        newPlistSHA = SHA256.hash(data: written).map { String(format: "%02x", $0) }.joined()
+        try postRegisterHook?()
       } catch {
-        // Complete transactional rollback — do NOT swallow rollback failures silently!
         var rollbackErrors = [String]()
+        try? Self.savePending(makeRecord(phase: .rollingBack, newSHA: newPlistSHA, updated: didUpdatePlist), in: stateDir)
         if let previousPlist {
           do {
             try Resident.writePlistAtomically(previousPlist, to: plistTarget)
@@ -382,52 +508,37 @@ struct MacUpdate {
         }
         do { try fm.removeItem(at: dest) } catch { rollbackErrors.append("暂存新包清理失败") }
         if !rollbackErrors.isEmpty {
-          let failedRec = PendingUpdateRecord(
-            txID: txID, phase: UpdatePhase.rollbackFailed.rawValue, version: version,
-            build: nextBuild, appPath: dest.path, installParent: parent.path,
-            bundleID: expectedBundleID, previousVersion: currentVersionString,
-            previousAppPath: previousAppPath,
-            previousLaunchAgentLabel: previousInfo?["Label"] as? String,
-            previousProgramArguments: previousInfo?["ProgramArguments"] as? [String],
-            previousPlistSHA256: previousSHA,
-            previousPlistBase64: previousPlist?.base64EncodedString(),
-            launchAgentUpdated: false,
-            installedAt: Int(Date().timeIntervalSince1970))
-          try? Self.savePending(failedRec, in: stateDir)
+          do {
+            try Self.savePending(makeRecord(phase: .rollbackFailed, newSHA: newPlistSHA, updated: didUpdatePlist), in: stateDir)
+          } catch {
+            rollbackErrors.append("回滚失败标记落盘失败")
+          }
           throw Problem("守护切换失败且回滚未完成（\(rollbackErrors.joined(separator: "、"))），请保留现有应用并手动核查")
         }
+        try? fm.removeItem(at: Self.pendingFile(in: stateDir))
         throw Problem("登录守护切换失败，已完整回滚原守护与安装包")
       }
     }
-    let phase = shouldRegister ? UpdatePhase.switchPending.rawValue : UpdatePhase.staged.rawValue
-    let record = PendingUpdateRecord(
-      txID: txID,
-      phase: phase,
-      version: version,
-      build: nextBuild,
-      appPath: dest.path,
-      installParent: parent.path,
-      bundleID: expectedBundleID,
-      previousVersion: currentVersionString,
-      previousAppPath: previousAppPath,
-      previousLaunchAgentLabel: previousInfo?["Label"] as? String,
-      previousProgramArguments: previousInfo?["ProgramArguments"] as? [String],
-      previousPlistSHA256: previousSHA,
-      previousPlistBase64: previousPlist?.base64EncodedString(),
-      launchAgentUpdated: didUpdatePlist,
-      installedAt: Int(Date().timeIntervalSince1970))
+    let finalPhase: UpdatePhase = shouldRegister ? .switchPending : .staged
+    let record = makeRecord(phase: finalPhase, newSHA: newPlistSHA, updated: didUpdatePlist)
     do {
       try Self.savePending(record, in: stateDir)
     } catch {
       var rollbackErrors = [String]()
       if didUpdatePlist, let previousPlist {
-        do { try Resident.writePlistAtomically(previousPlist, to: plistTarget) }
-        catch { rollbackErrors.append("原守护恢复失败") }
+        do {
+          try Resident.writePlistAtomically(previousPlist, to: plistTarget)
+          if Resident.readRegisteredData(at: plistTarget) != previousPlist {
+            rollbackErrors.append("原守护复核失败")
+          }
+        } catch { rollbackErrors.append("原守护恢复失败") }
       }
       do { try fm.removeItem(at: dest) } catch { rollbackErrors.append("暂存新包清理失败") }
       if !rollbackErrors.isEmpty {
+        try? Self.savePending(makeRecord(phase: .rollbackFailed, newSHA: newPlistSHA, updated: didUpdatePlist), in: stateDir)
         throw Problem("无法保存待切换状态且回滚未完成（\(rollbackErrors.joined(separator: "、"))）")
       }
+      try? fm.removeItem(at: Self.pendingFile(in: stateDir))
       throw Problem("无法保存待切换状态，已完整回滚本次安装")
     }
     return record
@@ -493,13 +604,20 @@ struct MacUpdate {
   static func confirmActivatedIfCurrent(
     in stateDir: URL,
     runningVersion: String = current,
-    runningBuild: Int = currentBuild
-  ) -> Bool {
+    runningBuild: Int = currentBuild,
+    runningAppPath: String = Bundle.main.bundleURL.path,
+    verifyAppPath: Bool = true
+  ) throws -> Bool {
     guard let pending = loadPending(in: stateDir),
       pending.version == runningVersion,
       pending.build == runningBuild,
       pending.needsSwitch
     else { return false }
+    if verifyAppPath {
+      let curPath = URL(fileURLWithPath: runningAppPath).resolvingSymlinksInPath().path
+      let expPath = URL(fileURLWithPath: pending.appPath).resolvingSymlinksInPath().path
+      guard curPath == expPath else { return false }
+    }
     let completed = PendingUpdateRecord(
       txID: pending.txID, phase: UpdatePhase.completed.rawValue,
       version: pending.version, build: pending.build,
@@ -510,9 +628,10 @@ struct MacUpdate {
       previousProgramArguments: pending.previousProgramArguments,
       previousPlistSHA256: pending.previousPlistSHA256,
       previousPlistBase64: nil,
+      newPlistSHA256: pending.newPlistSHA256,
       launchAgentUpdated: pending.launchAgentUpdated,
       installedAt: Int(Date().timeIntervalSince1970))
-    try? savePending(completed, in: stateDir)
+    try savePending(completed, in: stateDir)
     return true
   }
 
@@ -528,9 +647,20 @@ struct MacUpdate {
       throw Problem("当前更新事务已完成或无法撤销")
     }
     if pending.launchAgentUpdated {
-      // Refuse overwriting if the user manually altered the LaunchAgent after this update.
-      if let currentApp = Resident.registeredAppPath(at: plistTarget), currentApp != pending.appPath {
-        throw Problem("检测到登录守护已被手动修改，已拒绝覆盖")
+      guard let currentPlistData = Resident.readRegisteredData(at: plistTarget) else {
+        throw Problem("登录守护配置缺失、损坏或为符号链接，已拒绝自动覆盖")
+      }
+      if let expectedNewSHA = pending.newPlistSHA256 {
+        let curSHA = SHA256.hash(data: currentPlistData).map { String(format: "%02x", $0) }.joined()
+        guard curSHA == expectedNewSHA else {
+          throw Problem("检测到登录守护内容（含参数）已被外部修改，已拒绝覆盖")
+        }
+      } else if let currentApp = Resident.registeredAppPath(at: plistTarget) {
+        guard currentApp == pending.appPath else {
+          throw Problem("检测到登录守护已被手动修改，已拒绝覆盖")
+        }
+      } else {
+        throw Problem("无法核实当前登录守护归属，已拒绝覆盖")
       }
       guard let b64 = pending.previousPlistBase64, let oldData = Data(base64Encoded: b64) else {
         throw Problem("缺少原守护配置备份，无法自动撤销")
@@ -550,9 +680,29 @@ struct MacUpdate {
         throw Problem("撤销后守护配置复核失败")
       }
     }
-    if removeStagedApp && pending.appPath.hasPrefix(pending.installParent + "/IPExitStabilizer-macOS-") {
-      if fm.fileExists(atPath: pending.appPath) {
-        try fm.removeItem(atPath: pending.appPath)
+    if removeStagedApp {
+      let targetURL = URL(fileURLWithPath: pending.appPath)
+      let parentURL = URL(fileURLWithPath: pending.installParent).resolvingSymlinksInPath()
+      let resolvedTarget = targetURL.resolvingSymlinksInPath()
+      let name = resolvedTarget.lastPathComponent
+      if resolvedTarget.deletingLastPathComponent().path == parentURL.path,
+        name.hasPrefix("IPExitStabilizer-macOS-"), name.hasSuffix(".app"),
+        fm.fileExists(atPath: targetURL.path)
+      {
+        var lst = stat()
+        guard lstat(targetURL.path, &lst) == 0, (lst.st_mode & S_IFMT) == S_IFDIR else {
+          throw Problem("待清理暂存包不是普通应用目录，已拒绝删除")
+        }
+        let running = NSWorkspace.shared.runningApplications.contains {
+          $0.bundleURL?.resolvingSymlinksInPath().path == resolvedTarget.path
+        }
+        guard !running else {
+          throw Problem("目标版本正在运行，已拒绝清理")
+        }
+        if let b = Bundle(url: targetURL), let bid = b.bundleIdentifier, bid != pending.bundleID {
+          throw Problem("待清理应用标识不符，已拒绝删除")
+        }
+        try fm.removeItem(at: targetURL)
       }
     }
     try fm.removeItem(at: pendingFile(in: stateDir))

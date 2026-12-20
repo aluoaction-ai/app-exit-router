@@ -1,8 +1,62 @@
 import AppKit
 import Foundation
 
+// Thread-safe cooperative + hard-kill cancellation token for in-flight update/online curl transfers.
+final class UpdateCancellationToken: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _cancelled = false
+  private var _reason: String?
+  private weak var activeProcess: Process?
+
+  var isCancelled: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return _cancelled
+  }
+
+  var reason: String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return _reason
+  }
+
+  func attach(_ process: Process) {
+    lock.lock()
+    let already = _cancelled
+    if !already { activeProcess = process }
+    lock.unlock()
+    if already { killProcess(process) }
+  }
+
+  func detach(_ process: Process) {
+    lock.lock()
+    if activeProcess === process { activeProcess = nil }
+    lock.unlock()
+  }
+
+  func cancel(_ why: String = "更新所用受保护线路已变化或阻断，已中止传输") {
+    lock.lock()
+    if _cancelled { lock.unlock(); return }
+    _cancelled = true
+    _reason = why
+    let proc = activeProcess
+    activeProcess = nil
+    lock.unlock()
+    if let proc { killProcess(proc) }
+  }
+
+  private func killProcess(_ p: Process) {
+    guard p.isRunning else { return }
+    p.terminate()
+    let pid = p.processIdentifier
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(250)) {
+      if pid > 1 && p.isRunning { kill(pid, SIGKILL) }
+    }
+  }
+}
+
 // Immutable snapshot locking an entire update or online-subscription operation
-// to ONE verified route/proxy, owner, node identity, and baseline revision.
+// to ONE verified route/proxy, internal+external owner, route version, node identity, and baseline revision.
 // Never falls back direct, never disables TLS, never switches VPN or group mid-flight.
 struct UpdateTransportContext: Equatable {
   let txID: String
@@ -10,8 +64,11 @@ struct UpdateTransportContext: Equatable {
   let sessionEpoch: UUID
   let lineIndex: Int?             // 2 for Browser when stabilizer is active
   let groupGeneration: UInt64
+  let lineRouteVersion: UInt64
   let proxy: VerifiedProxy
   let internalAuthPassword: String? // Passed via curl stdin --config - ONLY (never argv/logs)
+  let externalUpstreamPort: Int?
+  let externalUpstreamOwner: PortOwner?
   let nodeIdentity: String?
   let baselineRevision: Int
   let targetVersion: String?
@@ -80,7 +137,7 @@ enum Online {
     throw Problem("未确认可用的本机代理入口，请先开启代理或在「上游端口模式」选定端口（不会回退直连）")
   }
 
-  // Strictly rejects unknown-to-unknown silently claiming same owner for updates unless owner is verified_user.
+  // High-security operations (updates/online fetch) accept ONLY .verifiedSame (P0-04).
   static func verifyProxyUnchanged(_ proxy: VerifiedProxy, ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)) throws {
     guard listening(proxy.port) else {
       throw Problem("代理端口 :\(proxy.port) 已断开，已中止操作（未改用其他 VPN 或直连）")
@@ -90,10 +147,8 @@ enum Online {
     switch cmp {
     case .verifiedSame:
       return
-    case .unknownBoth:
-      // Root/unreadable proxy accepted at check time: keep allowed ONLY if still listening and unconflicted.
-      if now.status == "privileged_or_unknown" && now.listenerCount == 1 { return }
-      throw Problem("代理端口 :\(proxy.port) 监听状态异常，已中止操作")
+    case .unknownBoth, .lostVisibility:
+      throw Problem("代理端口 :\(proxy.port) 监听进程身份不可核实，已中止高安全操作（未回退直连）")
     case .multiListenerConflict:
       throw Problem("代理端口 :\(proxy.port) 出现多监听进程冲突，已中止操作")
     default:
@@ -113,6 +168,7 @@ enum Online {
     allowOfficialHostsOnly: Bool = false,
     redirectsRemaining: Int = 1,
     preflightCheck: (() throws -> Void)? = nil,
+    cancelToken: UpdateCancellationToken? = nil,
     ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)
   ) throws -> Data {
     let checked = try validate(url.absoluteString)
@@ -120,6 +176,9 @@ enum Online {
       guard isAllowedOfficialHost(checked.host ?? "") else {
         throw Problem("非官方更新域名，已拒绝")
       }
+    }
+    if cancelToken?.isCancelled == true {
+      throw Problem(cancelToken?.reason ?? "传输已中止")
     }
     let proxy = try pinnedProxy ?? resolveProxy()
     try preflightCheck?()
@@ -140,7 +199,11 @@ enum Online {
     p.standardOutput = output
     p.standardError = FileHandle.nullDevice
     try p.run()
-    defer { if p.isRunning { p.terminate() } }
+    cancelToken?.attach(p)
+    defer {
+      cancelToken?.detach(p)
+      if p.isRunning { p.terminate() }
+    }
     var cfgLines = "url = \"\(checked.absoluteString)\"\n"
     if let pw = internalAuthPassword, !pw.isEmpty, !pw.contains("\n"), !pw.contains("\"") {
       // Credentials are fed via stdin only — never visible in argv, logs, or error text.
@@ -149,11 +212,23 @@ enum Online {
     try input.fileHandleForWriting.write(contentsOf: Data(cfgLines.utf8))
     try input.fileHandleForWriting.close()
     var bytes = Data()
-    while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
+    while true {
+      if cancelToken?.isCancelled == true {
+        throw Problem(cancelToken?.reason ?? "传输已中止")
+      }
+      guard let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty else {
+        break
+      }
+      if cancelToken?.isCancelled == true {
+        throw Problem(cancelToken?.reason ?? "传输已中止")
+      }
       guard bytes.count + chunk.count <= limit + 512 else { throw Problem("响应超出限制") }
       bytes.append(chunk)
     }
     p.waitUntilExit()
+    if cancelToken?.isCancelled == true {
+      throw Problem(cancelToken?.reason ?? "传输已中止")
+    }
     if asset, p.terminationStatus == 0, bytes.suffix(3) == Data("302".utf8),
       redirectsRemaining > 0,
       checked.host == "github.com",
@@ -169,6 +244,7 @@ enum Online {
         allowOfficialHostsOnly: allowOfficialHostsOnly,
         redirectsRemaining: redirectsRemaining - 1,
         preflightCheck: preflightCheck,
+        cancelToken: cancelToken,
         ownerLookup: ownerLookup)
     }
     guard p.terminationStatus == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {

@@ -29,6 +29,7 @@ function installMacAdapter() {
     closeTun.hidden=true;
     closeTun.disabled=true;
     tunLabel.textContent=d.recovery?'待恢复':
+      ctrl.kind==='conflict'?ctrl.label:
       conflict?((d.clash_tun&&!d.owned?'Clash TUN 接管':ctrl.label)+' · 不会自动改动第三方 VPN，可改用「仅开启本地入口」'):
       d.operating_mode==='port'?'上游端口模式 · 不改第三方 VPN':
       d.owned&&!d.starting?'稳定器已接管系统代理':'';
@@ -46,7 +47,7 @@ function installMacAdapter() {
       d.clash_tun&&!d.owned?monitorText:
       error||d.external_alert||ctrl.label||'待核实');
     set('statusText',mainStatus);
-    el('statusDot').className='status-dot'+(progress?' paused':error||d.external_alert||d.all_inactive||d.blocked_groups?.length||d.expired_groups?.length?' err':d.active&&!d.paused?'':' paused');
+    el('statusDot').className='status-dot'+(progress?' paused':error||d.external_alert||ctrl.kind==='conflict'||d.all_inactive||d.blocked_groups?.length||d.expired_groups?.length?' err':d.active&&!d.paused?'':' paused');
     if(error||d.external_alert){
       el('healthAlert').className='health-alert warn show';
       set('healthAlertText',d.recovery?error:[error,d.external_alert].filter(Boolean).join(' · '));
@@ -106,6 +107,7 @@ function installMacAdapter() {
     .mac-update-kv dt {color:var(--text-3);margin:0}
     .mac-update-kv dd {margin:0;color:var(--text);overflow-wrap:anywhere}
     .mac-update-err {padding:9px 11px;border-radius:8px;border:1px solid var(--red,#dc2626);background:rgba(220,38,38,.08);color:var(--red,#dc2626);font-size:12.5px;overflow-wrap:anywhere}
+    .mac-pending-bar.err {border-color:var(--red,#dc2626);background:rgba(220,38,38,.10);color:var(--red,#dc2626)}
     .mac-update-ok {padding:9px 11px;border-radius:8px;border:1px solid var(--green,#16a34a);background:rgba(22,163,74,.08);color:var(--green,#15803d);font-size:12.5px;overflow-wrap:anywhere}
     .mac-update-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
     .mac-update-note {font-size:11.5px;color:var(--text-3);line-height:1.5}
@@ -208,6 +210,9 @@ function installMacAdapter() {
       card.append(err);
     }else if(state.phase==='installed'||state.phase==='rollbackFailed'){
       // Banner above fully describes the transaction state.
+    }else if(state.phase==='idle'){
+      const msg=document.createElement('div');msg.textContent='待检查更新，当前版本继续运行。';
+      card.append(msg);
     }else if(state.phase==='checked'){
       const msg=document.createElement('div');
       msg.className=state.available?'mac-update-ok':'';
@@ -234,12 +239,23 @@ function installMacAdapter() {
     }
     if(pending&&state.phase!=='downloading'&&state.phase!=='installing'){
       const undoBtn=button('撤销待切换',async()=>{
-        const r=await (await request('/api/update/rollback')).json();
-        if(r.cancelled){showToast('已取消撤销操作，保留待切换状态');return;}
-        if(!r.ok){showToast(r.error||'撤销失败');renderUpdateBox({...state,phase:'error',error:r.error||'撤销失败',pendingUpdate:pending});return;}
-        showToast('已撤销待切换更新，保留当前版本');
-        await refresh();
-        renderUpdateBox({phase:'checked',available:false,signed:false,pendingUpdate:null});
+        if(updateBusy)return;
+        updateBusy=true;
+        const seq=++updateClientSeq;
+        try{
+          const r=await (await request('/api/update/rollback')).json();
+          if(seq!==updateClientSeq)return;
+          if(r.cancelled){showToast('已取消撤销操作，保留待切换状态');return;}
+          if(!r.ok){showToast(r.error||'撤销失败');renderUpdateBox({...state,phase:'error',error:r.error||'撤销失败',pendingUpdate:pending});return;}
+          showToast('已撤销待切换更新，保留当前版本');
+          lastOfferedUpdate=null;
+          await refresh();
+          renderUpdateBox({phase:'idle',available:false,signed:false,pendingUpdate:null});
+        }catch{
+          if(seq===updateClientSeq)renderUpdateBox({...state,phase:'error',error:'无法连接本地守护服务，撤销未确认',pendingUpdate:pending});
+        }finally{
+          if(seq===updateClientSeq)updateBusy=false;
+        }
       });
       undoBtn.id='updateRollbackBtn';
       actions.append(undoBtn);
@@ -313,7 +329,7 @@ function installMacAdapter() {
     try{
       const st=await (await request('/api/update/status')).json();
       if(st.ok&&st.downloading){
-        renderUpdateBox({phase:'downloading',tag:st.offer_version,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme,pendingUpdate:st.pending_update});
+        renderUpdateBox({phase:st.phase==='checking'?'checking':'downloading',tag:st.offer_version,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme,pendingUpdate:st.pending_update});
         return;
       }
       if(st.ok&&st.pending_update){
@@ -706,7 +722,13 @@ function installMacAdapter() {
     legacyBar.hidden=!d.legacy_receipt;
     if(d.pending_update){
       pendingBar.hidden=false;
-      pendingText.textContent='已安装新版 v'+d.pending_update.version+'（待切换，当前运行 v'+d.version+'）。';
+      if(d.pending_update.phase==='rollbackFailed'){
+        pendingBar.className='mac-pending-bar err';
+        pendingText.textContent='更新回滚未完成（v'+d.pending_update.version+'），请保留现有应用并手动核查登录守护配置。';
+      }else{
+        pendingBar.className='mac-pending-bar';
+        pendingText.textContent='已安装新版 v'+d.pending_update.version+(d.pending_update.launch_agent_updated?'（待切换，当前运行 v'+d.version+'）。':'（已暂存，未开自启不会自动切换）。');
+      }
     }else{
       pendingBar.hidden=true;
     }

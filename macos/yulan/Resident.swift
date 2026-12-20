@@ -71,10 +71,24 @@ enum Resident {
     }
   }
   static func readRegisteredData(at destination: URL = target) -> Data? {
-    guard let attrs = try? fm.attributesOfItem(atPath: destination.path),
-      attrs[.type] as? FileAttributeType == .typeRegular
+    let fd = open(destination.path, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0,
+      (st.st_mode & S_IFMT) == S_IFREG,
+      st.st_uid == getuid(),
+      st.st_size > 0 && st.st_size <= 262_144
     else { return nil }
-    return try? Data(contentsOf: destination)
+    var data = Data()
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while data.count <= 262_144 {
+      let n = read(fd, &buf, buf.count)
+      if n < 0 { return nil }
+      if n == 0 { break }
+      data.append(contentsOf: buf.prefix(n))
+    }
+    return data
   }
   static func registeredAppPath(at destination: URL = target) -> String? {
     guard let data = readRegisteredData(at: destination),

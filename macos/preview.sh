@@ -2,12 +2,13 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.6-preview.3"
+version="1.10.6-preview.4"
 short="1.10.6"
-build=11021
-app="out/RouterPreview15.app"
+build=11022
+app="out/RouterPreview16.app"
+bundle_id="${MAC_BUNDLE_ID:-io.github.aluoaction-ai.router-preview}"
 if [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
-  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11021 ]] || exit 2
+  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11022 ]] || exit 2
   version="$MAC_RELEASE_VERSION"
   short="$version"
   build="$MAC_BUILD"
@@ -26,7 +27,7 @@ iconutil -c icns out/router.iconset -o "$app/Contents/Resources/router.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>io.github.aluoaction-ai.router-preview</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
 <key>CFBundleName</key><string>IP出口稳定器</string>
 <key>CFBundleExecutable</key><string>IPExitStabilizer</string>
 <key>CFBundlePackageType</key><string>APPL</string>

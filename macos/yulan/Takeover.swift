@@ -97,12 +97,12 @@ enum PreviousVPN: Codable, Equatable {
       return view.active.contains(id)
     }
   }
-  func setConnected(_ on: Bool, addresses: [String]? = nil) throws {
+  func setConnected(_ on: Bool, addresses: [String]? = nil, capability: Observation.LegacyRestoreCapability? = nil) throws {
     if self == PreviousVPN.none { return }
     if try connected() != on {
       switch self {
       case .none: return
-      case .verge: try Observation.enableTunnel(on, addresses: on ? addresses : nil)
+      case .verge: try Observation.enableTunnel(on, addresses: on ? addresses : nil, capability: capability)
       case .system(let id):
         _ = try Resident.output("/usr/sbin/scutil", ["--nc", on ? "start" : "stop", id.uuidString])
       }
@@ -114,7 +114,7 @@ enum PreviousVPN: Codable, Equatable {
           let tun = try Observation.read("configs")["tun"] as? Node,
           (tun["inet6-address"] as? [String] ?? []).isEmpty
         {
-          try Observation.enableTunnel(true, addresses: addresses)
+          try Observation.enableTunnel(true, addresses: addresses, capability: capability)
           usleep(250_000)
           continue
         }
@@ -282,12 +282,117 @@ enum RollbackPolicy {
   }
 }
 
+enum ProxyTxPhase: String, Codable, Equatable {
+  case prepared = "prepared"
+  case locking = "locking"
+  case prechecked = "prechecked"
+  case committing = "committing"
+  case applied = "applied"
+  case partialOrUncertain = "partial_or_uncertain"
+  case restoring = "restoring"
+  case recoveryHeld = "recovery_held"
+}
+
+enum RecoveryReason: Equatable {
+  case initialHandoffFailure
+  case steadyStateFailure
+  case userManualRestore
+  case legacyMigration
+}
+
+enum RecoveryDecisionEngine {
+  struct Decision: Equatable {
+    let allowed: Bool
+    let reasonText: String
+  }
+  static func decide(
+    reason: RecoveryReason,
+    receipt: ProxyReceipt,
+    currentServicesMatchOwned: Bool,
+    nowOwner: PortOwner?,
+    isListening: Bool,
+    targetExit: [String: ExitPair] = [:]
+  ) -> Decision {
+    if reason == .legacyMigration {
+      return Decision(allowed: true, reasonText: "用户明确授权历史收据迁移")
+    }
+    guard !receipt.isLegacy else {
+      return Decision(allowed: false, reasonText: "检测到旧版收据，已阻止自动修改第三方 VPN")
+    }
+    guard currentServicesMatchOwned else {
+      return Decision(allowed: false, reasonText: "当前系统代理已不再完全指向稳定器（可能已被关闭或被其他程序修改），未覆盖")
+    }
+    switch reason {
+    case .initialHandoffFailure, .userManualRestore:
+      if let snap = receipt.priorSnapshot {
+        let ok = RollbackPolicy.canRollbackInitialHandoff(
+          snapshot: snap,
+          currentServicesMatchOwned: currentServicesMatchOwned,
+          nowOwner: nowOwner,
+          isListening: isListening)
+        return ok
+          ? Decision(allowed: true, reasonText: "前态核验通过")
+          : Decision(allowed: false, reasonText: "原代理已失联、身份变化或不可核实，已保持关闭并保留恢复入口")
+      }
+      if receipt.claimedPort == nil {
+        return Decision(allowed: true, reasonText: "无历史端口占用，允许恢复")
+      }
+      guard isListening, let status = receipt.priorOwnerStatus, status == "verified_user",
+        let pid = receipt.priorOwnerPID, pid > 0, let nowOwner,
+        nowOwner.status == "verified_user", nowOwner.pid == pid
+      else {
+        return Decision(allowed: false, reasonText: "原代理身份无法核实或已变更，未自动恢复")
+      }
+      return Decision(allowed: true, reasonText: "前态属主一致")
+    case .steadyStateFailure:
+      let ok = RollbackPolicy.canRollbackSteadyState(
+        snapshot: receipt.priorSnapshot,
+        targetExit: targetExit,
+        nowOwner: nowOwner,
+        isListening: isListening)
+      return ok
+        ? Decision(allowed: true, reasonText: "实测原出口与目标一致且属主可信")
+        : Decision(allowed: false, reasonText: "稳态故障且原出口或属主无法证明安全，拒绝自动回滚")
+    case .legacyMigration:
+      return Decision(allowed: true, reasonText: "用户明确授权")
+    }
+  }
+}
+
 // Abstract system proxy store so TAKE-01..TAKE-20 run in isolation without touching macOS preferences.
 protocol ProxySystemStore: AnyObject {
   func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)]
   func readService(id: String) -> Node?
   func dynamicProxy() -> Node?
   func apply(updates: [String: Node]) throws
+  func applyTransactional(
+    updates: [String: Node],
+    expectedBefore: [String: Node]?,
+    onPhase: (ProxyTxPhase) -> Void,
+    didCommit: inout Bool
+  ) throws
+}
+
+extension ProxySystemStore {
+  func applyTransactional(
+    updates: [String: Node],
+    expectedBefore: [String: Node]?,
+    onPhase: (ProxyTxPhase) -> Void,
+    didCommit: inout Bool
+  ) throws {
+    onPhase(.prechecked)
+    if let expectedBefore {
+      for (id, expect) in expectedBefore {
+        guard let cur = readService(id: id), NSDictionary(dictionary: cur).isEqual(to: expect) else {
+          throw Problem("授权期间系统代理已被修改，已中止接管")
+        }
+      }
+    }
+    onPhase(.committing)
+    didCommit = true
+    try apply(updates: updates)
+    onPhase(.applied)
+  }
 }
 
 final class LiveSystemProxyStore: ProxySystemStore {
@@ -326,10 +431,42 @@ final class LiveSystemProxyStore: ProxySystemStore {
   }
 
   func apply(updates: [String: Node]) throws {
+    var committed = false
+    try applyTransactional(updates: updates, expectedBefore: nil, onPhase: { _ in }, didCommit: &committed)
+  }
+
+  func applyTransactional(
+    updates: [String: Node],
+    expectedBefore: [String: Node]?,
+    onPhase: (ProxyTxPhase) -> Void,
+    didCommit: inout Bool
+  ) throws {
+    var localCommit = false
+    defer { didCommit = localCommit }
     try ProxyAuthorization.shared.withPreferences { prefs in
+      onPhase(.locking)
       guard let set = SCNetworkSetCopyCurrent(prefs),
         let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
       else { throw Problem("无法确认当前网络服务") }
+      // Re-verify service configuration AFTER acquiring SCPreferencesLock (closes auth-prompt TOCTOU).
+      if let expectedBefore {
+        var found = 0
+        for service in services {
+          guard let id = SCNetworkServiceGetServiceID(service) as String?, let expect = expectedBefore[id] else { continue }
+          guard let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
+            SCNetworkProtocolGetEnabled(proto)
+          else { throw Problem("网络服务代理协议已变化") }
+          let current = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
+          guard NSDictionary(dictionary: current).isEqual(to: expect) else {
+            throw Problem("授权期间系统代理已被其他程序或用户修改，未覆盖")
+          }
+          found += 1
+        }
+        guard found == expectedBefore.count else {
+          throw Problem("授权期间网络服务列表已变化，未覆盖")
+        }
+      }
+      onPhase(.prechecked)
       var applied = 0
       for service in services {
         guard let id = SCNetworkServiceGetServiceID(service) as String?, let next = updates[id] else { continue }
@@ -344,9 +481,20 @@ final class LiveSystemProxyStore: ProxySystemStore {
         }
         applied += 1
       }
-      guard applied == updates.count, SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs) else {
-        throw Problem("系统代理应用失败或服务数量不匹配")
+      guard applied == updates.count else {
+        throw Problem("系统代理服务数量不匹配，未提交")
       }
+      onPhase(.committing)
+      guard SCPreferencesCommitChanges(prefs) else {
+        throw Problem("系统代理提交失败（未提交持久配置）")
+      }
+      // Once Commit succeeds, persistent preferences MAY already be mutated even if Apply fails!
+      localCommit = true
+      onPhase(.partialOrUncertain)
+      guard SCPreferencesApplyChanges(prefs) else {
+        throw Problem("系统代理已提交但应用失败，已保留恢复收据")
+      }
+      onPhase(.applied)
     }
   }
 }
@@ -418,6 +566,8 @@ struct ProxyReceipt: Codable {
   var priorOwnerName: String?
   var priorOwnerPID: Int32?
   var priorSnapshot: PriorNetworkSnapshot?
+  var txPhase: ProxyTxPhase?
+  var committed: Bool?
 
   var isLegacy: Bool {
     receiptVersion != 2 || prior != PreviousVPN.none || txID == nil || priorSnapshot == nil
@@ -487,6 +637,40 @@ struct ProxyReceipt: Codable {
     }
   }
 
+  static func updatePhase(at file: URL, matchingTxID txID: String?, phase: ProxyTxPhase, committed: Bool) {
+    guard var cur = try? loadValidated(from: file) else { return }
+    if let txID, cur.txID != txID { return }
+    cur.txPhase = phase
+    cur.committed = committed
+    guard let data = try? JSONEncoder().encode(cur) else { return }
+    let dir = file.deletingLastPathComponent()
+    let tmp = dir.appendingPathComponent(".handoff.\(UUID().uuidString).tmp")
+    defer { try? fm.removeItem(at: tmp) }
+    let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return }
+    var ok = true
+    data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { ok = false; return }
+      var off = 0
+      while off < raw.count {
+        let n = write(fd, base.advanced(by: off), raw.count - off)
+        if n <= 0 { ok = false; break }
+        off += n
+      }
+    }
+    if ok { ok = (fchmod(fd, 0o600) == 0 && fsync(fd) == 0) }
+    close(fd)
+    if ok { _ = rename(tmp.path, file.path) }
+  }
+
+  static func touchesOurs(_ dict: Node) -> Bool {
+    schemes.contains { scheme in
+      dict[scheme + "Enable"] as? Int == 1
+        && ["127.0.0.1", "localhost", "::1"].contains((dict[scheme + "Proxy"] as? String ?? "").lowercased())
+        && dict[scheme + "Port"] as? Int == previewPort
+    }
+  }
+
   static func owns(_ dict: Node) -> Bool {
     Observation.compatible(dict, port: previewPort)
       && schemes.allSatisfy {
@@ -535,6 +719,7 @@ struct ProxyReceipt: Codable {
       guard let old = try? PropertyListSerialization.propertyList(from: raw, format: nil) as? Node,
         let now = store.readService(id: id)
       else { return false }
+      if Self.touchesOurs(now) { return false }
       if case .verge = prior, Self.available(now) {
         count += 1
         continue
@@ -549,9 +734,10 @@ struct ProxyReceipt: Codable {
       count += 1
     }
     guard count == originals.count && count > 0 else { return false }
-    if checkDynamic, let dyn = store.dynamicProxy() {
-      // Dynamic store must no longer point at previewPort.
-      if Self.owns(dyn) { return false }
+    if checkDynamic {
+      // Dynamic store unreadable/nil MUST NOT be treated as restored!
+      guard let dyn = store.dynamicProxy() else { return false }
+      if Self.owns(dyn) || Self.touchesOurs(dyn) { return false }
     }
     return true
   }
@@ -576,6 +762,7 @@ struct ProxyReceipt: Codable {
     }
     var saved = [String: Data]()
     var updates = [String: Node]()
+    var expectedBefore = [String: Node]()
     if let restore {
       for (id, raw) in restore.originals {
         guard let original = try PropertyListSerialization.propertyList(from: raw, format: nil) as? Node,
@@ -584,10 +771,18 @@ struct ProxyReceipt: Codable {
         let allowPort = previousPort ?? ((original["HTTPEnable"] as? Int == 1) ? (original["HTTPPort"] as? Int) : nil)
         let next = try restoring(current, original, vergePort: allowPort)
         saved[id] = raw
+        expectedBefore[id] = current
         updates[id] = next
       }
       guard saved.count == restore.originals.count, !saved.isEmpty else { throw invalid }
-      try store.apply(updates: updates)
+      var didCommit = false
+      try store.applyTransactional(
+        updates: updates,
+        expectedBefore: expectedBefore,
+        onPhase: { ph in
+          updatePhase(at: file, matchingTxID: restore.txID, phase: ph == .applied ? .restoring : ph, committed: ph == .partialOrUncertain || ph == .applied)
+        },
+        didCommit: &didCommit)
       return
     }
     let services = try store.readEnabledServices()
@@ -596,15 +791,17 @@ struct ProxyReceipt: Codable {
       let next = try pointingHere(svc.dict, vergePort: previousPort)
       saved[svc.id] = try PropertyListSerialization.data(
         fromPropertyList: svc.dict.filter { keys.contains($0.key) }, format: .binary, options: 0)
+      expectedBefore[svc.id] = svc.dict
       updates[svc.id] = next
     }
     guard let previous else { throw invalid }
     let own = claimedPort.map(ownerLookup)
+    let txID = snapshot?.txID ?? UUID().uuidString
     var receipt = ProxyReceipt(
       prior: previous,
       originals: saved,
       receiptVersion: 2,
-      txID: snapshot?.txID ?? UUID().uuidString,
+      txID: txID,
       ownerUID: Int(getuid()),
       bundleID: Bundle.main.bundleIdentifier,
       createdAt: Int(Date().timeIntervalSince1970),
@@ -612,18 +809,34 @@ struct ProxyReceipt: Codable {
       priorOwnerStatus: own?.status,
       priorOwnerName: own?.name,
       priorOwnerPID: own?.pid,
-      priorSnapshot: snapshot)
+      priorSnapshot: snapshot,
+      txPhase: .prepared,
+      committed: false)
     if case .verge = previous {
       let config = try Observation.read("configs")
       guard let tun = config["tun"] as? Node, tun["enable"] as? Bool == true else { throw invalid }
       receipt.tunnelV6 = tun["inet6-address"] as? [String]
     }
     try writeExclusively(receipt, to: file)
+    var didCommit = false
     do {
-      try store.apply(updates: updates)
+      try store.applyTransactional(
+        updates: updates,
+        expectedBefore: expectedBefore,
+        onPhase: { ph in
+          updatePhase(at: file, matchingTxID: txID, phase: ph, committed: ph == .partialOrUncertain || ph == .applied)
+        },
+        didCommit: &didCommit)
     } catch {
-      // System proxy write failed (e.g. authorization cancelled): remove receipt since system proxy wasn't changed.
-      try? fm.removeItem(at: file)
+      // ONLY delete receipt if we KNOW nothing was committed AND this receipt still belongs to our txID.
+      // If Commit succeeded and Apply failed (or state is uncertain), KEEP receipt as partialOrUncertain!
+      if !didCommit {
+        if let onDisk = try? loadValidated(from: file), onDisk.txID == txID, onDisk.committed != true {
+          try? fm.removeItem(at: file)
+        }
+      } else {
+        updatePhase(at: file, matchingTxID: txID, phase: .partialOrUncertain, committed: true)
+      }
       throw error
     }
   }
@@ -646,6 +859,8 @@ struct Takeover {
     claimedPort: Int? = nil,
     snapshot: PriorNetworkSnapshot? = nil,
     store: ProxySystemStore = LiveSystemProxyStore(),
+    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    isListeningFn: (Int) -> Bool = listening,
     verifyFn: (() throws -> Void)? = nil
   ) throws {
     guard !pending else { throw Problem("网络已变化，请重新检查") }
@@ -656,7 +871,7 @@ struct Takeover {
       claim: {
         try ProxyReceipt.apply(
           file: receipt, previous: PreviousVPN.none,
-          claimedPort: claimedPort, snapshot: snapshot, store: store)
+          claimedPort: claimedPort, snapshot: snapshot, store: store, ownerLookup: ownerLookup)
         try Self.waitForProxy(store: store)
       },
       disconnect: { },
@@ -664,7 +879,13 @@ struct Takeover {
         if let verifyFn { try verifyFn() }
         else { try checkEnvironment(previewCore, verifySignature: false, owned: true) }
       },
-      rollback: { try restore(store: store) })
+      rollback: {
+        try restore(
+          reason: .initialHandoffFailure,
+          store: store,
+          ownerLookup: ownerLookup,
+          isListeningFn: isListeningFn)
+      })
   }
 
   static func switchOver(
@@ -686,16 +907,45 @@ struct Takeover {
     return data.isLegacy
   }
 
-  // Normal restore NEVER mutates third-party VPNs or enables legacy restore scope.
-  func restore(store: ProxySystemStore = LiveSystemProxyStore(), checkDynamic: Bool = true) throws {
+  // All normal restores route through RecoveryDecisionEngine — never blind-overwrite unsafe/changed targets.
+  func restore(
+    reason: RecoveryReason = .userManualRestore,
+    store: ProxySystemStore = LiveSystemProxyStore(),
+    checkDynamic: Bool = true,
+    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    isListeningFn: (Int) -> Bool = listening,
+    targetExit: [String: ExitPair] = [:]
+  ) throws {
     guard pending else { return }
     let data = try ProxyReceipt.loadValidated(from: receipt)
     guard !data.isLegacy else {
       throw Problem("检测到旧版接管收据，已阻止自动修改第三方 VPN；请使用明确的「历史收据迁移/恢复」入口")
     }
-    if !data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
-      try ProxyReceipt.apply(file: receipt, previous: nil, restore: data, claimedPort: data.claimedPort, store: store)
+    if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
+      try fm.removeItem(at: receipt)
+      return
     }
+    let allOwned = data.originals.keys.allSatisfy { id in
+      guard let cur = store.readService(id: id) else { return false }
+      return ProxyReceipt.owns(cur) || ProxyReceipt.available(cur)
+    }
+    let port = data.priorSnapshot?.claimedPort ?? data.claimedPort
+    let nowOwner = port.map(ownerLookup)
+    let alive = port.map(isListeningFn) ?? false
+    let decision = RecoveryDecisionEngine.decide(
+      reason: reason,
+      receipt: data,
+      currentServicesMatchOwned: allOwned,
+      nowOwner: nowOwner,
+      isListening: alive,
+      targetExit: targetExit)
+    guard decision.allowed else {
+      ProxyReceipt.updatePhase(at: receipt, matchingTxID: data.txID, phase: .recoveryHeld, committed: data.committed ?? true)
+      throw Problem(decision.reasonText + "（已保留恢复收据）")
+    }
+    try ProxyReceipt.apply(
+      file: receipt, previous: nil, restore: data,
+      claimedPort: data.claimedPort, store: store, ownerLookup: ownerLookup)
     for _ in 0..<20 {
       if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
         try fm.removeItem(at: receipt)
@@ -703,6 +953,7 @@ struct Takeover {
       }
       usleep(100_000)
     }
+    ProxyReceipt.updatePhase(at: receipt, matchingTxID: data.txID, phase: .recoveryHeld, committed: true)
     throw Problem("原系统代理状态未确认（已保留恢复收据）")
   }
 
@@ -710,14 +961,14 @@ struct Takeover {
     guard userAuthorized else { throw Problem("需要用户明确授权才能处理历史收据") }
     guard pending else { return }
     let data = try ProxyReceipt.loadValidated(from: receipt)
-    try Observation.withLegacyRestoreScope {
+    try Observation.withLegacyRestoreScope { cap in
       if case .verge = data.prior {
         let alreadyUp = (try? Observation.sample())?.tun == true
         if !alreadyUp {
-          try data.prior.setConnected(true, addresses: data.tunnelV6)
+          try data.prior.setConnected(true, addresses: data.tunnelV6, capability: cap)
         }
       } else if case .system = data.prior {
-        try data.prior.setConnected(true, addresses: data.tunnelV6)
+        try data.prior.setConnected(true, addresses: data.tunnelV6, capability: cap)
       }
     }
     if !data.alreadyRestored() {
@@ -902,8 +1153,16 @@ extension Session {
       engine.relay.suspend()
       installing = true
       defer { installing = false }
-      do { try takeover.restore() } catch {
-        stop("警告 · 恢复未确认，请检查原网络并点击恢复原网络", source: source, errorCode: .restoreFailed)
+      do {
+        let targetExit = isPortMode ? (profile.upstreamBaseline ?? [:]) : profile.independent.expected
+        try takeover.restore(
+          reason: .userManualRestore,
+          store: (isolatedTestMode ? testProxyStore : nil) ?? LiveSystemProxyStore(),
+          ownerLookup: currentOwner(of:),
+          isListeningFn: isPortListening(_:),
+          targetExit: targetExit)
+      } catch {
+        stop((error as? Problem)?.errorDescription ?? "警告 · 恢复未确认，请检查原网络并点击恢复原网络", source: source, errorCode: .restoreFailed)
         return
       }
       invalidateExternal()

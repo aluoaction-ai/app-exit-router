@@ -4,10 +4,10 @@ import Network
 extension Relay {
     // Internal listeners use a fresh password. Never pass client credentials through.
     // Every outbound write to the internal target re-checks active state, route version, and line lease.
-    func handshake(_ id: UUID, _ a: NWConnection, _ b: NWConnection, _ password: String, line: Int, routeVersion: UInt64) {
+    func handshake(_ id: UUID, _ a: NWConnection, _ b: NWConnection, _ password: String, listenerID: UUID, line: Int, routeVersion: UInt64) {
         let user = "router"
         func fail() { finish(id) }
-        func stillValid() -> Bool { handshakeAllowedOnQueue(id, line: line, routeVersion: routeVersion) }
+        func stillValid() -> Bool { handshakeAllowedOnQueue(id, listenerID: listenerID, line: line, routeVersion: routeVersion) }
         func read(_ c: NWConnection, _ n: Int, _ done: @escaping (Data) -> Void) {
             guard stillValid() else { fail(); return }
             c.receive(minimumIncompleteLength: n, maximumLength: n) { data, _, _, err in

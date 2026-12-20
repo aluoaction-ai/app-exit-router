@@ -59,30 +59,34 @@ struct Observation {
     return try exchange(path, "GET", nil)
   }
   // Hard safety invariant: third-party VPN mutation is disabled in all normal paths.
-  // Only an explicit user-confirmed restore of a pre-existing legacy handoff.json may use the scoped lock.
-  private static let mutationLock = NSLock()
-  private static var _allowThirdPartyMutation = false
-  static var allowThirdPartyMutation: Bool {
-    mutationLock.lock()
-    defer { mutationLock.unlock() }
-    return _allowThirdPartyMutation
+  // Explicit legacy recovery passes a non-forgeable capability token with NO lock held across callbacks.
+  struct LegacyRestoreCapability {
+    fileprivate init() {}
   }
-  static var testRequestRecorder: ((String, String) -> Void)?
-  static func withLegacyRestoreScope<T>(_ body: () throws -> T) throws -> T {
-    mutationLock.lock()
-    defer {
-      _allowThirdPartyMutation = false
-      mutationLock.unlock()
+  private static let recorderLock = NSLock()
+  private static var _testRequestRecorder: ((String, String) -> Void)?
+  static var allowThirdPartyMutation: Bool { false }
+  static var testRequestRecorder: ((String, String) -> Void)? {
+    get {
+      recorderLock.lock()
+      defer { recorderLock.unlock() }
+      return _testRequestRecorder
     }
-    _allowThirdPartyMutation = true
-    return try body()
+    set {
+      recorderLock.lock()
+      defer { recorderLock.unlock() }
+      _testRequestRecorder = newValue
+    }
   }
-  static func setGroup(_ i: Int, _ value: String) throws {
-    guard allowThirdPartyMutation else {
+  static func withLegacyRestoreScope<T>(_ body: (LegacyRestoreCapability) throws -> T) throws -> T {
+    try body(LegacyRestoreCapability())
+  }
+  static func setGroup(_ i: Int, _ value: String, capability: LegacyRestoreCapability? = nil) throws {
+    guard capability != nil else {
       throw Problem("已禁用对第三方 VPN 策略组的写入操作")
     }
     guard names.indices.contains(i) else { throw Problem("未知分组") }
-    _ = try exchange("proxies/" + names[i], "PUT", ["name": value])
+    _ = try exchange("proxies/" + names[i], "PUT", ["name": value], capability: capability)
   }
   static func tunName(_ i: Int) -> String { "IPExit-TUN-" + String(i) }
   static func tunStates(_ proxies: [String:Node], _ rules:[Node]) -> [Int:Bool] {
@@ -110,15 +114,15 @@ struct Observation {
     }
     return result
   }
-  static func setTUNGroup(_ i: Int, on: Bool, seal: String) throws -> Observation {
-    guard allowThirdPartyMutation else {
+  static func setTUNGroup(_ i: Int, on: Bool, seal: String, capability: LegacyRestoreCapability? = nil) throws -> Observation {
+    guard capability != nil else {
       throw Problem("已禁用修改第三方 VPN 的 TUN 分组开关，请在原客户端自行操作")
     }
     let prior = try sample()
     guard (0..<3).contains(i), prior.capable, prior.seal == seal,
       prior.tunChoices[i] != nil, prior.warning == nil else { throw Problem("未核实 TUN 分组策略") }
     if prior.tunChoices[i] != on {
-      _ = try exchange("proxies/" + tunName(i), "PUT", ["name":on ? names[i] : "REJECT"])
+      _ = try exchange("proxies/" + tunName(i), "PUT", ["name":on ? names[i] : "REJECT"], capability: capability)
     }
     let final = try sample()
     guard final.capable, final.seal == seal, final.tunChoices[i] == on else {
@@ -132,17 +136,17 @@ struct Observation {
         return rows.filter { ($0["chains"] as? [String])?.last == tunName(i) }
       }
       for row in try remaining() {
-        if let id = UUID(uuidString: row["id"] as? String ?? "") { try? closeConnection(id) }
+        if let id = UUID(uuidString: row["id"] as? String ?? "") { try? closeConnection(id, capability: capability) }
       }
       guard try remaining().isEmpty else { throw Problem("已拒绝本组新 TUN 连接，旧连接尚未完全断开") }
     }
     return final
   }
-  static func closeConnection(_ id: UUID) throws {
-    guard allowThirdPartyMutation else {
+  static func closeConnection(_ id: UUID, capability: LegacyRestoreCapability? = nil) throws {
+    guard capability != nil else {
       throw Problem("已禁用关闭第三方 VPN 的连接，稳定器只清理自身持有的连接")
     }
-    _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil)
+    _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil, capability: capability)
   }
   // Resolve only the provider's transport hostname using the already selected Clash DNS.
   static func upstreamIPv4(_ host: String) throws -> String {
@@ -170,17 +174,17 @@ struct Observation {
     }
     return true
   }
-  static func enableTunnel(_ enabled: Bool, addresses: [String]? = nil) throws {
-    guard allowThirdPartyMutation else {
+  static func enableTunnel(_ enabled: Bool, addresses: [String]? = nil, capability: LegacyRestoreCapability? = nil) throws {
+    guard capability != nil else {
       throw Problem("已禁用修改第三方 VPN 的 TUN 模式，请在原客户端自行操作")
     }
     var tun: Node = ["enable": enabled]
     if enabled, let addresses, !addresses.isEmpty { tun["inet6-address"] = addresses }
-    _ = try exchange("configs", "PATCH", ["tun": tun])
+    _ = try exchange("configs", "PATCH", ["tun": tun], capability: capability)
   }
-  private static func exchange(_ path: String, _ method: String, _ body: Node?) throws -> Node {
+  private static func exchange(_ path: String, _ method: String, _ body: Node?, capability: LegacyRestoreCapability? = nil) throws -> Node {
     if isolatedTestMode, let rec = testRequestRecorder { rec(method, path) }
-    if method != "GET" && !allowThirdPartyMutation {
+    if method != "GET" && capability == nil {
       throw Problem("已拦截对第三方 VPN 的写请求（" + method + "）")
     }
     let socket = "/tmp/verge/verge-mihomo.sock"

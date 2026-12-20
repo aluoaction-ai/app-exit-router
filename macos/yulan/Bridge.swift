@@ -121,16 +121,22 @@ extension Session {
         "quota_exhausted": $0.quotaExhausted,
       ]
     }
-    let controller = UpstreamDiscovery.controllerStatus(
+    let sysProxyForController: Node? = snapshot ? mockSysProxy : (cachedSysProxy ?? (SCDynamicStoreCopyProxies(nil) as? Node))
+    var controller = UpstreamDiscovery.controllerStatus(
       owned: takeover.pending && plan != nil,
       localActive: plan != nil && !takeover.pending,
       recovery: takeover.pending && plan == nil,
       clashObservation: observation,
       upstreams: upstreams,
-      sysProxySettings: snapshot ? mockSysProxy : (cachedSysProxy ?? (SCDynamicStoreCopyProxies(nil) as? Node)),
+      sysProxySettings: sysProxyForController,
       vpnInventory: snapshot ? nil : cachedVPNInventory,
       routes: snapshot ? nil : cachedRoutes
     )
+    if takeover.pending && plan != nil, let sys = sysProxyForController, !ProxyReceipt.owns(sys) {
+      controller = NetworkControllerStatus(
+        kind: "conflict", label: "异常 · 系统代理与接管状态不一致", port: previewPort,
+        detail: "稳定器仍在运行但当前系统代理未指向 127.0.0.1:\(previewPort)，请立即核查", externalConflict: true)
+    }
     let distinctBoundPorts = Set(portBindings.values.map(\.port))
     let sharedWarning: String
     if isPortMode && portBindings.isEmpty {
@@ -513,13 +519,9 @@ extension Session {
         throw Problem("请先打开双通道并载入第二条订阅")
       }
       let promoted = try promotedSources()
-      let oldTrials = trials
       try persist(promoted)
+      // P2-01: clear stale trial results completely after primary/secondary swap.
       trials = [:]
-      for (key,value) in oldTrials {
-        let name = Self.swappedName(key)
-        trials[name] = (value.binding.renumbered(name),value.result,value.until)
-      }
       sourceURLs.swapAt(0,1)
       sourceIDs.swapAt(0,1)
       sourceIssue.swapAt(0,1)
@@ -614,6 +616,7 @@ extension Session {
     let oldMeasured = measured
     let oldDraft = countryDraft
     let oldTrials = trials
+    let oldBaselineRev = baselineRevision
     var next = profile
     switch parts.path {
     case "/api/domestic/scan":
@@ -895,6 +898,7 @@ extension Session {
       measured = oldMeasured
       countryDraft = oldDraft
       trials = oldTrials
+      baselineRevision = oldBaselineRev
       throw error
     }
     log("独立入口预设已保存 · 当前网络未变")

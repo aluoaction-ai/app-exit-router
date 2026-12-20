@@ -22,6 +22,9 @@ servers.each_with_index.map{|server,i| Thread.new {
        while line=client.gets
          break if line.strip.empty?
        end
+     elsif first.to_s.start_with?("GET / ")
+       client.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+       next
      elsif first.to_s.include?("http://example.invalid:0/")
        client.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
        next
