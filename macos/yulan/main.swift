@@ -259,13 +259,21 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     return false
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    if session.installing { return .terminateCancel }
+    if session.installing {
+      show()
+      let busyAlert = NSAlert()
+      busyAlert.messageText = "正在应用网络设置"
+      busyAlert.informativeText = "请等待数秒当前网络设置完成后再退出。"
+      busyAlert.runModal()
+      return .terminateCancel
+    }
     if session.takeover.pending {
       if session.takeover.isLegacyPending {
         session.engine.stop()
         session.audit.record(
           source: .quit, action: .legacyRestorePrompt,
           fromState: .recovery, toState: .recovery, errorCode: .legacyReceiptHeld)
+        NSApp.activate(ignoringOtherApps: true)
         let info = NSAlert()
         info.messageText = "检测到旧版接管收据，已跳过自动恢复第三方 VPN"
         info.informativeText = "为避免干扰第三方软件，退出时不会自动修改 Clash 或系统 VPN。如需恢复，请下次启动后点击「历史收据恢复」。"
@@ -273,7 +281,38 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         return .terminateNow
       }
       session.releaseNetwork(source: .quit)
-      if session.takeover.pending { return .terminateCancel }
+      if session.takeover.pending {
+        NSApp.activate(ignoringOtherApps: true)
+        let store = session.activeProxyStore
+        if session.takeover.canSafelyDismissExternalReceipt(store: store) {
+          let alert = NSAlert()
+          alert.messageText = "系统代理已由其他网络接管，是否直接退出？"
+          alert.informativeText =
+            "当前系统代理已不再指向稳定器（127.0.0.1:\(previewPort)），为不破坏您当前的网络（如阡陌星云 / Clash），退出时不会覆盖系统代理。\n\n点击「保留当前网络并退出」将清理旧接管记录并立即退出。"
+          alert.addButton(withTitle: "保留当前网络并退出")
+          alert.addButton(withTitle: "暂不退出")
+          if alert.runModal() == .alertFirstButtonReturn {
+            try? session.takeover.dismissExternalReceipt(store: store)
+            session.engine.stop()
+            return .terminateNow
+          }
+          show()
+          return .terminateCancel
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "原系统代理尚未恢复，确定直接退出？"
+        alert.informativeText =
+          "当前系统代理仍指向 127.0.0.1:\(previewPort)，直接退出可能导致部分应用无法联网。\n建议点击「暂不退出」并在窗口中点击「恢复原网络」；若您准备自行切换网络，可选择「仍要退出」。"
+        alert.addButton(withTitle: "暂不退出")
+        alert.addButton(withTitle: "仍要退出")
+        if alert.runModal() == .alertSecondButtonReturn {
+          session.engine.stop()
+          return .terminateNow
+        }
+        show()
+        return .terminateCancel
+      }
     } else if session.plan != nil {
       session.stop("程序退出 · 已停止本地代理", source: .quit, errorCode: .appQuit)
     }

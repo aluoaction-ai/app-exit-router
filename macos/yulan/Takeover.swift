@@ -1107,6 +1107,38 @@ struct Takeover {
     return data.isLegacy
   }
 
+  /// Returns true ONLY when a non-legacy receipt is on disk AND neither any recorded service
+  /// nor the live dynamic proxy still points to our stabilizer port (e.g. another VPN like :7890 took over).
+  func canSafelyDismissExternalReceipt(
+    store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore
+  ) -> Bool {
+    guard pending, let data = try? ProxyReceipt.loadValidated(from: receipt), !data.isLegacy else {
+      return false
+    }
+    if let dyn = store.dynamicProxy(), ProxyReceipt.touchesOurs(dyn) {
+      return false
+    }
+    for id in data.originals.keys {
+      guard let cur = store.readService(id: id) else { return false }
+      if ProxyReceipt.touchesOurs(cur) { return false }
+    }
+    return true
+  }
+
+  /// Safely removes a stale receipt after explicit user confirmation when the system proxy
+  /// is verified NOT to point to our port. Never modifies any system proxy setting.
+  func dismissExternalReceipt(
+    store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore
+  ) throws {
+    guard pending else { return }
+    let data = try ProxyReceipt.loadValidated(from: receipt)
+    guard !data.isLegacy else { throw Problem("旧版历史收据请使用专用入口处理") }
+    guard canSafelyDismissExternalReceipt(store: store) else {
+      throw Problem("当前系统代理仍指向 127.0.0.1:\(RuntimeEnv.listenPort)，请先恢复原网络再退出")
+    }
+    try ProxyReceipt.removeVerified(at: receipt, expectedTxID: data.txID)
+  }
+
   // All normal restores route through RecoveryDecisionEngine — never blind-overwrite unsafe/changed targets.
   func restore(
     reason: RecoveryReason = .userManualRestore,
@@ -1370,16 +1402,32 @@ extension Session {
       engine.relay.suspend()
       installing = true
       defer { installing = false }
+      let store = (isolatedTestMode ? testProxyStore : nil) ?? RuntimeEnv.defaultSystemProxyStore
       do {
         let targetExit = isPortMode ? (profile.upstreamBaseline ?? [:]) : profile.independent.expected
         try takeover.restore(
           reason: .userManualRestore,
           expectedTxID: expectedTx,
-          store: (isolatedTestMode ? testProxyStore : nil) ?? RuntimeEnv.defaultSystemProxyStore,
+          store: store,
           ownerLookup: currentOwner(of:),
           isListeningFn: isPortListening(_:),
           targetExit: targetExit)
       } catch {
+        if source != .quit && !isolatedTestMode && !snapshot
+          && takeover.canSafelyDismissExternalReceipt(store: store)
+        {
+          if confirmPrompt(
+            "系统代理已由其他网络接管，清理旧接管记录？",
+            "当前系统代理已不再指向 127.0.0.1:\(previewPort)（例如阡陌星云或 Clash 正在运行），为避免破坏当前网络，稳定器不会覆盖系统代理。\n点击「确定」仅清理旧接管记录并恢复待机状态，不影响您当前网络。"
+          ) {
+            if (try? takeover.dismissExternalReceipt(store: store)) != nil {
+              invalidateExternal()
+              observation = nil
+              stop("已清理旧接管记录 · 保留当前网络", source: source, errorCode: .userStop)
+              return
+            }
+          }
+        }
         stop((error as? Problem)?.errorDescription ?? "警告 · 恢复未确认，请检查原网络并点击恢复原网络", source: source, errorCode: .restoreFailed)
         return
       }

@@ -2666,6 +2666,30 @@ int main(int argc, char **argv) {
             domSess.plan = nil
             print("[DomesticBatch1107] PASS select-all, clear-all, multi-select diff, presets reset, and live bypass update while active")
         }
-        print("[Release1107] ALL ISOLATED SUITES PASSED")
+        // --- K. 1.10.8 External-Takeover Receipt Safe Dismiss & Quit Unblock ---
+        do {
+            let qStore = SimulatedSystemProxyStore(); qStore.reset()
+            let qFile = dir.appendingPathComponent("quit_handoff.json")
+            let qTK = Takeover(receipt: qFile)
+            let qSvcs = try qStore.readEnabledServices().map { try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict) }
+            let qSnap = PriorNetworkSnapshot.classify(services: qSvcs, routes: ["en0"], vpnActive: false, vpnUncertain: false, ownerLookup: { _ in verifiedA })
+            try qTK.install(PreviousVPN.none, claimedPort: nil, snapshot: qSnap, store: qStore, routesProvider: { ["en0"] })
+            // While system proxy STILL points to stabilizer port (17891), dismiss MUST refuse!
+            precondition(!qTK.canSafelyDismissExternalReceipt(store: qStore))
+            precondition((try? qTK.dismissExternalReceipt(store: qStore)) == nil && qTK.pending)
+            // Another VPN (e.g. :7890) takes over system proxy -> dismiss is allowed AND leaves :7890 completely untouched!
+            let ext7890: Node = [
+                "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890,
+                "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7890,
+                "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7890,
+            ]
+            qStore.simulateExternalProxyChange(ext7890)
+            precondition(qTK.canSafelyDismissExternalReceipt(store: qStore))
+            try qTK.dismissExternalReceipt(store: qStore)
+            precondition(!qTK.pending)
+            precondition(qStore.dynamicProxy()?["HTTPPort"] as? Int == 7890)
+            print("[QuitReceipt1108] PASS refuses dismiss while 17891 active, safely clears stale receipt after external :7890 takeover without touching :7890")
+        }
+        print("[Release1108] ALL ISOLATED SUITES PASSED")
     }
 }
