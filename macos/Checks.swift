@@ -2569,6 +2569,28 @@ int main(int argc, char **argv) {
             precondition(r4.path == unrelatedApp.resolvingSymlinksInPath().path)
             print("[DesktopShortcut1106] PASS alias auto-sync, idempotency, upgrade->1.10.7, rollback->1.10.6, regular-file & unrelated-alias protection")
         }
+        // --- G. Legacy dedupe aliasIDs upgrade compatibility (com.qianmoltd.qianmo/config.yaml vs profiles/*.yaml) ---
+        do {
+            let dedupeRoot = dir.appendingPathComponent("qianmo_dedupe_test")
+            let qDir = dedupeRoot.appendingPathComponent("com.qianmoltd.qianmo")
+            let qProf = qDir.appendingPathComponent("profiles")
+            try fm.createDirectory(at: qProf, withIntermediateDirectories: true)
+            let sampleYAML = "proxies:\n  - {name: '日本 01', type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: demo}\n"
+            let cfgURL = qDir.appendingPathComponent("config.yaml")
+            let profURL = qProf.appendingPathComponent("392528742284529664.yaml")
+            try Data(sampleYAML.utf8).write(to: cfgURL)
+            try Data(sampleYAML.utf8).write(to: profURL)
+            let scanned = Subscription.scan(in: dedupeRoot)
+            precondition(scanned.count == 1, "expected 1 deduped subscription, got \(scanned.count)")
+            let scannedCfgPath = scanned[0].file.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("config.yaml").path
+            let legacyID = Subscription.digest(Data(scannedCfgPath.utf8))
+            precondition(scanned[0].id != legacyID && scanned[0].aliasIDs.contains(legacyID), "expected aliasIDs to preserve config.yaml digest")
+            let rs = Session(observe: false)
+            rs.profile.sources = ["0": legacyID]
+            rs.restoreSources(scanned)
+            precondition(rs.sourceIDs[0] == scanned[0].id && !rs.catalogs[0].isEmpty, "restoreSources failed to match legacy config.yaml via aliasIDs")
+            print("[DedupeAlias1106] PASS legacy config.yaml ID transparently restored via deduped profile aliasIDs")
+        }
         print("[Release1106] ALL ISOLATED SUITES PASSED")
     }
 }

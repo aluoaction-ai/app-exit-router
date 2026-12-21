@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 version="1.10.6"
 short="1.10.6"
-build=11026
+build=11027
 build_mode="release"
 app="out/release_1106/IPExitStabilizer.app"
 app_name="IP出口稳定器"

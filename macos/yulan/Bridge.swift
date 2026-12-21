@@ -1182,7 +1182,7 @@ extension Session {
       let wanted = profile.sources?[String(i)] ?? (sourceIDs[i].isEmpty ? nil : sourceIDs[i])
       let selected: Subscription?
       if let wanted {
-        selected = list.first { $0.id == wanted }
+        selected = list.first { $0.id == wanted || $0.aliasIDs.contains(wanted) }
       } else {
         selected = Self.restoredSource(list, slot: i, profile: profile)
       }

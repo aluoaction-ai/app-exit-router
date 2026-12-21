@@ -134,13 +134,14 @@ struct Subscription {
   let kind: String
   let maskedHint: String
   let lastRefreshError: String
+  var aliasIDs: [String]
 
   init(
     idOverride: String? = nil,
     file: URL, vendor: String, title: String, active: Bool, nodes: [String: Node],
     quotaText: String = "", expireText: String = "", quotaExhausted: Bool = false,
     isSavedVault: Bool = false, kind: String = "discovered",
-    maskedHint: String = "", lastRefreshError: String = ""
+    maskedHint: String = "", lastRefreshError: String = "", aliasIDs: [String] = []
   ) {
     self.idOverride = idOverride
     self.file = file
@@ -155,6 +156,7 @@ struct Subscription {
     self.kind = kind
     self.maskedHint = maskedHint
     self.lastRefreshError = lastRefreshError
+    self.aliasIDs = aliasIDs
   }
 
   var id: String { idOverride ?? Self.digest(Data(file.path.utf8)) }
@@ -238,7 +240,7 @@ struct Subscription {
     let clash = effectiveRoot.appendingPathComponent("io.github.clash-verge-rev.clash-verge-rev")
     let profiles = profiles(clash)
     var found = [Subscription]()
-    var seen = Set<String>()
+    var seenIndex = [String: Int]()
     func add(
       _ file: URL, _ vendor: String, _ title: String, _ active: Bool,
       quota: String = "", expiry: String = "", exhausted: Bool = false
@@ -246,9 +248,19 @@ struct Subscription {
       guard let list = try? readNodes(file, strict: true) else { return }
       let safe = usable(list)
       guard !safe.isEmpty,
-        let json = try? JSONSerialization.data(withJSONObject: safe, options: .sortedKeys),
-        seen.insert(vendor + digest(json)).inserted
+        let json = try? JSONSerialization.data(withJSONObject: safe, options: .sortedKeys)
       else { return }
+      let dedupeKey = vendor + digest(json)
+      if let existingIdx = seenIndex[dedupeKey] {
+        // Preserve the deduped file's path digest as an alias ID so legacy policy.json
+        // referencing e.g. com.qianmoltd.qianmo/config.yaml still restores seamlessly!
+        let altID = Self.digest(Data(file.path.utf8))
+        if found[existingIdx].id != altID && !found[existingIdx].aliasIDs.contains(altID) {
+          found[existingIdx].aliasIDs.append(altID)
+        }
+        return
+      }
+      seenIndex[dedupeKey] = found.count
       found.append(
         Subscription(
           file: file, vendor: vendor, title: title, active: active, nodes: safe,
