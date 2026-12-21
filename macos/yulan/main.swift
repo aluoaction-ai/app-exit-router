@@ -142,7 +142,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       // B01: Candidate mode NEVER scans production third-party apps/ports or claims production one-shot tickets.
       if !RuntimeEnv.isCandidate {
         if session.pendingUpdate?.needsSwitch != true {
-          _ = Resident.syncDesktopShortcut(to: Bundle.main.bundleURL)
+          let currentBundle = Bundle.main.bundleURL
+          DispatchQueue.global(qos: .utility).async {
+            _ = Resident.syncDesktopShortcut(to: currentBundle)
+          }
         }
         session.scanSources()
         session.scanUpstreams()

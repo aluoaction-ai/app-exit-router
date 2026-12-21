@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -282,7 +283,16 @@ enum Resident {
       defer { try? fm.removeItem(at: tmp) }
       do {
         try URL.writeBookmarkData(bookmark, to: tmp)
+        // Evict Finder's in-memory DesktopServices TNode alias cache before renaming at the same filename.
+        _ = unlink(shortcut.path)
+        if desktopDir == nil {
+          NSWorkspace.shared.noteFileSystemChanged(desktop.path)
+          usleep(450_000)
+        }
         if Darwin.rename(tmp.path, shortcut.path) == 0 {
+          if desktopDir == nil {
+            NSWorkspace.shared.noteFileSystemChanged(shortcut.path)
+          }
           syncedAny = true
         }
       } catch {
