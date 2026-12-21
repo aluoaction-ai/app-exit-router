@@ -12,7 +12,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   var offeredContext: UpdateTransportContext?
   var offeredAllowPreview = false
   var updateRequestSeq = 0
-  var updatePhase: UpdatePhase = .idle
+  var updatePhase: UpdatePhase = .idle {
+    didSet { session.runtimeUpdatePhase = updatePhase }
+  }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()
@@ -237,25 +239,29 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let release = endpoint?.path == "/api/update/check"
       if endpoint?.path == "/api/update/status" {
         let pending = session.pendingUpdate.flatMap { p -> Node? in
-          guard p.needsSwitch || p.phase == UpdatePhase.rollbackFailed.rawValue else { return nil }
+          guard p.needsSwitch || p.isInterrupted || p.phase == UpdatePhase.rollbackFailed.rawValue else { return nil }
           return [
             "version": p.version, "build": p.build, "phase": p.phase,
             "previous_version": p.previousVersion,
             "launch_agent_updated": p.launchAgentUpdated,
+            "last_error": p.lastError ?? "",
           ]
         }
         let pLabel: String = offeredContext?.proxy.sourceLabel ?? ""
         let pScheme: String = offeredContext?.proxy.scheme.uppercased() ?? ""
+        let pendingVal: Any = pending ?? NSNull()
         replyHandler([
           "ok": true,
-          "phase": pending != nil ? (pending?["phase"] ?? updatePhase.rawValue) : updatePhase.rawValue,
+          "phase": session.pendingCorruptMessage != nil ? "corrupt" : (pending != nil ? (pending?["phase"] ?? updatePhase.rawValue) : updatePhase.rawValue),
           "downloading": downloading,
           "has_offer": offered != nil,
-          "offer_version": offered?.version ?? "",
-          "offer_prerelease": offered?.prerelease ?? false,
+          "offer_version": (offered?.version ?? "") as String,
+          "offer_prerelease": (offered?.prerelease ?? false) as Bool,
           "proxy_label": pLabel,
           "proxy_scheme": pScheme,
-          "pending_update": pending ?? NSNull(),
+          "pending_corrupt": session.pendingCorruptMessage != nil,
+          "pending_corrupt_msg": (session.pendingCorruptMessage ?? "") as String,
+          "pending_update": pendingVal,
         ], nil)
         return
       }
@@ -284,8 +290,14 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           else {
             throw Problem("请先点击「重试检查」确认可用更新与受保护代理入口")
           }
-          if let pending = MacUpdate.loadPending(in: session.directory), pending.blocksNewInstall {
-            throw Problem(pending.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止启动新更新，请先手动核查恢复状态" : "已有待切换版本 v\(pending.version)，请先切换或撤销后再安装")
+          switch MacUpdate.loadPendingState(in: session.directory) {
+          case .none: break
+          case .corrupt(let msg):
+            throw Problem("更新事务记录损坏（\(msg)），请先点击「清理损坏记录」")
+          case .loaded(let pending):
+            if pending.blocksNewInstall {
+              throw Problem(pending.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止启动新更新，请先手动核查恢复状态" : "已有未完成或待切换版本 v\(pending.version)，请先切换或撤销后再安装")
+            }
           }
           try session.validateUpdateTransport(oldCtx)
           ctx = oldCtx
@@ -322,6 +334,13 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
               throw failure
             }
           }
+          let extCheck: (() -> String?)? = {
+            guard let extPort = ctx.externalUpstreamPort, let extOld = ctx.externalUpstreamOwner else { return nil }
+            guard listening(extPort), PortOwner.compare(old: extOld, now: UpstreamDiscovery.owner(of: extPort)) == .verifiedSame else {
+              return "外部真实上游端口已断开、换主或不可核实，已即时中止更新"
+            }
+            return nil
+          }
           let result = Result { () throws -> (MacUpdate?, PendingUpdateRecord?) in
             if let item {
               let record = try item.install(
@@ -331,7 +350,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
                 allowPreviewChannel: effectiveAllowPreview,
                 preflightCheck: preflight,
                 cancelToken: cancelToken,
-                ownerLookup: { self.session.currentOwner(of: $0) })
+                ownerLookup: { self.session.currentOwner(of: $0) },
+                externalOwnerCheck: extCheck)
               return (nil, record)
             }
             let found = try MacUpdate.latest(
@@ -341,7 +361,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
               allowPreviewChannel: effectiveAllowPreview,
               preflightCheck: preflight,
               cancelToken: cancelToken,
-              ownerLookup: { self.session.currentOwner(of: $0) })
+              ownerLookup: { self.session.currentOwner(of: $0) },
+              externalOwnerCheck: extCheck)
             return (found, nil)
           }
           DispatchQueue.main.async {
@@ -596,7 +617,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
             return {ok:false,json:async()=>({ok:false,phase:'failed',error:'代理端口 :7890 监听进程已更换，已中止操作（未回退直连）',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',can_retry:true,needs_recheck:true})};
           }
           if(exampleUpdateRollback){
-            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.6-preview.4',version:'1.10.6-preview.4',signed:true,available:false,prerelease:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6-preview.4',phase:'rollbackFailed',previous_version:'1.10.6-preview.3',launch_agent_updated:true}})};
+            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.6-preview.5',version:'1.10.6-preview.5',signed:true,available:false,prerelease:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6-preview.5',phase:'rollbackFailed',previous_version:latestStatus?.version||'1.10.6-preview.5',launch_agent_updated:true,last_error:'检测到守护配置已被外部修改，拒绝覆盖'}})}
           }
           return {ok:true,json:async()=>({ok:true,phase:'available',tag:'1.10.6',version:'1.10.6',signed:true,available:true,prerelease:false,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:null})};
         }
@@ -605,7 +626,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           if(exampleUpdateDownload){
             await wait(10000);
           }
-          return {ok:true,json:async()=>({ok:true,phase:'switchPending',installed:true,version:'1.10.6',launch_agent_updated:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6',phase:'switchPending',previous_version:'1.10.6-preview.3',launch_agent_updated:true}})};
+          return {ok:true,json:async()=>({ok:true,phase:'switchPending',installed:true,version:'1.10.6',launch_agent_updated:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6',phase:'switchPending',previous_version:latestStatus?.version||'1.10.6-preview.5',launch_agent_updated:true}})};
         }
         if(url==='/api/update/rollback'){
           return {ok:true,json:async()=>({ok:true})};
@@ -1130,6 +1151,49 @@ if CommandLine.arguments.contains("--audit") {
     exit(1)
   }
 }
+if CommandLine.arguments.contains("--verify-candidate-isolation") {
+  do {
+    guard RuntimeEnv.isCandidate else {
+      throw Problem("当前产物不是 candidate 隔离构建模式")
+    }
+    try RuntimeEnv.validateCandidateIsolation()
+    guard !RuntimeEnv.isProductionPath(RuntimeEnv.dataDirectoryURL),
+      !RuntimeEnv.isProductionPath(Resident.target),
+      !RuntimeEnv.isProductionPath(RuntimeEnv.candidateInstallParent),
+      RuntimeEnv.defaultSystemProxyStore is SimulatedSystemProxyStore,
+      Subscription.scan().isEmpty,
+      LocalSource.discover().isEmpty,
+      !RuntimeEnv.allowSystemProxyWrite,
+      !RuntimeEnv.allowLaunchAgentMutation,
+      !RuntimeEnv.allowProductionSources
+    else {
+      throw Problem("候选隔离边界断言未通过")
+    }
+    // Verify LaunchAgent register/disable and LiveSystemProxyStore hard-fail in candidate mode.
+    var regBlocked = false
+    do { try Resident.register(Bundle.main.bundleURL) } catch { regBlocked = true }
+    guard regBlocked else { throw Problem("候选模式未拦截 LaunchAgent 注册") }
+    var disBlocked = false
+    do { try Resident.disable() } catch { disBlocked = true }
+    guard disBlocked else { throw Problem("候选模式未拦截 LaunchAgent 禁用") }
+    var liveBlocked = false
+    do { try LiveSystemProxyStore().apply(updates: [:]) } catch { liveBlocked = true }
+    guard liveBlocked else { throw Problem("候选模式未拦截真实系统代理写入") }
+    print("PASS candidate isolation verified: bundle=\(RuntimeEnv.bundleID) port=\(RuntimeEnv.listenPort) data=\(RuntimeEnv.dataDirectoryURL.lastPathComponent)")
+    exit(0)
+  } catch {
+    fputs("FAIL \(error.localizedDescription)\n", stderr)
+    exit(78)
+  }
+}
+if RuntimeEnv.isCandidate && !snapshot {
+  do {
+    try RuntimeEnv.validateCandidateIsolation()
+  } catch {
+    fputs("FAIL candidate isolation rejected startup: \(error.localizedDescription)\n", stderr)
+    exit(78)
+  }
+}
 if !snapshot {
   let other = NSRunningApplication.runningApplications(
     withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
@@ -1140,6 +1204,17 @@ if !snapshot {
       exit(0)
     }
     exit(75)
+  }
+  if RuntimeEnv.isCandidate {
+    let lockDir = RuntimeEnv.dataDirectoryURL
+    try? fm.createDirectory(at: lockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let lockPath = lockDir.appendingPathComponent(".instance.lock").path
+    let fd = open(lockPath, O_WRONLY | O_CREAT | O_NOFOLLOW, 0o600)
+    if fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0 {
+      close(fd)
+      fputs("候选实例已在运行\n", stderr)
+      exit(75)
+    }
   }
 }
 let app = NSApplication.shared

@@ -368,7 +368,9 @@ protocol ProxySystemStore: AnyObject {
   func applyTransactional(
     updates: [String: Node],
     expectedBefore: [String: Node]?,
-    onPhase: (ProxyTxPhase) -> Void,
+    ownerCheck: (() throws -> Void)?,
+    isCancelled: (() -> Bool)?,
+    onPhase: (ProxyTxPhase) throws -> Void,
     didCommit: inout Bool
   ) throws
 }
@@ -377,21 +379,31 @@ extension ProxySystemStore {
   func applyTransactional(
     updates: [String: Node],
     expectedBefore: [String: Node]?,
-    onPhase: (ProxyTxPhase) -> Void,
+    ownerCheck: (() throws -> Void)?,
+    isCancelled: (() -> Bool)?,
+    onPhase: (ProxyTxPhase) throws -> Void,
     didCommit: inout Bool
   ) throws {
-    onPhase(.prechecked)
+    if isCancelled?() == true { throw Problem("操作已取消或超时，未提交系统代理") }
+    try onPhase(.prechecked)
     if let expectedBefore {
+      let enabledNow = try readEnabledServices()
+      let enabledIDs = Set(enabledNow.map(\.id))
+      guard enabledIDs == Set(expectedBefore.keys) else {
+        throw Problem("授权期间网络服务列表已变化（含新增/停用），未覆盖")
+      }
       for (id, expect) in expectedBefore {
         guard let cur = readService(id: id), NSDictionary(dictionary: cur).isEqual(to: expect) else {
           throw Problem("授权期间系统代理已被修改，已中止接管")
         }
       }
     }
-    onPhase(.committing)
+    try ownerCheck?()
+    if isCancelled?() == true { throw Problem("操作已取消或超时，未提交系统代理") }
+    try onPhase(.committing)
     didCommit = true
     try apply(updates: updates)
-    onPhase(.applied)
+    try onPhase(.applied)
   }
 }
 
@@ -432,41 +444,54 @@ final class LiveSystemProxyStore: ProxySystemStore {
 
   func apply(updates: [String: Node]) throws {
     var committed = false
-    try applyTransactional(updates: updates, expectedBefore: nil, onPhase: { _ in }, didCommit: &committed)
+    try applyTransactional(updates: updates, expectedBefore: nil, ownerCheck: nil, isCancelled: nil, onPhase: { _ in }, didCommit: &committed)
   }
 
   func applyTransactional(
     updates: [String: Node],
     expectedBefore: [String: Node]?,
-    onPhase: (ProxyTxPhase) -> Void,
+    ownerCheck: (() throws -> Void)?,
+    isCancelled: (() -> Bool)?,
+    onPhase: (ProxyTxPhase) throws -> Void,
     didCommit: inout Bool
   ) throws {
+    if RuntimeEnv.isCandidate || !RuntimeEnv.allowSystemProxyWrite {
+      throw Problem("候选隔离模式禁止修改真实系统代理")
+    }
     var localCommit = false
     defer { didCommit = localCommit }
-    try ProxyAuthorization.shared.withPreferences { prefs in
-      onPhase(.locking)
+    try ProxyAuthorization.shared.withPreferences(isCancelled: isCancelled) { prefs in
+      if isCancelled?() == true { throw Problem("操作已取消或超时，未提交系统代理") }
+      try onPhase(.locking)
       guard let set = SCNetworkSetCopyCurrent(prefs),
         let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
       else { throw Problem("无法确认当前网络服务") }
-      // Re-verify service configuration AFTER acquiring SCPreferencesLock (closes auth-prompt TOCTOU).
+      // Re-verify FULL enabled service set & proxy config AFTER acquiring SCPreferencesLock (P0-02).
       if let expectedBefore {
-        var found = 0
-        for service in services {
-          guard let id = SCNetworkServiceGetServiceID(service) as String?, let expect = expectedBefore[id] else { continue }
-          guard let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
+        var currentEnabledIDs = Set<String>()
+        for service in services where SCNetworkServiceGetEnabled(service) {
+          guard let id = SCNetworkServiceGetServiceID(service) as String?,
+            let iface = SCNetworkServiceGetInterface(service),
+            let bsd = SCNetworkInterfaceGetBSDName(iface) as String?, bsd.hasPrefix("en"),
+            let proto = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies),
             SCNetworkProtocolGetEnabled(proto)
-          else { throw Problem("网络服务代理协议已变化") }
-          let current = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
-          guard NSDictionary(dictionary: current).isEqual(to: expect) else {
-            throw Problem("授权期间系统代理已被其他程序或用户修改，未覆盖")
+          else { continue }
+          currentEnabledIDs.insert(id)
+          if let expect = expectedBefore[id] {
+            let current = SCNetworkProtocolGetConfiguration(proto) as? Node ?? [:]
+            guard NSDictionary(dictionary: current).isEqual(to: expect) else {
+              throw Problem("授权期间系统代理已被其他程序或用户修改，未覆盖")
+            }
           }
-          found += 1
         }
-        guard found == expectedBefore.count else {
-          throw Problem("授权期间网络服务列表已变化，未覆盖")
+        guard currentEnabledIDs == Set(expectedBefore.keys) else {
+          throw Problem("授权期间网络服务集合已变化（含新增/移除），未覆盖")
         }
       }
-      onPhase(.prechecked)
+      // Re-verify prior proxy owner INSIDE transaction lock before Commit!
+      try ownerCheck?()
+      if isCancelled?() == true { throw Problem("操作已取消或超时，未提交系统代理") }
+      try onPhase(.prechecked)
       var applied = 0
       for service in services {
         guard let id = SCNetworkServiceGetServiceID(service) as String?, let next = updates[id] else { continue }
@@ -484,17 +509,17 @@ final class LiveSystemProxyStore: ProxySystemStore {
       guard applied == updates.count else {
         throw Problem("系统代理服务数量不匹配，未提交")
       }
-      onPhase(.committing)
+      try onPhase(.committing)
       guard SCPreferencesCommitChanges(prefs) else {
         throw Problem("系统代理提交失败（未提交持久配置）")
       }
       // Once Commit succeeds, persistent preferences MAY already be mutated even if Apply fails!
       localCommit = true
-      onPhase(.partialOrUncertain)
+      try? onPhase(.partialOrUncertain)
       guard SCPreferencesApplyChanges(prefs) else {
         throw Problem("系统代理已提交但应用失败，已保留恢复收据")
       }
-      onPhase(.applied)
+      try onPhase(.applied)
     }
   }
 }
@@ -521,7 +546,8 @@ private final class ProxyAuthorization: @unchecked Sendable {
     if ContinuousClock.now >= deadline { clearLocked() }
   }
 
-  func withPreferences(_ write: (SCPreferences) throws -> Void) throws {
+  func withPreferences(isCancelled: (() -> Bool)? = nil, _ write: (SCPreferences) throws -> Void) throws {
+    if isCancelled?() == true { throw Problem("操作已取消或超时，未请求系统授权") }
     guard lock.try() else { throw Problem("正在应用网络设置") }
     defer { lock.unlock() }
     if ContinuousClock.now >= deadline { clearLocked() }
@@ -539,6 +565,7 @@ private final class ProxyAuthorization: @unchecked Sendable {
         self?.expire()
       }
     }
+    if isCancelled?() == true { throw Problem("等待授权期间操作已取消或超时，未提交修改") }
     guard let reference,
       let prefs = SCPreferencesCreateWithAuthorization(nil, "IP 出口稳定器" as CFString, nil, reference),
       SCPreferencesLock(prefs, false)
@@ -637,17 +664,19 @@ struct ProxyReceipt: Codable {
     }
   }
 
-  static func updatePhase(at file: URL, matchingTxID txID: String?, phase: ProxyTxPhase, committed: Bool) {
-    guard var cur = try? loadValidated(from: file) else { return }
-    if let txID, cur.txID != txID { return }
+  static func updatePhase(at file: URL, matchingTxID txID: String?, phase: ProxyTxPhase, committed: Bool) throws {
+    var cur = try loadValidated(from: file)
+    if let txID, cur.txID != txID {
+      throw Problem("恢复收据事务标识不符，已拒绝覆盖他人收据")
+    }
     cur.txPhase = phase
     cur.committed = committed
-    guard let data = try? JSONEncoder().encode(cur) else { return }
+    let data = try JSONEncoder().encode(cur)
     let dir = file.deletingLastPathComponent()
     let tmp = dir.appendingPathComponent(".handoff.\(UUID().uuidString).tmp")
     defer { try? fm.removeItem(at: tmp) }
     let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { return }
+    guard fd >= 0 else { throw Problem("无法创建恢复收据临时文件") }
     var ok = true
     data.withUnsafeBytes { raw in
       guard let base = raw.baseAddress else { ok = false; return }
@@ -660,32 +689,44 @@ struct ProxyReceipt: Codable {
     }
     if ok { ok = (fchmod(fd, 0o600) == 0 && fsync(fd) == 0) }
     close(fd)
-    if ok { _ = rename(tmp.path, file.path) }
+    guard ok, rename(tmp.path, file.path) == 0 else {
+      throw Problem("恢复收据状态更新落盘失败")
+    }
+    let dfd = open(dir.path, O_RDONLY | O_DIRECTORY)
+    if dfd >= 0 {
+      let dirOK = (fsync(dfd) == 0)
+      close(dfd)
+      if !dirOK { throw Problem("恢复收据目录同步失败") }
+    }
   }
 
   static func touchesOurs(_ dict: Node) -> Bool {
-    schemes.contains { scheme in
+    let myPort = RuntimeEnv.listenPort
+    return schemes.contains { scheme in
       dict[scheme + "Enable"] as? Int == 1
         && ["127.0.0.1", "localhost", "::1"].contains((dict[scheme + "Proxy"] as? String ?? "").lowercased())
-        && dict[scheme + "Port"] as? Int == previewPort
+        && dict[scheme + "Port"] as? Int == myPort
     }
   }
 
   static func owns(_ dict: Node) -> Bool {
-    Observation.compatible(dict, port: previewPort)
+    let myPort = RuntimeEnv.listenPort
+    return Observation.compatible(dict, port: myPort)
       && schemes.allSatisfy {
         dict[$0 + "Enable"] as? Int == 1 && dict[$0 + "Proxy"] as? String == "127.0.0.1"
       }
   }
   static func available(_ dict: Node) -> Bool {
-    Observation.compatible(dict, port: previewPort)
+    let myPort = RuntimeEnv.listenPort
+    return Observation.compatible(dict, port: myPort)
       && schemes.allSatisfy {
         dict[$0 + "Enable"] as? Int != 1 && dict[$0 + "User"] == nil && dict[$0 + "Password"] == nil
       }
   }
   static func claimable(_ old: Node, vergePort: Int?) -> Bool {
+    let myPort = RuntimeEnv.listenPort
     if available(old) { return true }
-    guard let port = vergePort, port != previewPort, Observation.compatible(old, port: port)
+    guard let port = vergePort, port != myPort, Observation.compatible(old, port: port)
     else { return false }
     return schemes.allSatisfy { key in
       old[key + "User"] == nil && old[key + "Password"] == nil &&
@@ -694,11 +735,12 @@ struct ProxyReceipt: Codable {
   }
   static func pointingHere(_ old: Node, vergePort: Int? = nil) throws -> Node {
     guard claimable(old, vergePort: vergePort) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
+    let myPort = RuntimeEnv.listenPort
     var next = old
     for key in schemes {
       next[key + "Enable"] = 1
       next[key + "Proxy"] = "127.0.0.1"
-      next[key + "Port"] = previewPort
+      next[key + "Port"] = myPort
     }
     return next
   }
@@ -713,31 +755,42 @@ struct ProxyReceipt: Codable {
     return next
   }
 
-  func alreadyRestored(store: ProxySystemStore = LiveSystemProxyStore(), checkDynamic: Bool = true) -> Bool {
+  func alreadyRestored(store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore, checkDynamic: Bool = true) -> Bool {
     var count = 0
+    var expectedPortByUserOff = true
+    var restoredExpectedSample: Node?
     for (id, raw) in originals {
       guard let old = try? PropertyListSerialization.propertyList(from: raw, format: nil) as? Node,
         let now = store.readService(id: id)
       else { return false }
       if Self.touchesOurs(now) { return false }
-      if case .verge = prior, Self.available(now) {
+      let matchesExact = NSDictionary(dictionary: now.filter { Self.keys.contains($0.key) }).isEqual(to: old)
+      if matchesExact {
+        if !Self.available(old) { expectedPortByUserOff = false }
+        restoredExpectedSample = old
         count += 1
         continue
       }
-      if prior == PreviousVPN.none, Self.available(now) {
+      // User manually disabled proxy while we ran: allow keeping it OFF.
+      if (prior == PreviousVPN.none || { if case .verge = prior { return true }; return false }()), Self.available(now) {
         count += 1
         continue
       }
-      if !NSDictionary(dictionary: now.filter { Self.keys.contains($0.key) }).isEqual(to: old) {
-        return false
-      }
-      count += 1
+      return false
     }
     guard count == originals.count && count > 0 else { return false }
     if checkDynamic {
-      // Dynamic store unreadable/nil MUST NOT be treated as restored!
+      // Dynamic store unreadable/nil or still touching ours MUST NOT be treated as restored!
       guard let dyn = store.dynamicProxy() else { return false }
       if Self.owns(dyn) || Self.touchesOurs(dyn) { return false }
+      if expectedPortByUserOff {
+        if !Self.available(dyn) { return false }
+      } else if let expected = restoredExpectedSample, let snap = priorSnapshot, let expPort = snap.claimedPort {
+        // Accept dynamic store matching expected original port OR completely disabled (user turned OFF).
+        let dynMatchesPort = Observation.compatible(dyn, port: expPort)
+        let dynMatchesExact = NSDictionary(dictionary: dyn.filter { Self.keys.contains($0.key) }).isEqual(to: expected)
+        if !(dynMatchesPort || dynMatchesExact || Self.available(dyn)) { return false }
+      }
     }
     return true
   }
@@ -748,8 +801,10 @@ struct ProxyReceipt: Codable {
     restore: ProxyReceipt? = nil,
     claimedPort: Int? = nil,
     snapshot: PriorNetworkSnapshot? = nil,
-    store: ProxySystemStore = LiveSystemProxyStore(),
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)
+    store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore,
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    isListeningFn: @escaping (Int) -> Bool = listening,
+    isCancelled: (() -> Bool)? = nil
   ) throws {
     let invalid = Problem("网络服务或代理配置不匹配，未强制覆盖")
     let previousPort: Int?
@@ -776,11 +831,21 @@ struct ProxyReceipt: Codable {
       }
       guard saved.count == restore.originals.count, !saved.isEmpty else { throw invalid }
       var didCommit = false
+      func lockedOwnerCheck() throws {
+        guard let port = restore.priorSnapshot?.claimedPort ?? restore.claimedPort,
+          let oldOwner = restore.priorSnapshot?.claimedOwner
+        else { return }
+        guard isListeningFn(port), PortOwner.compare(old: oldOwner, now: ownerLookup(port)) == .verifiedSame else {
+          throw Problem("恢复前原上游端口身份已变化或断开，未提交覆盖")
+        }
+      }
       try store.applyTransactional(
         updates: updates,
         expectedBefore: expectedBefore,
+        ownerCheck: restore.priorSnapshot?.claimedPort != nil ? lockedOwnerCheck : nil,
+        isCancelled: isCancelled,
         onPhase: { ph in
-          updatePhase(at: file, matchingTxID: restore.txID, phase: ph == .applied ? .restoring : ph, committed: ph == .partialOrUncertain || ph == .applied)
+          try updatePhase(at: file, matchingTxID: restore.txID, phase: ph == .applied ? .restoring : ph, committed: ph == .partialOrUncertain || ph == .applied)
         },
         didCommit: &didCommit)
       return
@@ -819,23 +884,38 @@ struct ProxyReceipt: Codable {
     }
     try writeExclusively(receipt, to: file)
     var didCommit = false
+    func installOwnerCheck() throws {
+      guard let port = claimedPort, let snapOwner = snapshot?.claimedOwner else { return }
+      guard isListeningFn(port) else {
+        throw Problem("等待授权期间原代理端口 :\(port) 已断开，未提交接管")
+      }
+      let nowOwner = ownerLookup(port)
+      let cmp = PortOwner.compare(old: snapOwner, now: nowOwner)
+      guard cmp == .verifiedSame || (snapOwner.status == "privileged_or_unknown" && cmp == .unknownBoth) else {
+        throw Problem("等待授权期间原代理端口 :\(port) 身份变化，未提交接管")
+      }
+    }
     do {
       try store.applyTransactional(
         updates: updates,
         expectedBefore: expectedBefore,
+        ownerCheck: claimedPort != nil ? installOwnerCheck : nil,
+        isCancelled: isCancelled,
         onPhase: { ph in
-          updatePhase(at: file, matchingTxID: txID, phase: ph, committed: ph == .partialOrUncertain || ph == .applied)
+          try updatePhase(at: file, matchingTxID: txID, phase: ph, committed: ph == .partialOrUncertain || ph == .applied)
         },
         didCommit: &didCommit)
     } catch {
-      // ONLY delete receipt if we KNOW nothing was committed AND this receipt still belongs to our txID.
-      // If Commit succeeded and Apply failed (or state is uncertain), KEEP receipt as partialOrUncertain!
       if !didCommit {
         if let onDisk = try? loadValidated(from: file), onDisk.txID == txID, onDisk.committed != true {
           try? fm.removeItem(at: file)
         }
       } else {
-        updatePhase(at: file, matchingTxID: txID, phase: .partialOrUncertain, committed: true)
+        do {
+          try updatePhase(at: file, matchingTxID: txID, phase: .partialOrUncertain, committed: true)
+        } catch {
+          throw Problem("系统代理已提交但状态不确定且收据标记失败，请保留现场并手动检查")
+        }
       }
       throw error
     }
@@ -846,7 +926,7 @@ struct Takeover {
   let receipt: URL
   var pending: Bool { fm.fileExists(atPath: receipt.path) }
 
-  static func waitForProxy(store: ProxySystemStore = LiveSystemProxyStore()) throws {
+  static func waitForProxy(store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore) throws {
     for _ in 0..<20 {
       if let s = store.dynamicProxy(), ProxyReceipt.owns(s) { return }
       usleep(100_000)
@@ -858,30 +938,49 @@ struct Takeover {
     _ previous: PreviousVPN,
     claimedPort: Int? = nil,
     snapshot: PriorNetworkSnapshot? = nil,
-    store: ProxySystemStore = LiveSystemProxyStore(),
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
-    isListeningFn: (Int) -> Bool = listening,
+    store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore,
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    isListeningFn: @escaping (Int) -> Bool = listening,
+    isCancelled: (() -> Bool)? = nil,
     verifyFn: (() throws -> Void)? = nil
   ) throws {
-    guard !pending else { throw Problem("网络已变化，请重新检查") }
+    guard !pending else { throw Problem("已有未清理的恢复收据，请先恢复原网络") }
     guard previous == PreviousVPN.none else {
       throw Problem("已禁用自动断开第三方 VPN，请使用「上游端口模式」或「仅本地入口」")
+    }
+    let myTxID = snapshot?.txID ?? UUID().uuidString
+    let mySnap = snapshot.map { s -> PriorNetworkSnapshot in
+      if s.txID == myTxID { return s }
+      return PriorNetworkSnapshot(
+        txID: myTxID, capturedAtEpoch: s.capturedAtEpoch, kind: s.kind, services: s.services,
+        claimedPort: s.claimedPort, claimedScheme: s.claimedScheme, claimedOwner: s.claimedOwner,
+        measuredPriorExit: s.measuredPriorExit, activeTunnelDetected: s.activeTunnelDetected)
     }
     try Self.switchOver(
       claim: {
         try ProxyReceipt.apply(
           file: receipt, previous: PreviousVPN.none,
-          claimedPort: claimedPort, snapshot: snapshot, store: store, ownerLookup: ownerLookup)
+          claimedPort: claimedPort, snapshot: mySnap, store: store,
+          ownerLookup: ownerLookup, isListeningFn: isListeningFn, isCancelled: isCancelled)
+        if isCancelled?() == true { throw Problem("等待系统代理生效期间操作已取消") }
         try Self.waitForProxy(store: store)
       },
       disconnect: { },
       verify: {
         if let verifyFn { try verifyFn() }
-        else { try checkEnvironment(previewCore, verifySignature: false, owned: true) }
+        else if !RuntimeEnv.isCandidate {
+          try checkEnvironment(previewCore, verifySignature: false, owned: true)
+        }
       },
       rollback: {
+        // P0-02: ONLY roll back a receipt that actually exists AND belongs to THIS txID!
+        guard pending else { return }
+        if let onDisk = try? ProxyReceipt.loadValidated(from: receipt), onDisk.txID != myTxID {
+          return
+        }
         try restore(
           reason: .initialHandoffFailure,
+          expectedTxID: myTxID,
           store: store,
           ownerLookup: ownerLookup,
           isListeningFn: isListeningFn)
@@ -910,18 +1009,25 @@ struct Takeover {
   // All normal restores route through RecoveryDecisionEngine — never blind-overwrite unsafe/changed targets.
   func restore(
     reason: RecoveryReason = .userManualRestore,
-    store: ProxySystemStore = LiveSystemProxyStore(),
+    expectedTxID: String? = nil,
+    store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore,
     checkDynamic: Bool = true,
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
-    isListeningFn: (Int) -> Bool = listening,
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    isListeningFn: @escaping (Int) -> Bool = listening,
     targetExit: [String: ExitPair] = [:]
   ) throws {
     guard pending else { return }
     let data = try ProxyReceipt.loadValidated(from: receipt)
+    if let expectedTxID, data.txID != expectedTxID {
+      throw Problem("恢复收据不属于当前接管事务，已拒绝修改")
+    }
     guard !data.isLegacy else {
       throw Problem("检测到旧版接管收据，已阻止自动修改第三方 VPN；请使用明确的「历史收据迁移/恢复」入口")
     }
     if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
+      if let expectedTxID, (try? ProxyReceipt.loadValidated(from: receipt))?.txID != expectedTxID {
+        throw Problem("收据事务标识变化，未删除")
+      }
       try fm.removeItem(at: receipt)
       return
     }
@@ -940,21 +1046,24 @@ struct Takeover {
       isListening: alive,
       targetExit: targetExit)
     guard decision.allowed else {
-      ProxyReceipt.updatePhase(at: receipt, matchingTxID: data.txID, phase: .recoveryHeld, committed: data.committed ?? true)
-      throw Problem(decision.reasonText + "（已保留恢复收据）")
+      let holdErr = (try? ProxyReceipt.updatePhase(at: receipt, matchingTxID: data.txID, phase: .recoveryHeld, committed: data.committed ?? true)) == nil ? "（收据状态落盘失败，请手动核查）" : "（已保留恢复收据）"
+      throw Problem(decision.reasonText + holdErr)
     }
     try ProxyReceipt.apply(
       file: receipt, previous: nil, restore: data,
-      claimedPort: data.claimedPort, store: store, ownerLookup: ownerLookup)
+      claimedPort: data.claimedPort, store: store,
+      ownerLookup: ownerLookup, isListeningFn: isListeningFn)
     for _ in 0..<20 {
       if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
-        try fm.removeItem(at: receipt)
+        if let onDisk = try? ProxyReceipt.loadValidated(from: receipt), onDisk.txID == data.txID {
+          try fm.removeItem(at: receipt)
+        }
         return
       }
       usleep(100_000)
     }
-    ProxyReceipt.updatePhase(at: receipt, matchingTxID: data.txID, phase: .recoveryHeld, committed: true)
-    throw Problem("原系统代理状态未确认（已保留恢复收据）")
+    let holdErr = (try? ProxyReceipt.updatePhase(at: receipt, matchingTxID: data.txID, phase: .recoveryHeld, committed: true)) == nil ? "（收据标记落盘失败）" : "（已保留恢复收据）"
+    throw Problem("原系统代理状态未确认" + holdErr)
   }
 
   func restoreLegacyReceipt(userAuthorized: Bool) throws {
@@ -1017,37 +1126,47 @@ extension Session {
     startRequested = false
     startPhase = "validating"
     do {
-      let store = LiveSystemProxyStore()
+      let store = RuntimeEnv.defaultSystemProxyStore
       if isPortMode {
         let bindings = try validatedUpstreamBindings()
         guard !bindings.isEmpty else { throw Problem("请先选择一个可用的本机上游代理端口") }
         if !startLocal {
-          let routes = VPNInventory.routes()
-          let vpn = try VPNInventory.read()
-          let services = try store.readEnabledServices().map {
-            try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
-          }
-          guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
-            (try? Observation.sample())?.tun != true
-          else {
-            throw Problem("检测到活跃 VPN 隧道；为不干扰第三方软件，请改用「仅本地入口」")
-          }
-          let snap = PriorNetworkSnapshot.classify(
-            services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
-            vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
-          if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
-            throw Problem("原系统代理存在 PAC、多协议冲突或无法核实，未覆盖；可改用「仅开启本地入口」")
-          }
-          if let port = snap.claimedPort {
-            guard bindings.values.contains(where: { $0.port == port }) else {
-              throw Problem("原系统代理端口 :\(port) 未绑定到上游模式，未覆盖")
+          if RuntimeEnv.isCandidate {
+            let services = try store.readEnabledServices().map {
+              try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
             }
+            let snap = PriorNetworkSnapshot.classify(
+              services: services, routes: ["en0"], vpnActive: false,
+              vpnUncertain: false, ownerLookup: currentOwner(of:))
+            claimedSystemProxyPort = nil
+            takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
+            handoff = PreviousVPN.none
+          } else {
+            let routes = VPNInventory.routes()
+            let vpn = try VPNInventory.read()
+            let services = try store.readEnabledServices().map {
+              try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
+            }
+            guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
+              (try? Observation.sample())?.tun != true
+            else {
+              throw Problem("检测到活跃 VPN 隧道；为不干扰第三方软件，请改用「仅本地入口」")
+            }
+            let snap = PriorNetworkSnapshot.classify(
+              services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+              vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
+            if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
+              throw Problem("原系统代理存在 PAC、多协议冲突或无法核实，未覆盖；可改用「仅开启本地入口」")
+            }
+            if let port = snap.claimedPort {
+              guard bindings.values.contains(where: { $0.port == port }) else {
+                throw Problem("原系统代理端口 :\(port) 未绑定到上游模式，未覆盖")
+              }
+            }
+            claimedSystemProxyPort = snap.claimedPort
+            takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
+            handoff = PreviousVPN.none
           }
-          claimedSystemProxyPort = snap.claimedPort
-          takeoverContext = TakeoverContext(
-            snapshot: snap,
-            capturedAt: Date())
-          handoff = PreviousVPN.none
         } else {
           takeoverContext = nil
           claimedSystemProxyPort = nil
@@ -1062,37 +1181,47 @@ extension Session {
       }
       _ = try profile.independent.validate(nodes)
       if !startLocal {
-        let routes = VPNInventory.routes()
-        let vpn = try VPNInventory.read()
-        let services = try store.readEnabledServices().map {
-          try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
-        }
-        guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
-          (try? Observation.sample())?.tun != true
-        else {
-          throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
-        }
-        let snap = PriorNetworkSnapshot.classify(
-          services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
-          vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
-        if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
-          throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
-        }
-        if let port = snap.claimedPort {
-          guard upstreams.contains(where: { $0.port == port && $0.usable }) else {
-            throw Problem("已有其他系统代理端口 :\(port)，未覆盖；可改用「仅开启本地入口」")
+        if RuntimeEnv.isCandidate {
+          let services = try store.readEnabledServices().map {
+            try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
           }
+          let snap = PriorNetworkSnapshot.classify(
+            services: services, routes: ["en0"], vpnActive: false,
+            vpnUncertain: false, ownerLookup: currentOwner(of:))
+          claimedSystemProxyPort = nil
+          takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
+          handoff = PreviousVPN.none
+        } else {
+          let routes = VPNInventory.routes()
+          let vpn = try VPNInventory.read()
+          let services = try store.readEnabledServices().map {
+            try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
+          }
+          guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
+            (try? Observation.sample())?.tun != true
+          else {
+            throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
+          }
+          let snap = PriorNetworkSnapshot.classify(
+            services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+            vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
+          if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
+            throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
+          }
+          if let port = snap.claimedPort {
+            guard upstreams.contains(where: { $0.port == port && $0.usable }) else {
+              throw Problem("已有其他系统代理端口 :\(port)，未覆盖；可改用「仅开启本地入口」")
+            }
+          }
+          claimedSystemProxyPort = snap.claimedPort
+          takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
+          for pin in profile.pins.prefix(3).compactMap({ $0 }) {
+            guard let host = nodes[pin.name]?["server"] as? String, !host.hasPrefix("127."),
+              !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host.lowercased())
+            else { throw Problem("私有订阅模式需要可独立使用的远程节点；本机端口请切换至「上游端口模式」") }
+          }
+          handoff = PreviousVPN.none
         }
-        claimedSystemProxyPort = snap.claimedPort
-        takeoverContext = TakeoverContext(
-          snapshot: snap,
-          capturedAt: Date())
-        for pin in profile.pins.prefix(3).compactMap({ $0 }) {
-          guard let host = nodes[pin.name]?["server"] as? String, !host.hasPrefix("127."),
-            !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host.lowercased())
-          else { throw Problem("私有订阅模式需要可独立使用的远程节点；本机端口请切换至「上游端口模式」") }
-        }
-        handoff = PreviousVPN.none
       } else {
         takeoverContext = nil
         claimedSystemProxyPort = nil
@@ -1140,7 +1269,11 @@ extension Session {
     return target
   }
   func releaseNetwork(source: AuditSource = .menu) {
+    // P0-05: cancel active update transfer FIRST, before any blocking restore/authorization!
+    cancelActiveUpdate("正在恢复原网络，已即时中止更新传输")
+    cancelAutoReconnect()
     guard !installing else { return }
+    let expectedTx = takeoverContext?.snapshot.txID
     handoff = nil
     claimedSystemProxyPort = nil
     takeoverContext = nil
@@ -1157,7 +1290,8 @@ extension Session {
         let targetExit = isPortMode ? (profile.upstreamBaseline ?? [:]) : profile.independent.expected
         try takeover.restore(
           reason: .userManualRestore,
-          store: (isolatedTestMode ? testProxyStore : nil) ?? LiveSystemProxyStore(),
+          expectedTxID: expectedTx,
+          store: (isolatedTestMode ? testProxyStore : nil) ?? RuntimeEnv.defaultSystemProxyStore,
           ownerLookup: currentOwner(of:),
           isListeningFn: isPortListening(_:),
           targetExit: targetExit)

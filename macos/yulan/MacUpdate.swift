@@ -21,6 +21,12 @@ enum UpdatePhase: String, Codable, Equatable {
   case cancelled = "cancelled"
 }
 
+enum PendingLoadResult: Equatable {
+  case none
+  case loaded(PendingUpdateRecord)
+  case corrupt(String)
+}
+
 struct PendingUpdateRecord: Codable, Equatable {
   let txID: String
   let phase: String
@@ -35,26 +41,30 @@ struct PendingUpdateRecord: Codable, Equatable {
   let previousProgramArguments: [String]?
   let previousPlistSHA256: String?
   let previousPlistBase64: String?
+  let expectedNewPlistBase64: String?
   let newPlistSHA256: String?
   let launchAgentUpdated: Bool
   let installedAt: Int
+  var lastError: String?
 
   var needsSwitch: Bool {
     phase == UpdatePhase.switchPending.rawValue || phase == UpdatePhase.staged.rawValue
   }
 
-  var blocksNewInstall: Bool {
-    needsSwitch
-      || phase == UpdatePhase.rollbackFailed.rawValue
-      || phase == UpdatePhase.preparing.rawValue
+  var isInterrupted: Bool {
+    phase == UpdatePhase.preparing.rawValue
       || phase == UpdatePhase.registering.rawValue
       || phase == UpdatePhase.rollingBack.rawValue
+  }
+
+  var blocksNewInstall: Bool {
+    needsSwitch || phase == UpdatePhase.rollbackFailed.rawValue || isInterrupted
   }
 }
 
 struct MacUpdate {
   static var current: String {
-    Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.6-preview.4"
+    Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.6-preview.5"
   }
   static var currentBuild: Int {
     Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
@@ -209,7 +219,8 @@ struct MacUpdate {
     allowPreviewChannel: Bool = false,
     preflightCheck: (() throws -> Void)? = nil,
     cancelToken: UpdateCancellationToken? = nil,
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    externalOwnerCheck: (() -> String?)? = nil,
     fetchPage: ((Int, VerifiedProxy) throws -> Data)? = nil
   ) throws -> MacUpdate {
     var collected = [Node]()
@@ -225,7 +236,8 @@ struct MacUpdate {
         raw = try Online.fetch(
           url, proxy: proxy, internalAuthPassword: internalAuthPassword,
           allowOfficialHostsOnly: true, preflightCheck: preflightCheck,
-          cancelToken: cancelToken, ownerLookup: ownerLookup)
+          cancelToken: cancelToken, ownerLookup: ownerLookup,
+          externalOwnerCheck: externalOwnerCheck)
       }
       guard let items = try JSONSerialization.jsonObject(with: raw) as? [Node] else {
         throw Problem("发布列表格式无效或触发限流")
@@ -254,7 +266,8 @@ struct MacUpdate {
     publicKeyBase64: String = MacUpdate.verifier,
     preflightCheck: (() throws -> Void)? = nil,
     cancelToken: UpdateCancellationToken? = nil,
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    externalOwnerCheck: (() -> String?)? = nil,
     fetchAsset: ((URL, VerifiedProxy) throws -> Data)? = nil
   ) throws -> Data {
     if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
@@ -274,14 +287,16 @@ struct MacUpdate {
       sig = try Online.fetch(
         sigURL, asset: true, proxy: proxy, internalAuthPassword: internalAuthPassword,
         allowOfficialHostsOnly: true, preflightCheck: preflightCheck,
-        cancelToken: cancelToken, ownerLookup: ownerLookup)
+        cancelToken: cancelToken, ownerLookup: ownerLookup,
+        externalOwnerCheck: externalOwnerCheck)
       if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
       try preflightCheck?()
       try Online.verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
       archive = try Online.fetch(
         zipURL, asset: true, proxy: proxy, internalAuthPassword: internalAuthPassword,
         allowOfficialHostsOnly: true, preflightCheck: preflightCheck,
-        cancelToken: cancelToken, ownerLookup: ownerLookup)
+        cancelToken: cancelToken, ownerLookup: ownerLookup,
+        externalOwnerCheck: externalOwnerCheck)
     }
     if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止") }
     try preflightCheck?()
@@ -290,11 +305,17 @@ struct MacUpdate {
     return archive
   }
 
-  // Structural ZIP validation via built-in python3 zipfile (no fragile column splitting).
-  // Rejects unrecognized/encrypted entries, symlinks, special files, traversal, NFC/case collisions, and zip bombs.
-  static func validateZipEntries(zipPath: URL) throws {
+  // Structural ZIP validation via /usr/bin/python3 zipfile (no fragile column splitting).
+  // Rejects empty/single-dot/traversal segments, NFC/NFD/casefold collisions, symlinks, special files,
+  // encrypted entries, and high-ratio zip bombs; returns normalized manifest for post-extract equality check.
+  @discardableResult
+  static func validateZipEntries(zipPath: URL) throws -> [String] {
+    let pyPath = "/usr/bin/python3"
+    guard fm.isExecutableFile(atPath: pyPath) else {
+      throw Problem("缺少 /usr/bin/python3，无法执行更新包结构安全校验")
+    }
     let pyScript = #"""
-import stat, sys, unicodedata, zipfile
+import json, stat, sys, unicodedata, zipfile
 zp, limit = sys.argv[1], int(sys.argv[2])
 try:
     zf = zipfile.ZipFile(zp, "r")
@@ -304,8 +325,11 @@ with zf:
     infos = zf.infolist()
     if not infos or len(infos) >= 200:
         sys.stderr.write("entry count invalid\n"); sys.exit(3)
-    seen = set()
+    seen_nfc = set()
+    seen_nfd = set()
+    manifest = []
     total = 0
+    total_comp = 0
     for info in infos:
         name = info.filename
         if info.flag_bits & 0x1:
@@ -314,45 +338,64 @@ with zf:
             sys.stderr.write("bad prefix or slash\n"); sys.exit(5)
         if any(ord(c) < 32 or ord(c) == 127 for c in name):
             sys.stderr.write("control char rejected\n"); sys.exit(6)
-        parts = name.split("/")
-        if any(p == ".." for p in parts):
-            sys.stderr.write("path traversal rejected\n"); sys.exit(7)
+        stripped = name.rstrip("/")
+        parts = stripped.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            sys.stderr.write("empty, dot, or traversal segment rejected\n"); sys.exit(7)
         mode = (info.external_attr >> 16)
         ftype = stat.S_IFMT(mode)
         if ftype == stat.S_IFLNK:
             sys.stderr.write("symlink rejected\n"); sys.exit(8)
         if ftype not in (0, stat.S_IFREG, stat.S_IFDIR):
             sys.stderr.write("special file rejected\n"); sys.exit(9)
-        norm = unicodedata.normalize("NFC", name.rstrip("/")).casefold()
-        if norm in seen:
+        norm_nfc = unicodedata.normalize("NFC", stripped).casefold()
+        norm_nfd = unicodedata.normalize("NFD", stripped).casefold()
+        if norm_nfc in seen_nfc or norm_nfd in seen_nfd:
             sys.stderr.write("normalized duplicate rejected\n"); sys.exit(10)
-        seen.add(norm)
-        if info.file_size < 0:
+        seen_nfc.add(norm_nfc)
+        seen_nfd.add(norm_nfd)
+        if info.file_size < 0 or info.compress_size < 0:
             sys.stderr.write("negative size rejected\n"); sys.exit(11)
         total += info.file_size
+        total_comp += info.compress_size
         if total > limit:
             sys.stderr.write("uncompressed limit exceeded\n"); sys.exit(12)
+        if info.file_size > 1_048_576 and info.compress_size > 0 and (info.file_size / info.compress_size) > 50:
+            sys.stderr.write("zip bomb ratio rejected\n"); sys.exit(13)
+        if stripped != "IPExitStabilizer.app":
+            rel = stripped[len("IPExitStabilizer.app/"):]
+            manifest.append(unicodedata.normalize("NFC", rel))
+    if total > 1_048_576 and total_comp > 0 and (total / total_comp) > 50:
+        sys.stderr.write("aggregate zip bomb ratio rejected\n"); sys.exit(14)
+    print(json.dumps(sorted(set(manifest))))
 """#
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    let out = Pipe()
+    p.executableURL = URL(fileURLWithPath: pyPath)
     p.arguments = ["-c", pyScript, zipPath.path, String(maxUncompressedBytes)]
-    p.standardOutput = FileHandle.nullDevice
+    p.standardOutput = out
     p.standardError = FileHandle.nullDevice
     try p.run()
+    let raw = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
-    guard p.terminationStatus == 0 else {
-      throw Problem("Mac 包结构校验失败（含异常条目、加密、符号链接、规范化重名或超限）")
+    guard p.terminationStatus == 0,
+      let manifest = try? JSONSerialization.jsonObject(with: raw) as? [String]
+    else {
+      throw Problem("Mac 包结构校验失败（含异常路径段、加密、软链接、Unicode 重名或压缩比超限）")
     }
+    return manifest
   }
 
-  private static func validateExtractedTree(at root: URL) throws {
+  private static func validateExtractedTree(at root: URL, expectedManifest: [String]? = nil) throws {
     let entries = try fm.contentsOfDirectory(atPath: root.path).filter { !$0.hasSuffix(".zip") }
     guard entries == ["IPExitStabilizer.app"] else {
       throw Problem("Mac 包解压顶层结构异常")
     }
     let app = root.appendingPathComponent("IPExitStabilizer.app")
+    let appPrefix = app.resolvingSymlinksInPath().path + "/"
     var totalBytes = 0
     var count = 0
+    var extracted = Set<String>()
     guard let e = fm.enumerator(at: app, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey], options: []) else {
       throw Problem("无法复核解压目录树")
     }
@@ -368,6 +411,24 @@ with zf:
       guard count < 200, totalBytes <= maxUncompressedBytes else {
         throw Problem("解压结果条目数或体积超出限制")
       }
+      let resolved = item.resolvingSymlinksInPath().path
+      if resolved.hasPrefix(appPrefix) {
+        let rel = String(resolved.dropFirst(appPrefix.count))
+        extracted.insert(rel.precomposedStringWithCanonicalMapping)
+      }
+    }
+    if let expectedManifest {
+      let expSet = Set(expectedManifest.map { $0.precomposedStringWithCanonicalMapping })
+      // Allow ZIP to omit explicit intermediate directory records while forbidding ANY missing or extra file.
+      let extra = extracted.subtracting(expSet).filter { rel in
+        var st = stat()
+        let full = app.appendingPathComponent(rel).path
+        return lstat(full, &st) == 0 && (st.st_mode & S_IFMT) != S_IFDIR
+      }
+      let missing = expSet.subtracting(extracted)
+      guard extra.isEmpty && missing.isEmpty else {
+        throw Problem("解压前后文件清单不一致，已拒绝安装")
+      }
     }
   }
 
@@ -380,23 +441,43 @@ with zf:
     plistTarget: URL = Resident.target,
     preflightCheck: (() throws -> Void)? = nil,
     cancelToken: UpdateCancellationToken? = nil,
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    externalOwnerCheck: (() -> String?)? = nil,
     registerFn: ((URL, URL) throws -> Void)? = nil
   ) throws -> PendingUpdateRecord {
     guard isAvailable(installedVersion: Self.current, allowPreviewChannel: allowPreviewChannel) else {
       throw Problem("没有可安装的新版或未开启预览版更新通道")
     }
-    if let existing = Self.loadPending(in: stateDir), existing.blocksNewInstall {
-      throw Problem(existing.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止启动新更新，请先处理恢复状态" : "已有待处理更新事务，请先完成或撤销")
+    switch Self.loadPendingState(in: stateDir) {
+    case .none: break
+    case .corrupt(let msg): throw Problem("更新事务记录损坏（\(msg)），请先点击「恢复未完成更新」或手动清理")
+    case .loaded(let existing):
+      if existing.blocksNewInstall {
+        throw Problem(existing.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止启动新更新，请先处理恢复状态" : "已有待处理更新事务，请先完成或撤销")
+      }
     }
-    let parent = try parentOverride ?? Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
+    let parent: URL
+    if let parentOverride {
+      if RuntimeEnv.isCandidate && RuntimeEnv.isProductionPath(parentOverride) {
+        throw Problem("候选隔离模式禁止安装到生产目录")
+      }
+      parent = parentOverride
+    } else if RuntimeEnv.isCandidate {
+      let cp = RuntimeEnv.candidateInstallParent
+      try fm.createDirectory(at: cp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      parent = cp
+    } else {
+      parent = try Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
+    }
     let archive = try download(
       proxy: proxy, internalAuthPassword: internalAuthPassword,
-      preflightCheck: preflightCheck, cancelToken: cancelToken, ownerLookup: ownerLookup)
+      preflightCheck: preflightCheck, cancelToken: cancelToken,
+      ownerLookup: ownerLookup, externalOwnerCheck: externalOwnerCheck)
     if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "下载已中止，未安装") }
     try preflightCheck?()
     return try unpack(
-      archive, in: parent, stateDir: stateDir, plistTarget: plistTarget, registerFn: registerFn)
+      archive, in: parent, stateDir: stateDir, plistTarget: plistTarget,
+      preflightCheck: preflightCheck, cancelToken: cancelToken, registerFn: registerFn)
   }
 
   func unpack(
@@ -409,21 +490,40 @@ with zf:
     currentVersionString: String = MacUpdate.current,
     previousAppPath: String? = Bundle.main.bundleURL.path,
     verifyCodesign: Bool = true,
+    verifyArm64: Bool = false,
+    preflightCheck: (() throws -> Void)? = nil,
+    cancelToken: UpdateCancellationToken? = nil,
     registerFn: ((URL, URL) throws -> Void)? = nil,
+    precomputedPlistFn: ((URL) throws -> Data)? = nil,
     postRegisterHook: (() throws -> Void)? = nil
   ) throws -> PendingUpdateRecord {
-    if let existing = Self.loadPending(in: stateDir), existing.blocksNewInstall {
-      throw Problem(existing.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止叠加安装" : "已有未完成的更新事务")
+    if RuntimeEnv.isCandidate && (RuntimeEnv.isProductionPath(parent) || RuntimeEnv.isProductionPath(plistTarget)) {
+      throw Problem("候选隔离模式禁止触碰生产安装目录或 LaunchAgent")
     }
+    switch Self.loadPendingState(in: stateDir) {
+    case .none: break
+    case .corrupt(let msg): throw Problem("更新事务记录损坏（\(msg)），禁止叠加安装")
+    case .loaded(let existing):
+      if existing.blocksNewInstall {
+        throw Problem(existing.phase == UpdatePhase.rollbackFailed.rawValue ? "上次更新回滚未完成，禁止叠加安装" : "已有未完成的更新事务")
+      }
+    }
+    func assertStillValid() throws {
+      if cancelToken?.isCancelled == true { throw Problem(cancelToken?.reason ?? "更新事务已取消") }
+      try preflightCheck?()
+    }
+    try assertStillValid()
     let dir = parent.appendingPathComponent(".router-" + UUID().uuidString)
     try fm.createDirectory(
       at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? fm.removeItem(at: dir) }
     let zip = dir.appendingPathComponent(file)
     try archive.write(to: zip, options: .withoutOverwriting)
-    try Self.validateZipEntries(zipPath: zip)
+    let zipManifest = try Self.validateZipEntries(zipPath: zip)
+    try assertStillValid()
     _ = try Resident.output("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path])
-    try Self.validateExtractedTree(at: dir)
+    try Self.validateExtractedTree(at: dir, expectedManifest: zipManifest)
+    try assertStillValid()
     let app = dir.appendingPathComponent("IPExitStabilizer.app")
     guard let bundle = Bundle(url: app), bundle.bundleIdentifier == expectedBundleID,
       bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version.split(separator: "-")[0].description,
@@ -432,9 +532,14 @@ with zf:
       nextBuild > currentBuildNumber,
       bundle.executableURL?.lastPathComponent == "IPExitStabilizer"
     else { throw Problem("包标识、版本号或构建号不符") }
+    if verifyArm64, let execPath = bundle.executableURL?.path {
+      let arch = (try? Resident.output("/usr/bin/lipo", ["-archs", execPath])) ?? ""
+      guard arch.contains("arm64") else { throw Problem("安装包可执行文件不含 arm64 架构") }
+    }
     if verifyCodesign {
       _ = try Resident.output("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
     }
+    try assertStillValid()
     let dest = parent.appendingPathComponent("IPExitStabilizer-macOS-" + version + ".app")
     guard !fm.fileExists(atPath: dest.path) else {
       throw Problem("此版本已安装（\(dest.lastPathComponent)）")
@@ -446,9 +551,15 @@ with zf:
     let previousSHA = previousPlist.map {
       SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined()
     }
-    let shouldRegister = previousPlist != nil && (registerFn != nil || Resident.registered)
+    let shouldRegister = previousPlist != nil && !RuntimeEnv.isCandidate && (registerFn != nil || Resident.registered)
     let txID = UUID().uuidString
-    func makeRecord(phase: UpdatePhase, newSHA: String? = nil, updated: Bool = false) -> PendingUpdateRecord {
+    func makeRecord(
+      phase: UpdatePhase,
+      expectedNewData: Data? = nil,
+      newSHA: String? = nil,
+      updated: Bool = false,
+      lastError: String? = nil
+    ) -> PendingUpdateRecord {
       PendingUpdateRecord(
         txID: txID, phase: phase.rawValue, version: version, build: nextBuild,
         appPath: dest.path, installParent: parent.path, bundleID: expectedBundleID,
@@ -457,36 +568,44 @@ with zf:
         previousProgramArguments: previousInfo?["ProgramArguments"] as? [String],
         previousPlistSHA256: previousSHA,
         previousPlistBase64: previousPlist?.base64EncodedString(),
+        expectedNewPlistBase64: expectedNewData?.base64EncodedString(),
         newPlistSHA256: newSHA,
         launchAgentUpdated: updated,
-        installedAt: Int(Date().timeIntervalSince1970))
+        installedAt: Int(Date().timeIntervalSince1970),
+        lastError: lastError)
     }
     // WAL step 1: persist preparing record BEFORE moving the new app bundle into installParent.
     try Self.savePending(makeRecord(phase: .preparing), in: stateDir)
     do {
+      try assertStillValid()
       try fm.moveItem(at: app, to: dest)
     } catch {
       try? fm.removeItem(at: Self.pendingFile(in: stateDir))
       throw error
     }
-    // WAL step 2: advance to registering / staged.
-    do {
-      try Self.savePending(makeRecord(phase: shouldRegister ? .registering : .staged), in: stateDir)
-    } catch {
-      var rbErrors = [String]()
-      do { try fm.removeItem(at: dest) } catch { rbErrors.append("新包清理失败") }
-      if rbErrors.isEmpty {
-        try? fm.removeItem(at: Self.pendingFile(in: stateDir))
-        throw Problem("事务记录更新失败，已完整清理新包")
-      }
-      throw Problem("事务记录更新失败且新包清理未完成")
-    }
     var didUpdatePlist = false
+    var expectedNewData: Data?
     var newPlistSHA: String?
     if shouldRegister {
       do {
+        // P1-01/P1-02: precompute expected new plist & persist BEFORE mutating LaunchAgent!
+        if let precomputedPlistFn {
+          expectedNewData = try precomputedPlistFn(dest)
+        } else if registerFn == nil {
+          expectedNewData = try Resident.buildPlistData(for: dest).data
+        }
+        if let d = expectedNewData {
+          newPlistSHA = SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined()
+        }
+        try Self.savePending(makeRecord(phase: .registering, expectedNewData: expectedNewData, newSHA: newPlistSHA, updated: false), in: stateDir)
+        try assertStillValid()
         if let registerFn {
           try registerFn(dest, plistTarget)
+        } else if let d = expectedNewData {
+          try Resident.writePlistAtomically(d, to: plistTarget)
+          guard Resident.registeredAppPath(at: plistTarget) == dest.path else {
+            throw Problem("登录守护写后校验失败")
+          }
         } else {
           try Resident.register(dest, to: plistTarget)
         }
@@ -494,49 +613,112 @@ with zf:
         guard let written = Resident.readRegisteredData(at: plistTarget) else {
           throw Problem("写后无法安全读取新守护配置")
         }
-        newPlistSHA = SHA256.hash(data: written).map { String(format: "%02x", $0) }.joined()
+        let writtenSHA = SHA256.hash(data: written).map { String(format: "%02x", $0) }.joined()
+        if let expected = newPlistSHA, writtenSHA != expected {
+          throw Problem("写入的登录守护内容与预生成摘要不符")
+        }
+        newPlistSHA = writtenSHA
+        expectedNewData = written
         try postRegisterHook?()
       } catch {
         var rollbackErrors = [String]()
-        try? Self.savePending(makeRecord(phase: .rollingBack, newSHA: newPlistSHA, updated: didUpdatePlist), in: stateDir)
-        if let previousPlist {
+        var plistRestored = false
+        let saveRB = { (phase: UpdatePhase, errText: String?) in
           do {
-            try Resident.writePlistAtomically(previousPlist, to: plistTarget)
-            let verifyBack = Resident.readRegisteredData(at: plistTarget)
-            if verifyBack != previousPlist { rollbackErrors.append("原守护内容复核失败") }
-          } catch { rollbackErrors.append("原守护恢复失败") }
-        }
-        do { try fm.removeItem(at: dest) } catch { rollbackErrors.append("暂存新包清理失败") }
-        if !rollbackErrors.isEmpty {
-          do {
-            try Self.savePending(makeRecord(phase: .rollbackFailed, newSHA: newPlistSHA, updated: didUpdatePlist), in: stateDir)
+            try Self.savePending(makeRecord(phase: phase, expectedNewData: expectedNewData, newSHA: newPlistSHA, updated: didUpdatePlist, lastError: errText), in: stateDir)
           } catch {
-            rollbackErrors.append("回滚失败标记落盘失败")
+            rollbackErrors.append("事务记录落盘失败")
           }
-          throw Problem("守护切换失败且回滚未完成（\(rollbackErrors.joined(separator: "、"))），请保留现有应用并手动核查")
+        }
+        saveRB(.rollingBack, error.localizedDescription)
+        if didUpdatePlist, let previousPlist {
+          // Conditional rollback: NEVER overwrite if user externally changed plist to something unrelated!
+          let curNow = Resident.readRegisteredData(at: plistTarget)
+          let curSHA = curNow.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+          if curSHA == previousSHA {
+            plistRestored = true
+          } else if newPlistSHA == nil || curSHA == newPlistSHA {
+            do {
+              try Resident.writePlistAtomically(previousPlist, to: plistTarget)
+              if Resident.readRegisteredData(at: plistTarget) == previousPlist {
+                plistRestored = true
+              } else {
+                rollbackErrors.append("原守护内容复核失败")
+              }
+            } catch { rollbackErrors.append("原守护恢复失败") }
+          } else {
+            rollbackErrors.append("检测到守护配置已被外部修改，拒绝覆盖")
+          }
+        } else {
+          plistRestored = true
+        }
+        // P1-02: ONLY delete dest when LaunchAgent is confirmed NOT pointing to it!
+        if plistRestored {
+          do { try fm.removeItem(at: dest) } catch { rollbackErrors.append("暂存新包清理失败") }
+        } else {
+          rollbackErrors.append("守护尚未安全恢复，已保留新应用避免断链")
+        }
+        if !rollbackErrors.isEmpty {
+          let errJoined = rollbackErrors.joined(separator: "、")
+          do {
+            try Self.savePending(makeRecord(phase: .rollbackFailed, expectedNewData: expectedNewData, newSHA: newPlistSHA, updated: didUpdatePlist, lastError: errJoined), in: stateDir)
+          } catch {
+            throw Problem("守护切换失败且回滚未完成（\(errJoined)、回滚失败标记落盘失败），请保留现有应用并手动核查")
+          }
+          throw Problem("守护切换失败且回滚未完成（\(errJoined)），请保留现有应用并手动核查")
         }
         try? fm.removeItem(at: Self.pendingFile(in: stateDir))
         throw Problem("登录守护切换失败，已完整回滚原守护与安装包")
       }
+    } else {
+      do {
+        try Self.savePending(makeRecord(phase: .staged), in: stateDir)
+      } catch {
+        do {
+          try fm.removeItem(at: dest)
+          try? fm.removeItem(at: Self.pendingFile(in: stateDir))
+          throw Problem("事务记录更新失败，已完整清理新包")
+        } catch let rmErr as Problem {
+          throw rmErr
+        } catch {
+          throw Problem("事务记录更新失败且新包清理未完成，请手动核查安装目录")
+        }
+      }
     }
     let finalPhase: UpdatePhase = shouldRegister ? .switchPending : .staged
-    let record = makeRecord(phase: finalPhase, newSHA: newPlistSHA, updated: didUpdatePlist)
+    let record = makeRecord(phase: finalPhase, expectedNewData: expectedNewData, newSHA: newPlistSHA, updated: didUpdatePlist)
     do {
       try Self.savePending(record, in: stateDir)
     } catch {
       var rollbackErrors = [String]()
+      var plistRestored = !didUpdatePlist
       if didUpdatePlist, let previousPlist {
-        do {
-          try Resident.writePlistAtomically(previousPlist, to: plistTarget)
-          if Resident.readRegisteredData(at: plistTarget) != previousPlist {
-            rollbackErrors.append("原守护复核失败")
-          }
-        } catch { rollbackErrors.append("原守护恢复失败") }
+        let curSHA = Resident.readRegisteredData(at: plistTarget).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+        if curSHA == previousSHA {
+          plistRestored = true
+        } else if curSHA == newPlistSHA {
+          do {
+            try Resident.writePlistAtomically(previousPlist, to: plistTarget)
+            if Resident.readRegisteredData(at: plistTarget) == previousPlist { plistRestored = true }
+            else { rollbackErrors.append("原守护复核失败") }
+          } catch { rollbackErrors.append("原守护恢复失败") }
+        } else {
+          rollbackErrors.append("守护已被外部修改，拒绝覆盖")
+        }
       }
-      do { try fm.removeItem(at: dest) } catch { rollbackErrors.append("暂存新包清理失败") }
+      if plistRestored {
+        do { try fm.removeItem(at: dest) } catch { rollbackErrors.append("暂存新包清理失败") }
+      } else {
+        rollbackErrors.append("已保留新应用避免守护断链")
+      }
       if !rollbackErrors.isEmpty {
-        try? Self.savePending(makeRecord(phase: .rollbackFailed, newSHA: newPlistSHA, updated: didUpdatePlist), in: stateDir)
-        throw Problem("无法保存待切换状态且回滚未完成（\(rollbackErrors.joined(separator: "、"))）")
+        let msg = rollbackErrors.joined(separator: "、")
+        do {
+          try Self.savePending(makeRecord(phase: .rollbackFailed, expectedNewData: expectedNewData, newSHA: newPlistSHA, updated: didUpdatePlist, lastError: msg), in: stateDir)
+        } catch {
+          throw Problem("无法保存待切换状态且回滚与标记均失败（\(msg)）")
+        }
+        throw Problem("无法保存待切换状态且回滚未完成（\(msg)）")
       }
       try? fm.removeItem(at: Self.pendingFile(in: stateDir))
       throw Problem("无法保存待切换状态，已完整回滚本次安装")
@@ -548,10 +730,14 @@ with zf:
     stateDir.appendingPathComponent("pending_update.json")
   }
 
-  static func loadPending(in stateDir: URL) -> PendingUpdateRecord? {
+  static func loadPendingState(in stateDir: URL) -> PendingLoadResult {
     let url = pendingFile(in: stateDir)
+    var lst = stat()
+    if lstat(url.path, &lst) != 0 {
+      return errno == ENOENT ? .none : .corrupt("无法读取事务记录属性")
+    }
     let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
-    guard fd >= 0 else { return nil }
+    guard fd >= 0 else { return .corrupt("事务记录不可安全打开或为符号链接") }
     defer { close(fd) }
     var st = stat()
     guard fstat(fd, &st) == 0,
@@ -559,22 +745,91 @@ with zf:
       st.st_uid == getuid(),
       (st.st_mode & 0o077) == 0,
       st.st_size > 0 && st.st_size <= 262_144
-    else { return nil }
+    else { return .corrupt("事务记录类型、权限或体积异常") }
     var data = Data()
     var buf = [UInt8](repeating: 0, count: 4096)
     while data.count <= 262_144 {
       let n = read(fd, &buf, buf.count)
-      if n <= 0 { break }
+      if n < 0 { return .corrupt("事务记录读取中断") }
+      if n == 0 { break }
       data.append(contentsOf: buf.prefix(n))
     }
     guard let rec = try? JSONDecoder().decode(PendingUpdateRecord.self, from: data),
       !rec.txID.isEmpty, !rec.version.isEmpty, !rec.appPath.isEmpty,
       !rec.bundleID.isEmpty
-    else { return nil }
+    else { return .corrupt("事务记录 JSON 损坏或缺少关键字段") }
     if let currentBid = Bundle.main.bundleIdentifier, rec.bundleID != currentBid {
-      return nil
+      return .corrupt("事务记录应用标识与当前应用不符")
     }
-    return rec
+    return .loaded(rec)
+  }
+
+  static func loadPending(in stateDir: URL) -> PendingUpdateRecord? {
+    if case .loaded(let rec) = loadPendingState(in: stateDir) { return rec }
+    return nil
+  }
+
+  // Idempotent crash reconciliation run on startup for interrupted WAL states (P1-01).
+  @discardableResult
+  static func reconcileOnStartup(
+    in stateDir: URL,
+    plistTarget: URL = Resident.target
+  ) -> PendingLoadResult {
+    switch loadPendingState(in: stateDir) {
+    case .none: return .none
+    case .corrupt(let msg): return .corrupt(msg)
+    case .loaded(var rec):
+      guard rec.isInterrupted else { return .loaded(rec) }
+      let appExists = fm.fileExists(atPath: rec.appPath)
+      let curPlistData = Resident.readRegisteredData(at: plistTarget)
+      let curSHA = curPlistData.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+      func withPhase(_ ph: UpdatePhase, updated: Bool? = nil, err: String? = nil) -> PendingUpdateRecord {
+        PendingUpdateRecord(
+          txID: rec.txID, phase: ph.rawValue, version: rec.version, build: rec.build,
+          appPath: rec.appPath, installParent: rec.installParent, bundleID: rec.bundleID,
+          previousVersion: rec.previousVersion, previousAppPath: rec.previousAppPath,
+          previousLaunchAgentLabel: rec.previousLaunchAgentLabel,
+          previousProgramArguments: rec.previousProgramArguments,
+          previousPlistSHA256: rec.previousPlistSHA256,
+          previousPlistBase64: rec.previousPlistBase64,
+          expectedNewPlistBase64: rec.expectedNewPlistBase64,
+          newPlistSHA256: rec.newPlistSHA256,
+          launchAgentUpdated: updated ?? rec.launchAgentUpdated,
+          installedAt: rec.installedAt,
+          lastError: err ?? rec.lastError)
+      }
+      if rec.phase == UpdatePhase.preparing.rawValue {
+        if !appExists && (rec.previousPlistSHA256 == nil || curSHA == rec.previousPlistSHA256) {
+          try? fm.removeItem(at: pendingFile(in: stateDir))
+          return .none
+        }
+        if appExists && (rec.previousPlistSHA256 == nil || curSHA == rec.previousPlistSHA256) {
+          rec = withPhase(.staged, updated: false, err: "检测到上次安装中断，已转为可清理暂存态")
+          try? savePending(rec, in: stateDir)
+          return .loaded(rec)
+        }
+      }
+      if rec.phase == UpdatePhase.registering.rawValue || rec.phase == UpdatePhase.rollingBack.rawValue {
+        if let expNew = rec.newPlistSHA256, curSHA == expNew, appExists {
+          rec = withPhase(.switchPending, updated: true, err: "检测到上次守护切换已写入但未收尾，可激活或撤销")
+          try? savePending(rec, in: stateDir)
+          return .loaded(rec)
+        }
+        if let prevSHA = rec.previousPlistSHA256, curSHA == prevSHA {
+          rec = withPhase(appExists ? .staged : .completed, updated: false, err: appExists ? "守护未改变，可安全清理暂存新包" : nil)
+          if !appExists {
+            try? fm.removeItem(at: pendingFile(in: stateDir))
+            return .none
+          }
+          try? savePending(rec, in: stateDir)
+          return .loaded(rec)
+        }
+        rec = withPhase(.rollbackFailed, err: "启动复核发现守护配置与前后摘要均不符，请人工检查后清理记录")
+        try? savePending(rec, in: stateDir)
+        return .loaded(rec)
+      }
+      return .loaded(rec)
+    }
   }
 
   static func savePending(_ record: PendingUpdateRecord, in stateDir: URL) throws {
@@ -628,9 +883,11 @@ with zf:
       previousProgramArguments: pending.previousProgramArguments,
       previousPlistSHA256: pending.previousPlistSHA256,
       previousPlistBase64: nil,
+      expectedNewPlistBase64: nil,
       newPlistSHA256: pending.newPlistSHA256,
       launchAgentUpdated: pending.launchAgentUpdated,
-      installedAt: Int(Date().timeIntervalSince1970))
+      installedAt: Int(Date().timeIntervalSince1970),
+      lastError: nil)
     try savePending(completed, in: stateDir)
     return true
   }
@@ -640,46 +897,20 @@ with zf:
     plistTarget: URL = Resident.target,
     removeStagedApp: Bool = true
   ) throws {
-    guard let pending = loadPending(in: stateDir) else {
-      throw Problem("没有待切换的新版记录")
+    let pending: PendingUpdateRecord
+    switch loadPendingState(in: stateDir) {
+    case .none: throw Problem("没有待切换的新版记录")
+    case .corrupt(let msg): throw Problem("更新事务记录损坏（\(msg)），请手动清理事务文件后再重试")
+    case .loaded(let r): pending = r
     }
-    guard pending.needsSwitch || pending.phase == UpdatePhase.rollbackFailed.rawValue else {
+    guard pending.needsSwitch || pending.isInterrupted || pending.phase == UpdatePhase.rollbackFailed.rawValue else {
       throw Problem("当前更新事务已完成或无法撤销")
     }
-    if pending.launchAgentUpdated {
-      guard let currentPlistData = Resident.readRegisteredData(at: plistTarget) else {
-        throw Problem("登录守护配置缺失、损坏或为符号链接，已拒绝自动覆盖")
-      }
-      if let expectedNewSHA = pending.newPlistSHA256 {
-        let curSHA = SHA256.hash(data: currentPlistData).map { String(format: "%02x", $0) }.joined()
-        guard curSHA == expectedNewSHA else {
-          throw Problem("检测到登录守护内容（含参数）已被外部修改，已拒绝覆盖")
-        }
-      } else if let currentApp = Resident.registeredAppPath(at: plistTarget) {
-        guard currentApp == pending.appPath else {
-          throw Problem("检测到登录守护已被手动修改，已拒绝覆盖")
-        }
-      } else {
-        throw Problem("无法核实当前登录守护归属，已拒绝覆盖")
-      }
-      guard let b64 = pending.previousPlistBase64, let oldData = Data(base64Encoded: b64) else {
-        throw Problem("缺少原守护配置备份，无法自动撤销")
-      }
-      let actualSHA = SHA256.hash(data: oldData).map { String(format: "%02x", $0) }.joined()
-      if let expectedSHA = pending.previousPlistSHA256, actualSHA != expectedSHA {
-        throw Problem("原守护备份摘要校验失败，已拒绝写入")
-      }
-      guard let info = try? PropertyListSerialization.propertyList(from: oldData, format: nil) as? Node,
-        info["Label"] as? String == Resident.label,
-        let args = info["ProgramArguments"] as? [String], args.count >= 5
-      else {
-        throw Problem("原守护备份结构异常，已拒绝写入")
-      }
-      try Resident.writePlistAtomically(oldData, to: plistTarget)
-      guard Resident.readRegisteredData(at: plistTarget) == oldData else {
-        throw Problem("撤销后守护配置复核失败")
-      }
+    if RuntimeEnv.isCandidate && RuntimeEnv.isProductionPath(plistTarget) {
+      throw Problem("候选隔离模式禁止修改生产 LaunchAgent")
     }
+    // P1-02 step 1: validate ALL target-app removal safety checks BEFORE mutating plist!
+    var stagedToRemove: URL?
     if removeStagedApp {
       let targetURL = URL(fileURLWithPath: pending.appPath)
       let parentURL = URL(fileURLWithPath: pending.installParent).resolvingSymlinksInPath()
@@ -697,14 +928,64 @@ with zf:
           $0.bundleURL?.resolvingSymlinksInPath().path == resolvedTarget.path
         }
         guard !running else {
-          throw Problem("目标版本正在运行，已拒绝清理")
+          throw Problem("目标版本正在运行，已拒绝撤销与删除")
         }
-        if let b = Bundle(url: targetURL), let bid = b.bundleIdentifier, bid != pending.bundleID {
-          throw Problem("待清理应用标识不符，已拒绝删除")
+        // P1-02: Bundle MUST resolve cleanly AND match expected bundleID before deleting!
+        guard let b = Bundle(url: targetURL), let bid = b.bundleIdentifier, bid == pending.bundleID else {
+          throw Problem("待清理应用无法解析或标识不符，已拒绝删除")
         }
-        try fm.removeItem(at: targetURL)
+        stagedToRemove = targetURL
       }
     }
+    // P1-02 step 2: conditional plist rollback (only if plist matches expected new or is already old).
+    if pending.launchAgentUpdated {
+      guard let currentPlistData = Resident.readRegisteredData(at: plistTarget) else {
+        throw Problem("登录守护配置缺失、损坏或为符号链接，已拒绝自动覆盖（新应用已保留）")
+      }
+      let curSHA = SHA256.hash(data: currentPlistData).map { String(format: "%02x", $0) }.joined()
+      let alreadyOld = (pending.previousPlistSHA256 != nil && curSHA == pending.previousPlistSHA256)
+      if !alreadyOld {
+        if let expectedNewSHA = pending.newPlistSHA256 {
+          guard curSHA == expectedNewSHA else {
+            throw Problem("检测到登录守护内容（含参数）已被外部修改，已拒绝覆盖（新应用已保留）")
+          }
+        } else if let currentApp = Resident.registeredAppPath(at: plistTarget) {
+          guard currentApp == pending.appPath else {
+            throw Problem("检测到登录守护已被手动修改，已拒绝覆盖（新应用已保留）")
+          }
+        } else {
+          throw Problem("无法核实当前登录守护归属，已拒绝覆盖")
+        }
+        guard let b64 = pending.previousPlistBase64, let oldData = Data(base64Encoded: b64) else {
+          throw Problem("缺少原守护配置备份，无法自动撤销")
+        }
+        let actualSHA = SHA256.hash(data: oldData).map { String(format: "%02x", $0) }.joined()
+        if let expectedSHA = pending.previousPlistSHA256, actualSHA != expectedSHA {
+          throw Problem("原守护备份摘要校验失败，已拒绝写入")
+        }
+        guard let info = try? PropertyListSerialization.propertyList(from: oldData, format: nil) as? Node,
+          info["Label"] as? String == (pending.previousLaunchAgentLabel ?? Resident.label),
+          let args = info["ProgramArguments"] as? [String], args.count >= 5
+        else {
+          throw Problem("原守护备份结构异常，已拒绝写入")
+        }
+        try Resident.writePlistAtomically(oldData, to: plistTarget)
+        guard Resident.readRegisteredData(at: plistTarget) == oldData else {
+          throw Problem("撤销后守护配置复核失败，已保留新应用避免断链")
+        }
+      }
+    }
+    // P1-02 step 3: ONLY remove staged app after LaunchAgent is verified safe!
+    if let stagedToRemove {
+      try fm.removeItem(at: stagedToRemove)
+    }
     try fm.removeItem(at: pendingFile(in: stateDir))
+  }
+
+  static func clearCorruptPending(in stateDir: URL) throws {
+    let url = pendingFile(in: stateDir)
+    guard fm.fileExists(atPath: url.path) else { return }
+    let backup = stateDir.appendingPathComponent("pending_update.corrupt.\(Int(Date().timeIntervalSince1970))")
+    try fm.moveItem(at: url, to: backup)
   }
 }

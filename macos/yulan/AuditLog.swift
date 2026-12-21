@@ -222,7 +222,18 @@ final class AuditLog {
     var fst = stat()
     if fstatat(dfd, "events.jsonl", &fst, AT_SYMLINK_NOFOLLOW) == 0 {
       guard (fst.st_mode & S_IFMT) == S_IFREG, fst.st_uid == getuid(), fst.st_nlink == 1 else { return }
-      if Int(fst.st_size) + line.count > maxBytes {
+      // Ensure existing log file is strictly 0600 BEFORE rotation (P2-04).
+      let chkFd = openat(dfd, "events.jsonl", O_RDONLY | O_NOFOLLOW)
+      guard chkFd >= 0 else { return }
+      var cst = stat()
+      let chkOK = fstat(chkFd, &cst) == 0
+        && (cst.st_mode & S_IFMT) == S_IFREG
+        && cst.st_uid == getuid()
+        && cst.st_nlink == 1
+        && fchmod(chkFd, 0o600) == 0
+      close(chkFd)
+      guard chkOK else { return }
+      if Int(cst.st_size) + line.count > maxBytes {
         var rst = stat()
         if fstatat(dfd, "events.jsonl.1", &rst, AT_SYMLINK_NOFOLLOW) == 0 {
           guard (rst.st_mode & S_IFMT) == S_IFREG, rst.st_uid == getuid(), rst.st_nlink == 1 else { return }

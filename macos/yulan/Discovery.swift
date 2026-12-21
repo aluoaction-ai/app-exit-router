@@ -6,9 +6,12 @@ struct LocalSource {
   let file: URL
 
   static func discover(
-    in root: URL = fm.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support")
+    in root: URL? = nil
   ) -> [LocalSource] {
+    if root == nil && (RuntimeEnv.isCandidate || !RuntimeEnv.allowProductionSources) {
+      return []
+    }
+    let effectiveRoot = root ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
     let vendors = [
       ("Clash Verge Rev", "io.github.clash-verge-rev.clash-verge-rev"),
       ("阡陌星云", "com.qianmoltd.qianmo"),
@@ -19,7 +22,7 @@ struct LocalSource {
     ]
     var found = [LocalSource]()
     for (name, folder) in vendors {
-      let base = root.appendingPathComponent(folder)
+      let base = effectiveRoot.appendingPathComponent(folder)
       guard base.resolvingSymlinksInPath().path == base.path,
         let files = fm.enumerator(
           at: base,
@@ -213,10 +216,13 @@ struct Subscription {
     }
   }
   static func scan(
-    in root: URL = fm.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support")
+    in root: URL? = nil
   ) -> [Subscription] {
-    let clash = root.appendingPathComponent("io.github.clash-verge-rev.clash-verge-rev")
+    if root == nil && (RuntimeEnv.isCandidate || !RuntimeEnv.allowProductionSources) {
+      return []
+    }
+    let effectiveRoot = root ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+    let clash = effectiveRoot.appendingPathComponent("io.github.clash-verge-rev.clash-verge-rev")
     let profiles = profiles(clash)
     var found = [Subscription]()
     var seen = Set<String>()
@@ -240,7 +246,7 @@ struct Subscription {
           quota: item.quota, expiry: item.expiry, exhausted: item.exhausted)
     }
     // Prefer profile source YAMLs before generated config.yaml files.
-    let locals = LocalSource.discover(in: root).sorted { a, b in
+    let locals = LocalSource.discover(in: effectiveRoot).sorted { a, b in
       let aProf = a.file.path.contains("/profiles/")
       let bProf = b.file.path.contains("/profiles/")
       if aProf != bProf { return aProf && !bProf }

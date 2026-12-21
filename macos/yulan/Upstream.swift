@@ -408,10 +408,16 @@ enum UpstreamDiscovery {
       return (false, false, false, true, false)
     }
     if [400, 403, 502, 503].contains(absCode) {
-      // Reject generic plain-text REST/web servers that echo identical non-proxy 403/400 JSON bodies.
-      let isJSONBody = lower.contains("content-type: application/json") || absLower.contains("content-type: application/json")
-      let hasProxyHint = lower.contains("proxy-") || absLower.contains("proxy-") || lower.contains("via:") || absLower.contains("via:")
-      if isJSONBody && !hasProxyHint {
+      // P2-05: Require POSITIVE proxy evidence on 400/403/502/503 responses.
+      // Generic plain-text/JSON web/REST error servers without proxy indicators become .indeterminate.
+      let proxyKeywords = [
+        "proxy-agent:", "proxy-connection:", "proxy-authenticate:", "proxy-support:",
+        "via:", "x-squid-error:", "squid/", "tinyproxy", "privoxy", "mihomo", "clash",
+        "sing-box", "bad gateway", "proxy error", "cannot connect", "connection refused",
+        "unsupported protocol", "invalid proxy", "tunnel",
+      ]
+      let hasProxyEvidence = proxyKeywords.contains { lower.contains($0) || absLower.contains($0) }
+      if !hasProxyEvidence {
         return (false, false, false, false, true)
       }
       return (true, false, false, false, false)
@@ -440,10 +446,14 @@ enum UpstreamDiscovery {
   }
 
   static func dynamicExcludedControllers(
-    root: URL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"),
+    root: URL? = nil,
     extraPorts: Set<Int> = []
   ) -> Set<Int> {
     var controllers = reservedControlPorts.union(extraPorts)
+    if root == nil && (RuntimeEnv.isCandidate || !RuntimeEnv.allowProductionSources) {
+      return controllers
+    }
+    let effectiveRoot = root ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
     let folders = [
       ("io.github.clash-verge-rev.clash-verge-rev", "config.yaml"),
       ("io.github.clash-verge-rev.clash-verge-rev", "verge.yaml"),
@@ -454,7 +464,7 @@ enum UpstreamDiscovery {
       ("com.west2online.ClashXPro", "config.yaml"),
     ]
     for (folder, file) in folders {
-      let cfg = root.appendingPathComponent(folder).appendingPathComponent(file)
+      let cfg = effectiveRoot.appendingPathComponent(folder).appendingPathComponent(file)
       if fm.fileExists(atPath: cfg.path) {
         controllers.formUnion(readSafeConfigPorts(cfg).controllerPorts)
       }

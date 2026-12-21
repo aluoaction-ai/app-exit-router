@@ -148,17 +148,54 @@ struct Observation {
     }
     _ = try exchange("connections/" + id.uuidString.lowercased(), "DELETE", nil, capability: capability)
   }
-  // Resolve only the provider's transport hostname using the already selected Clash DNS.
-  static func upstreamIPv4(_ host: String) throws -> String {
+  // Resolve only the provider's transport hostname using the already selected Clash DNS (if running),
+  // falling back to system IPv4 A-record resolution when Clash socket is absent (decouples independent mode).
+  static func upstreamIPv4(_ host: String, allowIndependentFallback: Bool = false) throws -> String {
     guard host.range(of: "^[a-zA-Z0-9.-]{1,253}$", options: .regularExpression) != nil else {
       throw Problem("节点地址不合法")
     }
-    let answer = try exchange("dns/query?type=A&name=" + host, "GET", nil)
-    guard let rows = answer["Answer"] as? [Node] else { throw Problem("当前 Clash 无法解析固定节点地址") }
-    for row in rows where row["type"] as? Int == 1 {
-      if let ip = row["data"] as? String, publicEndpoint(ip) { return ip }
+    if let answer = try? exchange("dns/query?type=A&name=" + host, "GET", nil),
+      let rows = answer["Answer"] as? [Node]
+    {
+      for row in rows where row["type"] as? Int == 1 {
+        if let ip = row["data"] as? String, publicEndpoint(ip) { return ip }
+      }
+      if !allowIndependentFallback {
+        throw Problem("节点 DNS 只返回了虚拟或非公网地址")
+      }
+    } else if !allowIndependentFallback {
+      throw Problem("当前 Clash 无法解析固定节点地址")
     }
-    throw Problem("节点 DNS 只返回了虚拟或非公网地址")
+    return try independentIPv4Resolve(host)
+  }
+  // Strict IPv4-only A-record lookup for transport node hostnames ONLY (never used for app traffic).
+  static func independentIPv4Resolve(_ host: String) throws -> String {
+    guard host.range(of: "^[a-zA-Z0-9.-]{1,253}$", options: .regularExpression) != nil else {
+      throw Problem("节点地址不合法")
+    }
+    var hints = addrinfo()
+    hints.ai_family = AF_INET
+    hints.ai_socktype = SOCK_STREAM
+    var res: UnsafeMutablePointer<addrinfo>?
+    let rc = getaddrinfo(host, nil, &hints, &res)
+    guard rc == 0, let head = res else {
+      throw Problem("独立 IPv4 DNS 无法解析节点域名，请检查网络或改用 IPv4 节点")
+    }
+    defer { freeaddrinfo(head) }
+    var cursor: UnsafeMutablePointer<addrinfo>? = head
+    while let info = cursor {
+      if info.pointee.ai_family == AF_INET, let addrPtr = info.pointee.ai_addr {
+        var sin = sockaddr_in()
+        memcpy(&sin, addrPtr, MemoryLayout<sockaddr_in>.size)
+        var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+          let ip = String(cString: buf)
+          if publicEndpoint(ip) { return ip }
+        }
+      }
+      cursor = info.pointee.ai_next
+    }
+    throw Problem("独立 IPv4 DNS 未返回公网节点地址")
   }
   static func publicEndpoint(_ ip: String) -> Bool {
     var a = in_addr()

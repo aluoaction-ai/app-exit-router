@@ -121,7 +121,7 @@ extension Session {
         "quota_exhausted": $0.quotaExhausted,
       ]
     }
-    let sysProxyForController: Node? = snapshot ? mockSysProxy : (cachedSysProxy ?? (SCDynamicStoreCopyProxies(nil) as? Node))
+    let sysProxyForController: Node? = snapshot ? mockSysProxy : (RuntimeEnv.isCandidate ? SimulatedSystemProxyStore.shared.dynamicProxy() : (cachedSysProxy ?? (SCDynamicStoreCopyProxies(nil) as? Node)))
     var controller = UpstreamDiscovery.controllerStatus(
       owned: takeover.pending && plan != nil,
       localActive: plan != nil && !takeover.pending,
@@ -170,7 +170,7 @@ extension Session {
       return ""
     }()
     let visiblePending: Any = {
-      guard let p = pendingUpdate, p.needsSwitch || p.phase == UpdatePhase.rollbackFailed.rawValue else {
+      guard let p = pendingUpdate, p.needsSwitch || p.isInterrupted || p.phase == UpdatePhase.rollbackFailed.rawValue else {
         return NSNull()
       }
       return [
@@ -178,8 +178,12 @@ extension Session {
         "previous_version": p.previousVersion,
         "launch_agent_updated": p.launchAgentUpdated,
         "installed_at": p.installedAt,
+        "last_error": p.lastError ?? "",
       ] as Node
     }()
+    let effectiveUpdatePhase = runtimeUpdatePhase != .idle
+      ? runtimeUpdatePhase.rawValue
+      : (pendingCorruptMessage != nil ? "corrupt" : (pendingUpdate?.phase ?? "idle"))
     return [
       "operating_mode": isPortMode ? "port" : "subscription",
       "controller": controller.dict,
@@ -192,6 +196,13 @@ extension Session {
       "all_inactive": allEnabledInactive(),
       "legacy_receipt": takeover.isLegacyPending,
       "pending_update": visiblePending,
+      "update_phase": effectiveUpdatePhase,
+      "pending_corrupt": pendingCorruptMessage != nil,
+      "pending_corrupt_msg": pendingCorruptMessage ?? "",
+      "auto_reconnect_pending": autoReconnectPending,
+      "auto_reconnect_attempt": autoReconnectAttempt,
+      "auto_reconnect_reason": autoReconnectReason,
+      "build_mode": RuntimeEnv.buildMode.rawValue,
       "update_proxy_hint": updateProxyHint,
       "audit_events": audit.snapshot(limit: 40),
       "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
@@ -396,23 +407,38 @@ extension Session {
       log("已按用户授权处理旧版收据，请核对原 VPN 客户端状态")
       return ok
     case "/api/update/rollback":
-      guard MacUpdate.loadPending(in: directory) != nil else {
-        throw Problem("没有待切换的新版更新记录")
+      switch MacUpdate.loadPendingState(in: directory) {
+      case .none:
+        throw Problem("没有待切换或未完成的新版更新记录")
+      case .corrupt(let msg):
+        guard ask("清理损坏的更新事务记录？", "检测到记录损坏（\(msg)）。将备份原文件后清理记录，不会修改当前运行应用或登录守护。") else {
+          return ["ok": true, "cancelled": true]
+        }
+        try MacUpdate.clearCorruptPending(in: directory)
+        pendingCorruptMessage = nil
+        pendingUpdate = nil
+        runtimeUpdatePhase = .idle
+        log("已备份并清理损坏的更新记录")
+        return ok
+      case .loaded:
+        guard ask(
+          "撤销待切换/未完成的更新？",
+          "将条件核验并恢复登录守护到更新前配置（如未被外部修改），随后清理本次暂存包；当前运行版本不受影响。")
+        else { return ["ok": true, "cancelled": true] }
+        do {
+          try MacUpdate.rollbackPending(in: directory)
+        } catch {
+          pendingUpdate = MacUpdate.loadPending(in: directory)
+          audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .rollbackFailed, errorCode: .updateRollbackFailed)
+          throw error
+        }
+        pendingUpdate = nil
+        pendingCorruptMessage = nil
+        runtimeUpdatePhase = .idle
+        audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .idle)
+        log("已撤销并清理更新事务，保留当前版本")
+        return ok
       }
-      guard ask(
-        "撤销待切换的更新？",
-        "将恢复登录守护到更新前配置（如未改动）并清理本次暂存包，当前运行版本不受影响。")
-      else { return ["ok": true, "cancelled": true] }
-      do {
-        try MacUpdate.rollbackPending(in: directory)
-      } catch {
-        audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .rollbackFailed, errorCode: .updateRollbackFailed)
-        throw error
-      }
-      pendingUpdate = nil
-      audit.record(source: .update, action: .updateRollback, fromState: .pendingSwitch, toState: .idle)
-      log("已撤销待切换更新，保留当前版本")
-      return ok
     case "/api/group/recover":
       guard let id = body["id"] ?? (q("id").isEmpty ? nil : q("id")),
         let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("未知分组") }
@@ -592,6 +618,9 @@ extension Session {
         next.theme = q("theme")
         try persist(next)
       } else if ["0", "1"].contains(q("auto_start")) {
+        if RuntimeEnv.isCandidate || !RuntimeEnv.allowLaunchAgentMutation {
+          throw Problem("候选隔离模式禁止注册或修改登录守护")
+        }
         if q("auto_start") == "1" {
           try Resident.register(Bundle.main.bundleURL)
         } else {

@@ -4,11 +4,18 @@ import Security
 import ServiceManagement
 import SystemConfiguration
 
-let previewPort = 17891
+var previewPort: Int { RuntimeEnv.listenPort }
 let mountedCore =
   [Resident.mounted].map { $0 + "/Clash Verge.app/Contents/MacOS/verge-mihomo" }
   .first(where: fm.isExecutableFile(atPath:)) ?? standardCore
-let previewCore = fm.isExecutableFile(atPath: mountedCore) ? mountedCore : standardCore
+var previewCore: String {
+  if let envCore = ProcessInfo.processInfo.environment["ROUTER_CORE_PATH"],
+    fm.isExecutableFile(atPath: envCore)
+  {
+    return envCore
+  }
+  return fm.isExecutableFile(atPath: mountedCore) ? mountedCore : standardCore
+}
 let snapshot = CommandLine.arguments.contains("--snapshot")
 let interactionCheck =
   snapshot && CommandLine.arguments.contains("--fixture")
@@ -86,9 +93,65 @@ final class Session {
   var hotSwitchID: UUID?
   var hotBusy: Bool { hotSwitchID != nil }
   var activeUpdateCancel: UpdateCancellationToken?
+  var runtimeUpdatePhase: UpdatePhase = .idle
+  var pendingCorruptMessage: String?
   var acknowledgedUnknownPorts = Set<Int>()
   var phaseDeadline = ContinuousClock.now
   var installingSince: ContinuousClock.Instant?
+  var installOperationID: UUID?
+  var installDeadline: ContinuousClock.Instant?
+  var activeLeaseGenerations = [Int: UUID]()
+  var autoReconnectAttempt = 0
+  let maxAutoReconnectAttempts = 3
+  var autoReconnectUntil: ContinuousClock.Instant?
+  var autoReconnectPending = false
+  var autoReconnectWasLocal = true
+  var autoReconnectReason = ""
+  var autoReconnectWork: DispatchWorkItem?
+  func cancelActiveUpdate(_ why: String) {
+    activeUpdateCancel?.cancel(why)
+  }
+  func cancelAutoReconnect() {
+    autoReconnectWork?.cancel()
+    autoReconnectWork = nil
+    autoReconnectPending = false
+    autoReconnectUntil = nil
+    autoReconnectAttempt = 0
+    autoReconnectReason = ""
+  }
+  func scheduleAutoReconnect(reasonText: String, wasLocal: Bool, errorCode: AuditErrorCode) {
+    guard !snapshot, !RuntimeEnv.isCandidate, !damaged, !takeover.pending else { return }
+    // Never auto-reconnect after manual stop, confirmed exit drift, or third-party hijack.
+    guard [.coreOrLeaseLost, .sleepWake, .pathChange, .upstreamDown].contains(errorCode) else { return }
+    guard autoReconnectAttempt < maxAutoReconnectAttempts else {
+      autoReconnectPending = false
+      autoReconnectReason = "自动重连已达 \(maxAutoReconnectAttempts) 次上限（\(reasonText)），请检查原节点或点击接管重试"
+      log("警告 · " + autoReconnectReason)
+      writeHealth()
+      return
+    }
+    autoReconnectWork?.cancel()
+    autoReconnectAttempt += 1
+    let delaySec = [3, 8, 20][min(autoReconnectAttempt - 1, 2)]
+    autoReconnectPending = true
+    autoReconnectWasLocal = wasLocal
+    autoReconnectReason = "正在自动重连原固定线路（第 \(autoReconnectAttempt)/\(maxAutoReconnectAttempts) 次，\(delaySec) 秒后尝试）"
+    autoReconnectUntil = ContinuousClock.now.advanced(by: .seconds(delaySec))
+    log(autoReconnectReason)
+    writeHealth()
+    let expectedEpoch = epoch
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.autoReconnectPending, self.epoch == expectedEpoch, self.plan == nil, !self.installing, !self.takeover.pending else { return }
+      do {
+        self.startLocal = self.autoReconnectWasLocal
+        try self.setEnabled(true, localOnly: self.autoReconnectWasLocal)
+      } catch {
+        self.scheduleAutoReconnect(reasonText: (error as? Problem)?.errorDescription ?? "原线路仍不可用", wasLocal: self.autoReconnectWasLocal, errorCode: errorCode)
+      }
+    }
+    autoReconnectWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delaySec), execute: work)
+  }
   var directGroups = Set<Int>()
   var testingCountry = false
   var trials = [String:(binding:Binding, result:String, until:ContinuousClock.Instant)]()
@@ -167,7 +230,7 @@ final class Session {
     groupGenerations[i] &+= 1
     probeContexts.removeValue(forKey: i)
     if i == 2 {
-      activeUpdateCancel?.cancel("浏览器保护线路状态已改变，已即时中止更新传输")
+      cancelActiveUpdate("浏览器保护线路状态已改变，已即时中止更新传输")
     }
   }
   func groupState(_ i: Int) -> GroupRuntimeState {
@@ -224,7 +287,13 @@ final class Session {
       }
       var extPort: Int?
       var extOwner: PortOwner?
-      if isPortMode, let spec = (try? currentUpstreamBindings())?[2] {
+      var resolvedNodeID: String?
+      if isPortMode {
+        // P0-04: NEVER swallow binding errors with try? — missing binding rejects update!
+        let bindings = try currentUpstreamBindings()
+        guard let spec = bindings[2] else {
+          throw Problem("浏览器上游端口未绑定，已拒绝更新（不会改选其他组或直连）")
+        }
         guard isPortListening(spec.port) else {
           throw Problem("浏览器上游端口已断开，无法更新")
         }
@@ -238,12 +307,24 @@ final class Session {
         }
         extPort = spec.port
         extOwner = nowExt
+        resolvedNodeID = "port:\(spec.port):\(spec.scheme)"
+      } else {
+        resolvedNodeID = profile.pins[2]?.identity
+      }
+      guard let nodeID = resolvedNodeID, !nodeID.isEmpty else {
+        throw Problem("浏览器线路节点身份缺失，已拒绝更新")
       }
       let effectivePlan = replacements[2]?.1 ?? plan
       let internalPort = effectivePlan.ports[2]
       let internalOwner = currentOwner(of: internalPort)
       guard internalOwner.isTrustworthyForAutoRollback else {
         throw Problem("浏览器内部通道属主不可核实，已拒绝更新")
+      }
+      let expectedChild = (replacements[2]?.0 ?? engine).child
+      if !(isolatedTestMode && testOwnerOf != nil), let childPID = expectedChild?.processIdentifier, childPID > 1 {
+        guard internalOwner.pid == childPID else {
+          throw Problem("浏览器内部通道属主与受控内核进程不符，已拒绝更新")
+        }
       }
       let proxy = try Online.resolveProxy(
         selfPorts: [],
@@ -261,7 +342,7 @@ final class Session {
         internalAuthPassword: effectivePlan.password,
         externalUpstreamPort: extPort,
         externalUpstreamOwner: extOwner,
-        nodeIdentity: isPortMode ? (try? currentUpstreamBindings())?[2].map { "port:\($0.port):\($0.scheme)" } : profile.pins[2]?.identity,
+        nodeIdentity: nodeID,
         baselineRevision: baselineRevision,
         targetVersion: targetVersion)
     }
@@ -271,6 +352,7 @@ final class Session {
     let preferred = isPortMode ? profile.primaryUpstreamPort : nil
     let proxy = try Online.resolveProxy(
       preferredPort: preferred,
+      strictPreferred: isPortMode,
       selfPorts: dynamicSelfPorts(),
       excludedControllers: UpstreamDiscovery.dynamicExcludedControllers())
     guard proxy.owner.isTrustworthyForAutoRollback else {
@@ -308,11 +390,23 @@ final class Session {
       else {
         throw Problem("更新所用受保护线路已变化或阻断，已中止更新（未改选其他组或直连）")
       }
-      let curID = isPortMode ? (try? currentUpstreamBindings())?[line].map { "port:\($0.port):\($0.scheme)" } : profile.pins[line]?.identity
-      guard curID == ctx.nodeIdentity else {
+      guard let expectedNodeID = ctx.nodeIdentity, !expectedNodeID.isEmpty else {
+        throw Problem("更新会话缺少节点身份锁定，已中止")
+      }
+      let curID: String?
+      if isPortMode {
+        let bindings = try currentUpstreamBindings()
+        curID = bindings[line].map { "port:\($0.port):\($0.scheme)" }
+      } else {
+        curID = profile.pins[line]?.identity
+      }
+      guard let actualNodeID = curID, actualNodeID == expectedNodeID else {
         throw Problem("更新所用线路节点身份已改变，请重新检查更新")
       }
-      if let extPort = ctx.externalUpstreamPort, let extOld = ctx.externalUpstreamOwner {
+      if isPortMode {
+        guard let extPort = ctx.externalUpstreamPort, let extOld = ctx.externalUpstreamOwner else {
+          throw Problem("端口模式更新会话缺少外部上游锁定，已中止")
+        }
         guard isPortListening(extPort),
           PortOwner.compare(old: extOld, now: currentOwner(of: extPort)) == .verifiedSame
         else {
@@ -435,8 +529,7 @@ final class Session {
   let directory =
     (snapshot || isolatedTestMode)
     ? fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    : fm.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support/io.github.aluoaction-ai.router-preview")
+    : RuntimeEnv.dataDirectoryURL
   var file: URL { directory.appendingPathComponent("policy.json") }
   var backup: URL { directory.appendingPathComponent("previous.json") }
   var damaged = false
@@ -459,12 +552,17 @@ final class Session {
   }
   var changed: (() -> Void)?
   init(observe: Bool = true) {
-    engine.relay.onLineExpired = { [weak self] listenerID, line, routeVersion, _ in
+    engine.relay.onSuspend = { [weak self] in
+      self?.cancelActiveUpdate("本机入口已暂停，已即时中止更新传输")
+    }
+    engine.relay.onLineExpired = { [weak self] listenerID, line, routeVersion, expiredLeaseGen in
       guard let self, self.plan != nil, self.live, !self.pendingFirst,
         self.engine.relay.currentListenerID == listenerID,
         self.engine.relay.lineRouteVersion(line) == (routeVersion &+ 1),
+        self.engine.relay.isLastExpiredLease(line, gen: expiredLeaseGen),
         self.engine.relay.isExpired(line)
       else { return }
+      self.activeLeaseGenerations.removeValue(forKey: line)
       if !self.blockedGroups.contains(line), !self.directGroups.contains(line) {
         self.expiredGroups.insert(line)
         self.invalidateGroup(line)
@@ -478,7 +576,9 @@ final class Session {
     }
     engine.relay.onListenerFailed = { [weak self] listenerID in
       guard let self, self.plan != nil, self.engine.relay.currentListenerID == listenerID else { return }
+      let wasLocal = (self.handoff == nil && !self.takeover.pending)
       self.stop("警告 · 本机入口监听器异常退出，已关闭", source: .systemEvent, errorCode: .coreOrLeaseLost)
+      self.scheduleAutoReconnect(reasonText: "本机监听异常退出", wasLocal: wasLocal, errorCode: .coreOrLeaseLost)
     }
     guard !snapshot, observe else { return }
     if fm.fileExists(atPath: file.path) {
@@ -487,17 +587,38 @@ final class Session {
         reason = "配置损坏 · 请从菜单栏恢复"
       }
     }
-    if !damaged {
-      do {
-        if try MacUpdate.confirmActivatedIfCurrent(in: directory) {
-          audit.record(source: .startup, action: .updateActivated, fromState: .pendingSwitch, toState: .completed)
-          log("新版 v\(MacUpdate.current) 已完成启动自检并激活")
+    // P1-01: idempotent WAL reconciliation + corrupt state distinction on startup.
+    let reconciled = MacUpdate.reconcileOnStartup(in: directory)
+    switch reconciled {
+    case .none:
+      pendingUpdate = nil
+      pendingCorruptMessage = nil
+    case .corrupt(let msg):
+      pendingUpdate = nil
+      pendingCorruptMessage = msg
+      log("警告 · 更新事务记录损坏（\(msg)），请打开更新窗口清理后再重试")
+    case .loaded(let rec):
+      pendingUpdate = rec
+      pendingCorruptMessage = nil
+    }
+    // Startup health check before confirming newly activated update (must have valid config, isolation & LaunchAgent alignment).
+    if !damaged && pendingCorruptMessage == nil && (!RuntimeEnv.isCandidate || (try? RuntimeEnv.validateCandidateIsolation()) != nil) {
+      let agentOK: Bool = {
+        guard let p = pendingUpdate, p.launchAgentUpdated else { return true }
+        return Resident.registeredAppPath() == p.appPath
+      }()
+      if agentOK {
+        do {
+          if try MacUpdate.confirmActivatedIfCurrent(in: directory) {
+            pendingUpdate = MacUpdate.loadPending(in: directory)
+            audit.record(source: .startup, action: .updateActivated, fromState: .pendingSwitch, toState: .completed)
+            log("新版 v\(MacUpdate.current) 已完成启动自检并激活")
+          }
+        } catch {
+          log("提示 · 新版启动确认状态落盘失败，请检查权限")
         }
-      } catch {
-        log("提示 · 新版启动确认状态落盘失败，请检查权限")
       }
     }
-    pendingUpdate = MacUpdate.loadPending(in: directory)
     autoProbe = profile.periodicEnabled == true && profile.externalBaseline != nil
     watcher = CoreWatch()
     watcher?.onExit = { [weak self] in self?.coreExited() }
@@ -512,17 +633,27 @@ final class Session {
       if let old = self.path, old != next, self.plan != nil, !self.installing,
         !(self.pendingFirst && self.takeover.pending)
       {
-        self.stop("网络路径变化 · 需重新验证", source: .systemEvent, errorCode: .pathChange)
+        let wasLocal = (self.handoff == nil && !self.takeover.pending)
+        self.stop("网络路径变化 · 将尝试重连原固定线路", source: .systemEvent, errorCode: .pathChange)
+        self.scheduleAutoReconnect(reasonText: "网络变化", wasLocal: wasLocal, errorCode: .pathChange)
       }
       self.path = next
     }
     monitor.start(queue: .main)
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
-        [weak self] _ in
-        self?.japanDeadline = nil
-        self?.invalidateExternal()
-        if self?.plan != nil { self?.stop("睡眠或唤醒 · 需重新验证", source: .systemEvent, errorCode: .sleepWake) }
+        [weak self] note in
+        guard let self else { return }
+        self.japanDeadline = nil
+        self.invalidateExternal()
+        self.cancelActiveUpdate("系统睡眠或唤醒，已即时中止更新传输")
+        if self.plan != nil {
+          let wasLocal = (self.handoff == nil && !self.takeover.pending)
+          self.stop("睡眠或唤醒 · 将尝试重连原固定线路", source: .systemEvent, errorCode: .sleepWake)
+          if note.name == NSWorkspace.didWakeNotification {
+            self.scheduleAutoReconnect(reasonText: "系统唤醒", wasLocal: wasLocal, errorCode: .sleepWake)
+          }
+        }
       }
     }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
@@ -582,14 +713,20 @@ final class Session {
     changed?()
   }
   func stop(_ why: String, source: AuditSource = .internal, errorCode: AuditErrorCode = .stopped) {
+    // P0-05: cancel active update transfer FIRST before any blocking decision/restore.
+    cancelActiveUpdate("入口已停止，已即时中止更新传输")
+    if source == .uiButton || source == .menu || source == .quit { cancelAutoReconnect() }
     defer { writeHealth() }
     let prevState = auditState
     let age = updated == .distantPast ? nil : Int(max(0, Date().timeIntervalSince(updated)))
     if starting || takeover.pending { startError = why }
     startRequested = false
+    installOperationID = nil
+    installDeadline = nil
     firstSample = [:]
     let ctx = takeoverContext
-    let store = (isolatedTestMode ? testProxyStore : nil) ?? LiveSystemProxyStore()
+    let expectedTx = ctx?.snapshot.txID
+    let store = (isolatedTestMode ? testProxyStore : nil) ?? RuntimeEnv.defaultSystemProxyStore
     let ownedStill: Bool = {
       if isolatedTestMode && testForceRollbackUnsafe { return false }
       guard takeover.pending, let rec = try? ProxyReceipt.loadValidated(from: takeover.receipt) else { return false }
@@ -601,7 +738,9 @@ final class Session {
     let isTransition = !live || pendingFirst
     let rollback: Bool
     let receiptData = takeover.pending ? (try? ProxyReceipt.loadValidated(from: takeover.receipt)) : nil
-    if handoff != nil && takeover.pending && !takeover.isLegacyPending, let rec = receiptData {
+    if handoff != nil && takeover.pending && !takeover.isLegacyPending, let rec = receiptData,
+      (expectedTx == nil || rec.txID == expectedTx)
+    {
       let port = rec.priorSnapshot?.claimedPort ?? rec.claimedPort
       let nowOwner = port.map { currentOwner(of: $0) }
       let alive = port.map { isPortListening($0) } ?? false
@@ -617,12 +756,12 @@ final class Session {
     } else {
       rollback = false
     }
-    activeUpdateCancel?.cancel("入口已停止，已中止更新传输")
     acceptanceUntil = nil
     handoff = nil
     claimedSystemProxyPort = nil
     takeoverContext = nil
     acknowledgedUnknownPorts.removeAll()
+    activeLeaseGenerations.removeAll()
     startPhase = "idle"
     installingSince = nil
     upstreamOwners.removeAll()
@@ -663,6 +802,7 @@ final class Session {
         let targetExit = isPortMode ? (profile.upstreamBaseline ?? [:]) : profile.independent.expected
         try takeover.restore(
           reason: isTransition ? .initialHandoffFailure : .steadyStateFailure,
+          expectedTxID: receiptData?.txID ?? expectedTx,
           store: store,
           ownerLookup: currentOwner(of:),
           isListeningFn: isPortListening(_:),
@@ -681,6 +821,16 @@ final class Session {
   }
   func tick() {
     if installing {
+      if let dl = installDeadline, ContinuousClock.now >= dl {
+        // P1-03: bounded async install timeout — invalidate operation ID so late callbacks cannot commit.
+        installOperationID = nil
+        installDeadline = nil
+        installing = false
+        installingSince = nil
+        cancelActiveUpdate("系统代理授权超时，已中止更新传输")
+        stop("系统代理接管或授权超时，实际状态请以恢复收据为准", source: .tick, errorCode: .installFailed)
+        return
+      }
       if let since = installingSince, ContinuousClock.now >= since.advanced(by: .seconds(45)) {
         log("告警 · 系统代理应用耗时异常，请核查系统授权弹窗")
       }
@@ -719,9 +869,10 @@ final class Session {
       nextHealth = ContinuousClock.now.advanced(by: .seconds(15))
     }
     guard plan != nil else { return }
-    if takeover.pending && !(isolatedTestMode && testSkipEnvCheck)
+    if takeover.pending && !(isolatedTestMode && testSkipEnvCheck) && !RuntimeEnv.isCandidate
       && (SCDynamicStoreCopyProxies(nil) as? Node).map(ProxyReceipt.owns) != true
     {
+      cancelActiveUpdate("系统代理被更改，已即时中止更新传输")
       stop("警告 · 系统代理被更改，已停止入口", source: .tick, errorCode: .proxyHijack)
       return
     }
@@ -742,7 +893,9 @@ final class Session {
       || !engine.relay.ready
       || (live && !pendingFirst && !engine.relay.flowing && !allInactive && directGroups.isEmpty)
     {
+      let wasLocal = (handoff == nil && !takeover.pending)
       stop("内核或验证失效 · 已停止入口", source: .tick, errorCode: .coreOrLeaseLost)
+      scheduleAutoReconnect(reasonText: "内核退出或验证失效", wasLocal: wasLocal, errorCode: .coreOrLeaseLost)
     } else if live && !pendingFirst && !allInactive {
       let due = (0..<3).contains { i in
         guard enabled.contains(groups[i]), !blockedGroups.contains(i),
@@ -764,27 +917,25 @@ final class Session {
       throw Problem("请确认网络可用并手动选择节点或上游端口")
     }
     let isLocal = (handoff == nil)
-    if !(isolatedTestMode && testSkipEnvCheck) {
+    if !(isolatedTestMode && testSkipEnvCheck) && !RuntimeEnv.isCandidate {
       if isLocal {
         try checkEnvironment(previewCore, allowLocalOnly: true)
       } else {
         try verifyCore(previewCore)
       }
     }
+    if isPortMode {
+      // P0-03 gate 1: verify ALL upstream owners BEFORE initial probe!
+      try captureAndVerifyUpstreamOwnersForStart()
+    }
     let candidate = try candidatePlan(prepare: false)
-    if isLocal && !(isolatedTestMode && testSkipEnvCheck) {
+    if isLocal && !(isolatedTestMode && testSkipEnvCheck) && !RuntimeEnv.isCandidate {
       try checkEnvironment(previewCore, allowLocalOnly: true)
     }
     try engine.start(previewCore, candidate, previewPort, guarded: true)
-    if isPortMode {
-      upstreamOwners.removeAll()
-      let bindings = (try? currentUpstreamBindings()) ?? [:]
-      for port in Set(bindings.values.map(\.port)) {
-        upstreamOwners[port] = currentOwner(of: port)
-      }
-    }
     plan = candidate
     epoch = UUID()
+    activeLeaseGenerations.removeAll()
     startPhase = "pre_verify"
     phaseDeadline = ContinuousClock.now.advanced(by: .seconds(90))
     startDeadline = ContinuousClock.now.advanced(by: .seconds(100))
@@ -799,6 +950,66 @@ final class Session {
     groupLastVerified.removeAll()
     for i in 0..<3 { groupGenerations[i] &+= 1 }
     verify()
+  }
+  // P0-03 helper: verify every bound upstream owner before starting, taking over, or renewing initial lease.
+  func captureAndVerifyUpstreamOwnersForStart() throws {
+    let bindings = try currentUpstreamBindings()
+    guard !bindings.isEmpty else { throw Problem("请先选择或绑定可用的上游端口") }
+    var fresh = [Int: PortOwner]()
+    for port in Set(bindings.values.map(\.port)).sorted() {
+      guard isPortListening(port) else { throw Problem("上游端口 127.0.0.1:\(port) 未监听，已阻止启动") }
+      let own = currentOwner(of: port)
+      if own.status == "conflict" || own.listenerCount > 1 {
+        throw Problem("上游端口 127.0.0.1:\(port) 存在多监听进程冲突，已阻止启动")
+      }
+      if own.status == "not_listening" {
+        throw Problem("上游端口 127.0.0.1:\(port) 已断开，已阻止启动")
+      }
+      if own.status == "privileged_or_unknown" && !acknowledgedUnknownPorts.contains(port) {
+        if !(isolatedTestMode && testSkipEnvCheck) {
+          guard confirmPrompt(
+            "上游端口 :\(port) 属主不可核实，以受限兼容模式启动？",
+            "该监听进程可能以 root/特权运行，无法核实唯一身份。\n受限兼容模式不会用于自动回滚或 GitHub 更新。")
+          else { throw Problem("已取消，未启动") }
+        }
+        acknowledgedUnknownPorts.insert(port)
+      }
+      fresh[port] = own
+    }
+    upstreamOwners = fresh
+  }
+  func verifyUpstreamOwnersUnchanged() throws {
+    guard isPortMode else { return }
+    let bindings = try currentUpstreamBindings()
+    guard !bindings.isEmpty else { throw Problem("上游端口绑定已失效") }
+    for port in Set(bindings.values.map(\.port)).sorted() {
+      guard isPortListening(port) else {
+        acknowledgedUnknownPorts.remove(port)
+        throw Problem("上游端口 127.0.0.1:\(port) 已断开")
+      }
+      guard let oldOwner = upstreamOwners[port] else {
+        throw Problem("上游端口 127.0.0.1:\(port) 初始属主未记录")
+      }
+      let nowOwner = currentOwner(of: port)
+      let cmp = PortOwner.compare(old: oldOwner, now: nowOwner)
+      switch cmp {
+      case .verifiedSame:
+        continue
+      case .unknownBoth:
+        if !acknowledgedUnknownPorts.contains(port) {
+          throw Problem("上游端口 127.0.0.1:\(port) 属主不可核实且未经本会话确认")
+        }
+      case .multiListenerConflict:
+        acknowledgedUnknownPorts.remove(port)
+        throw Problem("上游端口 127.0.0.1:\(port) 出现多监听进程冲突")
+      case .lostVisibility, .gainedVisibility, .verifiedChanged:
+        acknowledgedUnknownPorts.remove(port)
+        throw Problem("上游端口 127.0.0.1:\(port) 监听身份在接管期间发生变化")
+      case .notListening:
+        acknowledgedUnknownPorts.remove(port)
+        throw Problem("上游端口 127.0.0.1:\(port) 已断开")
+      }
+    }
   }
   // Clone only the current verified IPv4 Japanese binding. No automatic fallback.
   func useCurrentJapan() throws {
@@ -895,7 +1106,7 @@ final class Session {
           }
         }
         if !Observation.publicEndpoint(host) {
-          let address = try resolved[host] ?? Observation.upstreamIPv4(host)
+          let address = try resolved[host] ?? Observation.upstreamIPv4(host, allowIndependentFallback: true)
           resolved[host] = address
           selected[pin]?["server"] = address
         }
@@ -958,12 +1169,22 @@ final class Session {
   }
   func checkUpstreamHealth() {
     guard isPortMode, !upstreamOwners.isEmpty else { return }
-    let bindings = (try? currentUpstreamBindings()) ?? [:]
+    let bindings: [Int: UpstreamSpec]
+    do {
+      bindings = try currentUpstreamBindings()
+    } catch {
+      // P0-04: binding read failure must restrict ALL active non-blocked lines rather than defaulting to empty!
+      for i in 0..<3 where !blockedGroups.contains(i) {
+        blockLine(i, reason: "上游端口配置读取失败或冲突，已暂停本组", action: .upstreamChange, errorCode: .upstreamConflict)
+      }
+      return
+    }
     for (port, oldOwner) in upstreamOwners {
       let alive = isPortListening(port)
       let affected = bindings.filter { $0.value.port == port }.map(\.key).filter { !blockedGroups.contains($0) }
       guard !affected.isEmpty else { continue }
       if !alive {
+        acknowledgedUnknownPorts.remove(port)
         for i in affected {
           blockLine(i, reason: "上游端口 \(port) 已断开，未回退直连", action: .upstreamChange, errorCode: .upstreamDown)
         }
@@ -982,18 +1203,22 @@ final class Session {
           }
         }
       case .multiListenerConflict:
+        acknowledgedUnknownPorts.remove(port)
         for i in affected {
           blockLine(i, reason: "上游端口 \(port) 出现多监听进程冲突，已暂停本组", action: .upstreamChange, errorCode: .upstreamConflict)
         }
       case .lostVisibility:
+        acknowledgedUnknownPorts.remove(port)
         for i in affected {
           blockLine(i, reason: "上游端口 \(port) 监听身份从可核实变为未知，已暂停本组", action: .upstreamChange, errorCode: .upstreamOwnerUnknown)
         }
       case .gainedVisibility, .verifiedChanged:
+        acknowledgedUnknownPorts.remove(port)
         for i in affected {
           blockLine(i, reason: "上游端口 \(port) 监听进程已更换，需重验", action: .upstreamChange, errorCode: .upstreamReplaced)
         }
       case .notListening:
+        acknowledgedUnknownPorts.remove(port)
         for i in affected {
           blockLine(i, reason: "上游端口 \(port) 已断开，未回退直连", action: .upstreamChange, errorCode: .upstreamDown)
         }
@@ -1078,9 +1303,15 @@ final class Session {
     if let capLease = ctx.leaseGeneration, engine.relay.lineLeaseGeneration(i) != capLease {
       return false
     }
-    let curBindings = (try? currentUpstreamBindings()) ?? [:]
+    let curBindings: [Int: UpstreamSpec]
+    if isPortMode {
+      guard let parsed = try? currentUpstreamBindings() else { return false }
+      curBindings = parsed
+    } else {
+      curBindings = [:]
+    }
     let curNodeID = isPortMode ? curBindings[i].map { "port:\($0.port):\($0.scheme)" } : profile.pins[i]?.identity
-    guard curNodeID == ctx.nodeIdentity else { return false }
+    guard let curID = curNodeID, let expID = ctx.nodeIdentity, !expID.isEmpty, curID == expID else { return false }
     if isPortMode, let oldOwner = ctx.upstreamOwner, let port = curBindings[i]?.port {
       guard isPortListening(port) else { return false }
       let cmp = PortOwner.compare(old: oldOwner, now: currentOwner(of: port))
@@ -1149,6 +1380,7 @@ final class Session {
           blockLine(i, reason: "续租失败，已保持关闭", errorCode: .leaseExpired)
           return
         }
+        if let g = engine.relay.lineLeaseGeneration(i) { activeLeaseGenerations[i] = g }
         probeTimeouts[i] = 0
         driftCandidates.removeValue(forKey: i)
         probeWarnings[i] = "短暂出口波动，复核已通过国家与 IPv4 双重核验"
@@ -1163,6 +1395,7 @@ final class Session {
         blockLine(i, reason: "续租失败，已保持关闭", errorCode: .leaseExpired)
         return
       }
+      if let g = engine.relay.lineLeaseGeneration(i) { activeLeaseGenerations[i] = g }
       probeTimeouts[i] = 0
       probeWarnings.removeValue(forKey: i)
       driftCandidates.removeValue(forKey: i)
@@ -1284,6 +1517,7 @@ final class Session {
       if upd.ackUnknown { acknowledgedUnknownPorts.insert(upd.port) }
       else { acknowledgedUnknownPorts.remove(upd.port) }
     }
+    if let g = engine.relay.lineLeaseGeneration(i) { activeLeaseGenerations[i] = g }
     invalidateGroup(i)
     measured[id] = sample
     directGroups.remove(i)
@@ -1382,32 +1616,82 @@ final class Session {
     }
     if !self.live {
       firstSample = actual
-      if let prior = handoff {
-        log("正在接管 · 自动恢复保护已准备")
-        installing = true
-        installingSince = .now
-        defer { installing = false; installingSince = nil }
-        do {
-          guard prior == PreviousVPN.none else { throw Problem("已禁用自动断开第三方 VPN") }
-          guard engine.child?.isRunning == true, engine.relay.ready else {
-            throw Problem("内核状态变化")
-          }
-          try takeover.install(
-            PreviousVPN.none,
-            claimedPort: claimedSystemProxyPort,
-            snapshot: takeoverContext?.snapshot,
-            store: (isolatedTestMode ? testProxyStore : nil) ?? LiveSystemProxyStore(),
-            ownerLookup: currentOwner(of:),
-            isListeningFn: isPortListening(_:))
-          invalidateExternal()
-          observation = nil
-        } catch {
+      if isPortMode {
+        // P0-03 gate 2: re-verify ALL upstream owners BEFORE modifying system proxy!
+        do { try verifyUpstreamOwnersUnchanged() }
+        catch {
           handoff = nil
-          stop((error as? Problem)?.errorDescription ?? "接管失败，入口已停止", source: .internal, errorCode: .installFailed)
+          stop((error as? Problem)?.errorDescription ?? "接管前上游身份变化，已停止", source: .probe, errorCode: .upstreamReplaced)
           return
         }
       }
-      // Re-probe through the same fixed nodes after the route changes.
+      if let prior = handoff {
+        guard prior == PreviousVPN.none else {
+          handoff = nil
+          stop("已禁用自动断开第三方 VPN", source: .internal, errorCode: .installFailed)
+          return
+        }
+        guard engine.child?.isRunning == true, engine.relay.ready else {
+          handoff = nil
+          stop("内核状态变化", source: .internal, errorCode: .installFailed)
+          return
+        }
+        // P1-03: run takeover.install asynchronously with bounded installDeadline so tick() never freezes.
+        log("正在接管 · 自动恢复保护已准备")
+        let opID = UUID()
+        let startStamp = epoch
+        let snapCopy = takeoverContext?.snapshot
+        let claimPort = claimedSystemProxyPort
+        let storeRef = (isolatedTestMode ? testProxyStore : nil) ?? RuntimeEnv.defaultSystemProxyStore
+        let receiptCopy = takeover.receipt
+        installing = true
+        installingSince = .now
+        installOperationID = opID
+        installDeadline = ContinuousClock.now.advanced(by: .seconds(90))
+        checking = false
+        let ownerFn: (Int) -> PortOwner = isolatedTestMode && testOwnerOf != nil ? testOwnerOf! : UpstreamDiscovery.owner(of:)
+        let listenFn: (Int) -> Bool = isolatedTestMode && testListening != nil ? testListening! : listening
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+          let result = Result {
+            try Takeover(receipt: receiptCopy).install(
+              PreviousVPN.none,
+              claimedPort: claimPort,
+              snapshot: snapCopy,
+              store: storeRef,
+              ownerLookup: ownerFn,
+              isListeningFn: listenFn,
+              isCancelled: { [weak self] in
+                guard let self else { return true }
+                return DispatchQueue.main.sync { self.installOperationID != opID || self.epoch != startStamp }
+              })
+          }
+          DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard self.installOperationID == opID, self.epoch == startStamp else {
+              // Timed out or cancelled while waiting — never commit stale state!
+              return
+            }
+            self.installing = false
+            self.installingSince = nil
+            self.installOperationID = nil
+            self.installDeadline = nil
+            switch result {
+            case .success:
+              self.invalidateExternal()
+              self.observation = nil
+              self.live = true
+              self.pendingFirst = true
+              self.startDeadline = ContinuousClock.now.advanced(by: .seconds(100))
+              self.verify()
+            case .failure(let error):
+              self.handoff = nil
+              self.stop((error as? Problem)?.errorDescription ?? "接管失败，入口已停止", source: .internal, errorCode: .installFailed)
+            }
+          }
+        }
+        return
+      }
+      // Local-only mode: re-probe through the same fixed nodes after staging completes.
       self.checking = false
       self.live = true
       self.pendingFirst = true
@@ -1436,12 +1720,30 @@ final class Session {
       }
       firstSample = [:]
     }
+    // P0-03 gate 3: verify ALL upstream owners AND internal listener PID right before initial renew!
+    if isPortMode {
+      do { try verifyUpstreamOwnersUnchanged() }
+      catch {
+        stop((error as? Problem)?.errorDescription ?? "放行前上游身份变化，已停止入口", source: .probe, errorCode: .upstreamReplaced)
+        return
+      }
+    }
+    if let p = plan, !(isolatedTestMode && testSkipEnvCheck), let childPID = engine.child?.processIdentifier, childPID > 1 {
+      guard p.ports.allSatisfy({ owns($0, childPID) }) else {
+        stop("内部受控内核监听端口归属异常，已停止入口", source: .probe, errorCode: .coreOrLeaseLost)
+        return
+      }
+    }
     guard self.engine.child?.isRunning == true,
       self.engine.relay.renew(for: 90, initial: self.pendingFirst)
     else {
       self.stop("验证已过期 · 入口已停止", source: .probe, errorCode: .leaseExpired)
       return
     }
+    for i in 0..<3 {
+      if let g = engine.relay.lineLeaseGeneration(i) { activeLeaseGenerations[i] = g }
+    }
+    cancelAutoReconnect()
     let now = Date()
     for i in 0..<3 where ids.contains(groups[i]) && !blockedGroups.contains(i) {
       groupLastVerified[i] = now
@@ -1528,7 +1830,12 @@ final class Session {
       "groupStates": statesDict,
       "groupLastVerifiedEpoch": lastVerifiedDict,
       "groupLeaseRemainingSec": remainingDict,
-      "updatePhase": pendingUpdate?.phase ?? "idle",
+      "updatePhase": runtimeUpdatePhase != .idle ? runtimeUpdatePhase.rawValue : (pendingCorruptMessage != nil ? "corrupt" : (pendingUpdate?.phase ?? "idle")),
+      "pendingCorrupt": pendingCorruptMessage != nil,
+      "autoReconnectPending": autoReconnectPending,
+      "autoReconnectAttempt": autoReconnectAttempt,
+      "autoReconnectReason": autoReconnectReason,
+      "buildMode": RuntimeEnv.buildMode.rawValue,
       "timeoutGroups": probeWarnings.keys.sorted(),
       "heartbeat": Int(Date().timeIntervalSince1970),
       "owned": takeover.pending, "independentVerified": independentVerified,

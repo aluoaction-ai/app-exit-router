@@ -2,9 +2,8 @@ import Darwin
 import Foundation
 
 enum Resident {
-  static let label = "io.github.aluoaction-ai.router-preview.guard"
-  static let target = fm.homeDirectoryForCurrentUser.appendingPathComponent(
-    "Library/LaunchAgents/" + label + ".plist")
+  static var label: String { RuntimeEnv.launchAgentLabel }
+  static var target: URL { RuntimeEnv.launchAgentTarget }
   static let managed = CommandLine.arguments.contains("--supervised")
   static var registered: Bool {
     guard let data = try? Data(contentsOf: target),
@@ -38,6 +37,13 @@ enum Resident {
   static let mounted = "/Volumes/MacData/03_Apps/Applications"
   static func installDirectory(_ parent: URL) throws -> URL {
     let resolved = parent.resolvingSymlinksInPath()
+    if RuntimeEnv.isCandidate {
+      let candParent = RuntimeEnv.candidateInstallParent.resolvingSymlinksInPath()
+      guard resolved.path == candParent.path, !RuntimeEnv.isProductionPath(resolved) else {
+        throw Problem("候选模式仅允许使用专属隔离安装目录")
+      }
+      return resolved
+    }
     guard ["/Applications", mounted].contains(parent.path),
       resolved.path == parent.path
     else { throw Problem("请从受信任的安装目录运行") }
@@ -98,15 +104,13 @@ enum Resident {
     else { return nil }
     return args[4]
   }
-  static func register(_ candidate: URL, to destination: URL) throws {
+  static func buildPlistData(for candidate: URL) throws -> (appPath: String, data: Data) {
     let parent = try installDirectory(candidate.deletingLastPathComponent())
     let app = parent.appendingPathComponent(candidate.lastPathComponent)
     let external = parent.path != "/Applications"
-    guard app.resolvingSymlinksInPath().path == app.path,
-      !fm.fileExists(atPath: destination.path) || (try? Data(contentsOf: destination)).flatMap({
-        try? PropertyListSerialization.propertyList(from: $0, format: nil) as? Node
-      })?["Label"] as? String == label
-    else { throw Problem("请从受信任的安装目录启用登录守护") }
+    guard app.resolvingSymlinksInPath().path == app.path else {
+      throw Problem("请从受信任的安装目录启用登录守护")
+    }
     var uuid = ""
     if external {
       let volume = try output("/usr/sbin/diskutil", ["info", "-plist", "/Volumes/MacData"])
@@ -137,12 +141,26 @@ enum Resident {
       "StandardOutPath": "/dev/null",
     ]
     let data = try PropertyListSerialization.data(fromPropertyList: spec, format: .xml, options: 0)
-    try writePlistAtomically(data, to: destination)
-    guard registeredAppPath(at: destination) == app.path else {
+    return (app.path, data)
+  }
+  static func register(_ candidate: URL, to destination: URL) throws {
+    if RuntimeEnv.isCandidate && (!RuntimeEnv.allowLaunchAgentMutation || RuntimeEnv.isProductionPath(destination)) {
+      throw Problem("候选隔离模式禁止注册或修改登录守护")
+    }
+    guard !fm.fileExists(atPath: destination.path) || (readRegisteredData(at: destination)).flatMap({
+      try? PropertyListSerialization.propertyList(from: $0, format: nil) as? Node
+    })?["Label"] as? String == label
+    else { throw Problem("目标登录守护归属不符，拒绝覆盖") }
+    let built = try buildPlistData(for: candidate)
+    try writePlistAtomically(built.data, to: destination)
+    guard registeredAppPath(at: destination) == built.appPath else {
       throw Problem("登录守护写后校验失败")
     }
   }
   static func disable() throws {
+    if RuntimeEnv.isCandidate || !RuntimeEnv.allowLaunchAgentMutation {
+      throw Problem("候选隔离模式禁止修改登录守护")
+    }
     guard registered else { return }
     try fm.removeItem(at: target)
   }

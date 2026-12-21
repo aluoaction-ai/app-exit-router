@@ -42,6 +42,7 @@ function installMacAdapter() {
     toggle.textContent=progress||(d.recovery?'恢复原网络':d.active?'关闭代理':'接管代理');
     if(d.recovery)toggle.title=recoveryText;
     const mainStatus=progress||(d.recovery?'入口已阻断':
+      d.auto_reconnect_pending?(d.auto_reconnect_reason||'正在自动重连原固定线路…'):
       d.all_inactive?'警告 · 全部已启用组已阻断或租约过期':
       (d.blocked_groups?.length||d.expired_groups?.length)?('警告 · '+((d.blocked_groups?.length||0)+(d.expired_groups?.length||0))+' 组已阻断或过期，其余保持运行'):
       d.clash_tun&&!d.owned?monitorText:
@@ -167,6 +168,7 @@ function installMacAdapter() {
     const curVer=latestStatus?.version||'—';
     const isPreview=curVer.includes('-preview.');
     const pending=state.pendingUpdate!==undefined?state.pendingUpdate:(latestStatus?.pending_update||null);
+    const isCorrupt=state.phase==='corrupt'||!!state.pendingCorrupt||!!latestStatus?.pending_corrupt;
     const dl=document.createElement('dl');
     dl.className='mac-update-kv';
     const rows=[
@@ -184,11 +186,19 @@ function installMacAdapter() {
       dl.append(dt,dd);
     }
     card.append(dl);
-    if(pending){
+    if(isCorrupt){
+      const cBanner=document.createElement('div');
+      cBanner.className='mac-update-err';
+      cBanner.textContent='更新事务记录已损坏（'+(state.pendingCorruptMsg||latestStatus?.pending_corrupt_msg||'格式异常')+'），已阻止叠加安装。可点击下方按钮备份并清理记录。';
+      card.append(cBanner);
+    }else if(pending){
       const pBanner=document.createElement('div');
       if(pending.phase==='rollbackFailed'){
         pBanner.className='mac-update-err';
-        pBanner.textContent='回滚未完成（v'+pending.version+'）。请保留现有可运行应用并手动核查登录守护配置。';
+        pBanner.textContent='回滚未完成（v'+pending.version+'）。'+(pending.last_error||'请保留现有可运行应用并手动核查登录守护配置。');
+      }else if(['preparing','registering','rollingBack'].includes(pending.phase)){
+        pBanner.className='mac-update-err';
+        pBanner.textContent='检测到上次更新中断（'+pending.phase+' · v'+pending.version+'）。请点击下方「恢复/清理未完成更新」或重新检查。';
       }else if(pending.launch_agent_updated){
         pBanner.className='mac-update-ok';
         pBanner.textContent='已并行安装 v'+pending.version+'（待切换）。当前仍运行 v'+(pending.previous_version||curVer)+'，启用登录守护时下次登录切换；也可撤销。';
@@ -201,14 +211,14 @@ function installMacAdapter() {
     if(state.phase==='checking'){
       const p=document.createElement('div');p.textContent='正在通过已锁定的代理通道核对 macOS 发布列表（不会回退直连或切换 VPN）…';
       card.append(p);
-    }else if(state.phase==='installing'||state.phase==='downloading'){
+    }else if(['installing','downloading','verifying','preparing','registering'].includes(state.phase)&&!pending){
       const p=document.createElement('div');p.textContent='正在校验并下载安装包（保持同一个代理线路与协议），当前代理与监控继续运行…';
       card.append(p);
     }else if(state.phase==='error'){
       const err=document.createElement('div');err.className='mac-update-err';
       err.textContent=state.error||'更新失败，现有版本继续运行（未回退直连）';
       card.append(err);
-    }else if(state.phase==='installed'||state.phase==='rollbackFailed'){
+    }else if(state.phase==='installed'||state.phase==='rollbackFailed'||state.phase==='corrupt'){
       // Banner above fully describes the transaction state.
     }else if(state.phase==='idle'){
       const msg=document.createElement('div');msg.textContent='待检查更新，当前版本继续运行。';
@@ -230,29 +240,30 @@ function installMacAdapter() {
       retryCheck.id='updateRetryBtn';
       actions.append(retryCheck);
     }
-    const canInstallNow=!pending&&((state.phase==='checked'&&state.available)||(state.phase==='error'&&lastOfferedUpdate&&!state.needsRecheck));
+    const canInstallNow=!pending&&!isCorrupt&&((state.phase==='checked'&&state.available)||(state.phase==='error'&&lastOfferedUpdate&&!state.needsRecheck));
     if(canInstallNow){
       const installBtn=button(state.phase==='error'?'重试下载':'下载并安装 Mac 版',()=>runUpdateInstall());
       installBtn.id='updateInstallBtn';
       installBtn.className='btn btn-primary btn-sm';
       actions.append(installBtn);
     }
-    if(pending&&state.phase!=='downloading'&&state.phase!=='installing'){
-      const undoBtn=button('撤销待切换',async()=>{
+    if((pending||isCorrupt)&&state.phase!=='downloading'&&state.phase!=='installing'){
+      const undoLabel=isCorrupt?'清理损坏记录':(['preparing','registering','rollingBack','rollbackFailed'].includes(pending?.phase)?'恢复/清理未完成更新':'撤销待切换');
+      const undoBtn=button(undoLabel,async()=>{
         if(updateBusy)return;
         updateBusy=true;
         const seq=++updateClientSeq;
         try{
           const r=await (await request('/api/update/rollback')).json();
           if(seq!==updateClientSeq)return;
-          if(r.cancelled){showToast('已取消撤销操作，保留待切换状态');return;}
-          if(!r.ok){showToast(r.error||'撤销失败');renderUpdateBox({...state,phase:'error',error:r.error||'撤销失败',pendingUpdate:pending});return;}
-          showToast('已撤销待切换更新，保留当前版本');
+          if(r.cancelled){showToast('已取消操作，保留当前状态');return;}
+          if(!r.ok){showToast(r.error||'恢复失败');renderUpdateBox({...state,phase:'error',error:r.error||'恢复失败',pendingUpdate:pending,pendingCorrupt:isCorrupt});return;}
+          showToast(isCorrupt?'已清理损坏记录':'已撤销待切换更新，保留当前版本');
           lastOfferedUpdate=null;
           await refresh();
-          renderUpdateBox({phase:'idle',available:false,signed:false,pendingUpdate:null});
+          renderUpdateBox({phase:'idle',available:false,signed:false,pendingUpdate:null,pendingCorrupt:false});
         }catch{
-          if(seq===updateClientSeq)renderUpdateBox({...state,phase:'error',error:'无法连接本地守护服务，撤销未确认',pendingUpdate:pending});
+          if(seq===updateClientSeq)renderUpdateBox({...state,phase:'error',error:'无法连接本地守护服务，撤销未确认',pendingUpdate:pending,pendingCorrupt:isCorrupt});
         }finally{
           if(seq===updateClientSeq)updateBusy=false;
         }
@@ -332,8 +343,12 @@ function installMacAdapter() {
         renderUpdateBox({phase:st.phase==='checking'?'checking':'downloading',tag:st.offer_version,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme,pendingUpdate:st.pending_update});
         return;
       }
+      if(st.ok&&st.pending_corrupt){
+        renderUpdateBox({phase:'corrupt',pendingCorrupt:true,pendingCorruptMsg:st.pending_corrupt_msg,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme});
+        return;
+      }
       if(st.ok&&st.pending_update){
-        renderUpdateBox({phase:st.phase==='rollbackFailed'?'rollbackFailed':'installed',pendingUpdate:st.pending_update,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme});
+        renderUpdateBox({phase:['rollbackFailed','preparing','registering','rollingBack'].includes(st.phase)?st.phase:'installed',pendingUpdate:st.pending_update,proxyLabel:st.proxy_label,proxyScheme:st.proxy_scheme});
         return;
       }
     }catch{}
@@ -720,14 +735,21 @@ function installMacAdapter() {
     audit.textContent=d.clash+'　查看连接 ›';
     audit.hidden=isPort&&d.clash.includes('无可用快照');
     legacyBar.hidden=!d.legacy_receipt;
-    if(d.pending_update){
+    if(d.pending_corrupt){
       pendingBar.hidden=false;
-      if(d.pending_update.phase==='rollbackFailed'){
+      pendingBar.className='mac-pending-bar err';
+      pendingText.textContent='更新事务记录损坏，已阻止叠加安装。请打开更新窗口清理或恢复。';
+      pendingUndo.textContent='清理损坏记录';
+    }else if(d.pending_update){
+      pendingBar.hidden=false;
+      if(d.pending_update.phase==='rollbackFailed'||['preparing','registering','rollingBack'].includes(d.pending_update.phase)){
         pendingBar.className='mac-pending-bar err';
-        pendingText.textContent='更新回滚未完成（v'+d.pending_update.version+'），请保留现有应用并手动核查登录守护配置。';
+        pendingText.textContent='更新事务未完成/回滚未完成（v'+d.pending_update.version+'），请打开更新窗口恢复或核查。';
+        pendingUndo.textContent='恢复/清理';
       }else{
         pendingBar.className='mac-pending-bar';
         pendingText.textContent='已安装新版 v'+d.pending_update.version+(d.pending_update.launch_agent_updated?'（待切换，当前运行 v'+d.version+'）。':'（已暂存，未开自启不会自动切换）。');
+        pendingUndo.textContent='撤销待切换';
       }
     }else{
       pendingBar.hidden=true;

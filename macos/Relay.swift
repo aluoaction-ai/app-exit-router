@@ -20,6 +20,7 @@ final class Relay {
     private var blockedLines = Set<Int>()
     private var lineDeadlines = [Int: ContinuousClock.Instant]()
     private var lineGenerations = [Int: UUID]()
+    private var lastExpiredGen = [Int: UUID]()
     private var lineRouteVersions = [Int: UInt64]()
     private var perLineMode = false
     private var deadline: ContinuousClock.Instant?
@@ -29,12 +30,17 @@ final class Relay {
     // Callbacks carry exact identity/generation tuples so stale events can never pollute a new line or listener.
     var onLineExpired: ((UUID, Int, UInt64, UUID) -> Void)?
     var onListenerFailed: ((UUID) -> Void)?
+    var onSuspend: (() -> Void)?
 
     var currentListenerID: UUID { queue.sync { listenerID } }
     var isSuspended: Bool { queue.sync { globallySuspended } }
 
     func lineLeaseGeneration(_ line: Int) -> UUID? {
         queue.sync { lineGenerations[line] }
+    }
+
+    func isLastExpiredLease(_ line: Int, gen: UUID) -> Bool {
+        queue.sync { lineGenerations[line] == nil && lastExpiredGen[line] == gen }
     }
 
     func lineRemainingSeconds(_ line: Int) -> Int {
@@ -98,6 +104,7 @@ final class Relay {
                 manualDirect.remove(line)
                 lineDeadlines.removeValue(forKey: line)
                 lineGenerations.removeValue(forKey: line)
+                lastExpiredGen.removeValue(forKey: line)
                 bumpVersionLocked(line)
                 return dropLine(line)
             } else {
@@ -136,12 +143,14 @@ final class Relay {
         }
         let stamp = UUID()
         lineGenerations[line] = stamp
+        lastExpiredGen.removeValue(forKey: line)
         let myListener = listenerID
         let myRouteVersion = lineRouteVersions[line] ?? 0
         queue.asyncAfter(deadline: .now() + .seconds(seconds)) { [weak self] in
             guard let self, self.listenerID == myListener, self.lineGenerations[line] == stamp else { return }
             self.lineDeadlines.removeValue(forKey: line)
             self.lineGenerations.removeValue(forKey: line)
+            self.lastExpiredGen[line] = stamp
             self.bumpVersionLocked(line)
             _ = self.dropLine(line)
             let cb = self.onLineExpired
@@ -210,6 +219,7 @@ final class Relay {
                 manualDirect.insert(line)
                 lineDeadlines.removeValue(forKey: line)
                 lineGenerations.removeValue(forKey: line)
+                lastExpiredGen.removeValue(forKey: line)
             } else {
                 // Re-enabling protected proxy from manualDirect ALWAYS requires restoreProtectedLine after re-probe.
                 throw Problem("请通过复核流程恢复固定代理")
@@ -265,11 +275,18 @@ final class Relay {
         manualDirect.removeAll()
         lineDeadlines.removeAll()
         lineGenerations.removeAll()
+        lastExpiredGen.removeAll()
         for line in 0..<3 { bumpVersionLocked(line) }
         for id in Array(clients.keys) { finish(id) }
     }
 
-    func suspend() { queue.sync { closeGate() } }
+    func suspend() {
+        let cb = queue.sync { () -> (() -> Void)? in
+            closeGate()
+            return onSuspend
+        }
+        cb?()
+    }
 
     func renew(for seconds: Int, initial: Bool) -> Bool {
         queue.sync {
@@ -281,6 +298,7 @@ final class Relay {
                 perLineMode = true
                 lineDeadlines.removeAll()
                 lineGenerations.removeAll()
+                lastExpiredGen.removeAll()
                 for line in 0..<3 where routes[line] != nil && !blockedLines.contains(line) && !manualDirect.contains(line) {
                     scheduleLineLeaseLocked(line, seconds: seconds)
                 }
@@ -447,7 +465,7 @@ final class Relay {
     }
 
     func stop() {
-        queue.sync {
+        let cb = queue.sync { () -> (() -> Void)? in
             listenerID = UUID()
             globallySuspended = true
             generation = UUID()
@@ -455,6 +473,7 @@ final class Relay {
             lineGenerations.removeAll()
             lineDeadlines.removeAll()
             lineRouteVersions.removeAll()
+            lastExpiredGen.removeAll()
             server?.cancel()
             server = nil
             active = false
@@ -462,7 +481,9 @@ final class Relay {
             manualDirect.removeAll()
             blockedLines.removeAll()
             for id in Array(clients.keys) { finish(id) }
+            return onSuspend
         }
+        cb?()
     }
 }
 

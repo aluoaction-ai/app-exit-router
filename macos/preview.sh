@@ -2,17 +2,45 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.6-preview.4"
+version="1.10.6-preview.5"
 short="1.10.6"
-build=11022
-app="out/RouterPreview16.app"
+build=11023
+build_mode="preview"
+app="out/RouterPreview17.app"
+app_name="IP出口稳定器"
 bundle_id="${MAC_BUNDLE_ID:-io.github.aluoaction-ai.router-preview}"
-if [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
-  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11022 ]] || exit 2
+cand_data_dir=""
+cand_port="17891"
+guard_label="io.github.aluoaction-ai.router-preview.guard"
+allow_proxy_write="true"
+allow_launch_agent="true"
+allow_prod_sources="true"
+zip_name="IPExitStabilizer-macOS-arm64-v$version.zip"
+
+if [[ "${1:-}" == "--candidate" ]]; then
+  build_mode="candidate"
+  app="out/candidate/RouterCandidate.app"
+  app_name="IP出口稳定器（候选隔离）"
+  bundle_id="${MAC_BUNDLE_ID:-io.github.aluoaction-ai.router-candidate}"
+  cand_data_dir="${MAC_CANDIDATE_DATA_DIR_NAME:-io.github.aluoaction-ai.router-candidate}"
+  cand_port="${MAC_CANDIDATE_PORT:-27891}"
+  guard_label="io.github.aluoaction-ai.router-candidate.guard"
+  allow_proxy_write="false"
+  allow_launch_agent="false"
+  allow_prod_sources="false"
+  zip_name="IPExitStabilizer-macOS-arm64-v$version-candidate.zip"
+  # Fail closed if candidate parameters collide with production
+  [[ "$bundle_id" != "io.github.aluoaction-ai.router-preview" && "$bundle_id" == *candidate* ]] || { echo "Invalid candidate bundle ID"; exit 2; }
+  [[ "$cand_data_dir" != "io.github.aluoaction-ai.router-preview" && "$cand_data_dir" == *candidate* ]] || { echo "Invalid candidate data dir"; exit 2; }
+  [[ "$cand_port" =~ ^[0-9]+$ && "$cand_port" -ge 1024 && "$cand_port" -le 65535 && "$cand_port" -ne 17891 && "$cand_port" -ne 7890 && "$cand_port" -ne 7897 ]] || { echo "Invalid candidate port"; exit 2; }
+elif [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
+  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11023 ]] || exit 2
+  build_mode="release"
   version="$MAC_RELEASE_VERSION"
   short="$version"
   build="$MAC_BUILD"
   app="out/mac_release/$build/IPExitStabilizer.app"
+  zip_name="IPExitStabilizer-macOS-arm64-v$version.zip"
   [[ ! -e "$app" ]] || exit 3
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out/router.iconset
@@ -28,12 +56,19 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$bundle_id</string>
-<key>CFBundleName</key><string>IP出口稳定器</string>
+<key>CFBundleName</key><string>$app_name</string>
 <key>CFBundleExecutable</key><string>IPExitStabilizer</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>router</string>
 <key>CFBundleShortVersionString</key><string>$short</string>
 <key>RouterVersion</key><string>$version</string>
+<key>RouterBuildMode</key><string>$build_mode</string>
+<key>RouterListenPort</key><integer>$cand_port</integer>
+<key>RouterGuardLabel</key><string>$guard_label</string>
+<key>RouterAllowSystemProxyWrite</key><$allow_proxy_write/>
+<key>RouterAllowLaunchAgent</key><$allow_launch_agent/>
+<key>RouterAllowProductionSources</key><$allow_prod_sources/>
+$(if [[ "$build_mode" == "candidate" ]]; then echo "<key>RouterCandidateDataDirName</key><string>$cand_data_dir</string>"; fi)
 <key>CFBundleVersion</key><string>$build</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -65,9 +100,19 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force -s - "$app"
 codesign --verify --strict "$app"
 rm -rf out/stage_zip
-mkdir -p out/stage_zip
-ditto "$app" "out/stage_zip/IPExitStabilizer.app"
-rm -f "out/IPExitStabilizer-macOS-arm64-v$version.zip"
-ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "out/IPExitStabilizer-macOS-arm64-v$version.zip"
-rm -rf out/stage_zip
-shasum -a 256 "out/IPExitStabilizer-macOS-arm64-v$version.zip"
+mkdir -p out/stage_zip "$(dirname "out/$zip_name")"
+if [[ "$build_mode" == "candidate" ]]; then
+  zip_out="out/candidate/$zip_name"
+  mkdir -p out/candidate
+  ditto "$app" "out/stage_zip/IPExitStabilizer.app"
+  rm -f "$zip_out"
+  ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
+  rm -rf out/stage_zip
+  shasum -a 256 "$zip_out"
+else
+  ditto "$app" "out/stage_zip/IPExitStabilizer.app"
+  rm -f "out/$zip_name"
+  ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "out/$zip_name"
+  rm -rf out/stage_zip
+  shasum -a 256 "out/$zip_name"
+fi

@@ -102,6 +102,7 @@ enum Online {
 
   static func resolveProxy(
     preferredPort: Int? = nil,
+    strictPreferred: Bool = false,
     selfPorts: Set<Int> = [previewPort],
     excludedControllers: Set<Int>? = nil,
     internalBrowserPort: Int? = nil,
@@ -113,12 +114,18 @@ enum Online {
       let owner = internalOwner ?? UpstreamDiscovery.owner(of: p)
       return VerifiedProxy(port: p, scheme: "http", owner: owner, sourceLabel: "浏览器保护线路（内部通道）")
     }
-    if let p = preferredPort, (1024...65535).contains(p), !selfPorts.contains(p), !controllers.contains(p) {
+    if let p = preferredPort {
+      guard (1024...65535).contains(p), !selfPorts.contains(p), !controllers.contains(p) else {
+        throw Problem("所选上游端口 :\(p) 非法或与自身/控制端口冲突，已拒绝改选其他代理或直连")
+      }
       let cap = UpstreamDiscovery.classify(port: p, selfPorts: selfPorts, knownControllers: controllers)
       guard cap.usable else { throw Problem("所选上游端口 :\(p) 不可用（\(cap.display)），未改用其他 VPN") }
       let owner = UpstreamDiscovery.owner(of: p)
       let name = UpstreamDiscovery.attributedVendor(owner: owner) ?? "本机端口（归属待核实）"
       return VerifiedProxy(port: p, scheme: cap.preferredScheme, owner: owner, sourceLabel: "\(name) :\(p)")
+    }
+    if strictPreferred {
+      throw Problem("上游端口模式未指定有效本机代理端口，已拒绝改选其他系统代理")
     }
     let sys = UpstreamDiscovery.currentSystemProxyPorts()
     guard !sys.hasPAC else {
@@ -127,7 +134,10 @@ enum Online {
     if sys.ports.count > 1 {
       throw Problem("检测到多个冲突的系统代理端口，请先在「上游端口模式」明确选择入口")
     }
-    if let p = sys.ports.first, !selfPorts.contains(p), !controllers.contains(p) {
+    if let p = sys.ports.first {
+      guard !selfPorts.contains(p), !controllers.contains(p) else {
+        throw Problem("当前系统代理 :\(p) 指向稳定器自身或控制端口，已拒绝使用")
+      }
       let cap = UpstreamDiscovery.classify(port: p, selfPorts: selfPorts, knownControllers: controllers)
       guard cap.usable else { throw Problem("当前系统代理 :\(p) 不兼容（\(cap.display)），已取消下载") }
       let owner = UpstreamDiscovery.owner(of: p)
@@ -160,6 +170,99 @@ enum Online {
     ["api.github.com", "github.com", "release-assets.githubusercontent.com"].contains(host)
   }
 
+  // Shared cancellable curl runner with active 250ms background owner monitoring (P0-05).
+  // Used by both Online.fetch() and isolated streaming-cancellation tests so zero test-only shortcuts exist.
+  static func executeCancellableCurl(
+    urlString: String,
+    proxy: VerifiedProxy,
+    proto: String = "=https",
+    limit: Int,
+    maxTimeSec: Int,
+    internalAuthPassword: String? = nil,
+    writeOut: String,
+    cancelToken: UpdateCancellationToken? = nil,
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    externalOwnerCheck: (() -> String?)? = nil,
+    onChunkReceived: ((Int) -> Void)? = nil
+  ) throws -> (bytes: Data, exitCode: Int32) {
+    if cancelToken?.isCancelled == true {
+      throw Problem(cancelToken?.reason ?? "传输已中止")
+    }
+    let p = Process()
+    let input = Pipe()
+    let output = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+    p.environment = ["PATH": "/usr/bin:/bin"]
+    p.arguments = [
+      "-q", "-N", "-4", "-fsS", "--proto", proto, "--globoff", "--max-time", String(maxTimeSec),
+      "--max-filesize", String(limit), "--noproxy", "", "--proxy", proxy.curlProxyURL,
+      "--config", "-", "--write-out", writeOut,
+    ]
+    p.standardInput = input
+    p.standardOutput = output
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    cancelToken?.attach(p)
+    // Continuous background owner watch during blocked curl read() calls.
+    let monitorQueue = DispatchQueue(label: "router.online.watch")
+    let monitor = DispatchSource.makeTimerSource(queue: monitorQueue)
+    monitor.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(250))
+    monitor.setEventHandler { [weak p] in
+      guard let proc = p, proc.isRunning else { return }
+      if cancelToken?.isCancelled == true {
+        proc.terminate()
+        return
+      }
+      do {
+        try verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
+        if let errMsg = externalOwnerCheck?() {
+          cancelToken?.cancel(errMsg)
+          if proc.isRunning { proc.terminate() }
+        }
+      } catch {
+        let msg = (error as? Problem)?.errorDescription ?? "传输期间代理身份变化，已中止"
+        cancelToken?.cancel(msg)
+        if proc.isRunning { proc.terminate() }
+      }
+    }
+    monitor.resume()
+    defer {
+      monitor.cancel()
+      cancelToken?.detach(p)
+      if p.isRunning { p.terminate() }
+    }
+    var cfgLines = "url = \"\(urlString)\"\n"
+    if let pw = internalAuthPassword, !pw.isEmpty, !pw.contains("\n"), !pw.contains("\"") {
+      cfgLines += "proxy-user = \"router:\(pw)\"\n"
+    }
+    try input.fileHandleForWriting.write(contentsOf: Data(cfgLines.utf8))
+    try input.fileHandleForWriting.close()
+    var bytes = Data()
+    let rfd = output.fileHandleForReading.fileDescriptor
+    var buf = [UInt8](repeating: 0, count: 65536)
+    while true {
+      if cancelToken?.isCancelled == true {
+        throw Problem(cancelToken?.reason ?? "传输已中止")
+      }
+      let n = read(rfd, &buf, buf.count)
+      if n <= 0 {
+        if n < 0 && errno == EINTR { continue }
+        break
+      }
+      if cancelToken?.isCancelled == true {
+        throw Problem(cancelToken?.reason ?? "传输已中止")
+      }
+      guard bytes.count + n <= limit + 512 else { throw Problem("响应超出限制") }
+      bytes.append(contentsOf: buf.prefix(n))
+      onChunkReceived?(bytes.count)
+    }
+    p.waitUntilExit()
+    if cancelToken?.isCancelled == true {
+      throw Problem(cancelToken?.reason ?? "传输已中止")
+    }
+    return (bytes, p.terminationStatus)
+  }
+
   static func fetch(
     _ url: URL,
     asset: Bool = false,
@@ -169,7 +272,8 @@ enum Online {
     redirectsRemaining: Int = 1,
     preflightCheck: (() throws -> Void)? = nil,
     cancelToken: UpdateCancellationToken? = nil,
-    ownerLookup: (Int) -> PortOwner = UpstreamDiscovery.owner(of:)
+    ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
+    externalOwnerCheck: (() -> String?)? = nil
   ) throws -> Data {
     let checked = try validate(url.absoluteString)
     if allowOfficialHostsOnly {
@@ -184,52 +288,18 @@ enum Online {
     try preflightCheck?()
     try verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)
     let limit = asset ? 32 * 1024 * 1024 : 8 * 1024 * 1024
-    let p = Process()
-    let input = Pipe()
-    let output = Pipe()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-    p.environment = ["PATH": "/usr/bin:/bin"]
-    p.arguments = [
-      "-q", "-4", "-fsS", "--proto", "=https", "--globoff", "--max-time", asset ? "90" : "25",
-      "--max-filesize", String(limit), "--noproxy", "", "--proxy", proxy.curlProxyURL,
-      "--config", "-",
-      "--write-out", asset ? "\n%{redirect_url}\n%{http_code}" : "%{http_code}",
-    ]
-    p.standardInput = input
-    p.standardOutput = output
-    p.standardError = FileHandle.nullDevice
-    try p.run()
-    cancelToken?.attach(p)
-    defer {
-      cancelToken?.detach(p)
-      if p.isRunning { p.terminate() }
-    }
-    var cfgLines = "url = \"\(checked.absoluteString)\"\n"
-    if let pw = internalAuthPassword, !pw.isEmpty, !pw.contains("\n"), !pw.contains("\"") {
-      // Credentials are fed via stdin only — never visible in argv, logs, or error text.
-      cfgLines += "proxy-user = \"router:\(pw)\"\n"
-    }
-    try input.fileHandleForWriting.write(contentsOf: Data(cfgLines.utf8))
-    try input.fileHandleForWriting.close()
-    var bytes = Data()
-    while true {
-      if cancelToken?.isCancelled == true {
-        throw Problem(cancelToken?.reason ?? "传输已中止")
-      }
-      guard let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty else {
-        break
-      }
-      if cancelToken?.isCancelled == true {
-        throw Problem(cancelToken?.reason ?? "传输已中止")
-      }
-      guard bytes.count + chunk.count <= limit + 512 else { throw Problem("响应超出限制") }
-      bytes.append(chunk)
-    }
-    p.waitUntilExit()
-    if cancelToken?.isCancelled == true {
-      throw Problem(cancelToken?.reason ?? "传输已中止")
-    }
-    if asset, p.terminationStatus == 0, bytes.suffix(3) == Data("302".utf8),
+    let (bytes, termCode) = try executeCancellableCurl(
+      urlString: checked.absoluteString,
+      proxy: proxy,
+      proto: "=https",
+      limit: limit,
+      maxTimeSec: asset ? 90 : 25,
+      internalAuthPassword: internalAuthPassword,
+      writeOut: asset ? "\n%{redirect_url}\n%{http_code}" : "%{http_code}",
+      cancelToken: cancelToken,
+      ownerLookup: ownerLookup,
+      externalOwnerCheck: externalOwnerCheck)
+    if asset, termCode == 0, bytes.suffix(3) == Data("302".utf8),
       redirectsRemaining > 0,
       checked.host == "github.com",
       let text = String(data: bytes.dropLast(4), encoding: .utf8),
@@ -245,9 +315,10 @@ enum Online {
         redirectsRemaining: redirectsRemaining - 1,
         preflightCheck: preflightCheck,
         cancelToken: cancelToken,
-        ownerLookup: ownerLookup)
+        ownerLookup: ownerLookup,
+        externalOwnerCheck: externalOwnerCheck)
     }
-    guard p.terminationStatus == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {
+    guard termCode == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {
       throw Problem("下载未成功（网络错误或代理断开，未回退直连）")
     }
     try preflightCheck?()

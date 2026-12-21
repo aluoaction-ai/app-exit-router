@@ -457,14 +457,67 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         print("PASS relay shutdown on drift, probe error, child SIGKILL, simulated stop and stale results")
         if ProcessInfo.processInfo.environment["ROUTER_SOAK"]=="1" {
             let soakSeconds = Int(ProcessInfo.processInfo.environment["ROUTER_SOAK_SECONDS"] ?? "") ?? 60
-            // 3-group concurrent soak against isolated local mock upstreams + FD/RSS telemetry.
-            let soakPlan = try config([localHTTP,localHTTP,localHTTP],[:],p,36782,"curl=1",upstreamSpecs:[
-                0: UpstreamSpec(port: 36782, scheme: "http"),
-                1: UpstreamSpec(port: 36782, scheme: "http"),
-                2: UpstreamSpec(port: 36782, scheme: "http"),
+            // True 3-stream concurrent soak: 3 distinct mock executables -> 3 distinct lines -> 3 distinct upstreams (JP/US/SG)!
+            let clientDir = dir.appendingPathComponent("soak_clients")
+            try fm.createDirectory(at: clientDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let srcFile = clientDir.appendingPathComponent("soak_client.c")
+            let cSource = #"""
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    int port = atoi(argv[1]);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 3;
+    struct timeval tv = {4, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(fd); return 4; }
+    char req[256];
+    int n = snprintf(req, sizeof(req), "GET http://example.invalid/%s HTTP/1.1\r\nHost: example.invalid\r\nConnection: close\r\n\r\n", argv[2]);
+    if (write(fd, req, (size_t)n) != n) { close(fd); return 5; }
+    char buf[4096];
+    ssize_t total = 0, r;
+    while (total < (ssize_t)sizeof(buf) - 1 && (r = read(fd, buf + total, sizeof(buf) - 1 - (size_t)total)) > 0) total += r;
+    close(fd);
+    buf[total] = '\0';
+    char *body = strstr(buf, "\r\n\r\n");
+    if (!body) return 6;
+    fputs(body + 4, stdout);
+    return 0;
+}
+"""#
+            try Data(cSource.utf8).write(to: srcFile)
+            let clientNames = ["SoakCodex", "SoakGemini", "SoakBrowser"]
+            var clientBins = [URL]()
+            for cname in clientNames {
+                let dst = clientDir.appendingPathComponent(cname)
+                _ = try Resident.output("/usr/bin/clang", ["-O2", "-arch", "arm64", srcFile.path, "-o", dst.path])
+                _ = try Resident.output("/usr/bin/codesign", ["--force", "-s", "-", dst.path])
+                clientBins.append(dst)
+            }
+            let expectedTags = ["MOCK-JP", "MOCK-US", "MOCK-SG"]
+            let soakPorts = [36782, 36783, 36785]
+            let soakRules = "SoakCodex=1\nSoakGemini=2\nSoakBrowser=3"
+            let soakPlan = try config([localHTTP,localHTTP,localHTTP],[:],p,36782,soakRules,upstreamSpecs:[
+                0: UpstreamSpec(port: soakPorts[0], scheme: "http"),
+                1: UpstreamSpec(port: soakPorts[1], scheme: "http"),
+                2: UpstreamSpec(port: soakPorts[2], scheme: "http"),
             ])
             try engine.start(core,soakPlan,p,guarded:true)
-            precondition(engine.relay.renew(for:12,initial:true))
+            precondition(engine.relay.renew(for:15,initial:true))
             func countOpenFDs() -> Int {
                 (try? fm.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
             }
@@ -480,60 +533,71 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             }
             let startFDs = countOpenFDs()
             let startRSS = currentRSSKB()
-            var totalReqs = 0
+            let startWall = Date()
+            var okByLine = [0, 0, 0]
+            var errByLine = [0, 0, 0]
+            var renewByLine = [0, 0, 0]
+            var maxRelay = 0
             for round in 0..<soakSeconds {
                 if round % 4 == 0 {
                     for lineIdx in 0..<3 {
                         let gen = engine.relay.lineLeaseGeneration(lineIdx)
-                        precondition(engine.relay.renewLine(lineIdx, for: 12, expectedLeaseGen: gen), "renewLine failed on line \(lineIdx) round \(round)")
+                        precondition(engine.relay.renewLine(lineIdx, for: 15, expectedLeaseGen: gen), "renewLine failed on line \(lineIdx) round \(round)")
+                        renewByLine[lineIdx] += 1
                     }
                 }
-                // Fire concurrent requests across line 2 (Quark) and line 0 (curl) simultaneously.
                 let grp = DispatchGroup()
-                let errLock = NSLock()
+                let statLock = NSLock()
                 var soakErr: String?
-                for isCurl in [false, true] {
+                for idx in 0..<3 {
                     grp.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
                         defer { grp.leave() }
                         do {
-                            let body: String
-                            if isCurl {
-                                let c = Process(), pipe = Pipe()
-                                c.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-                                c.arguments = ["-q","--max-time","4","--noproxy","","--proxy","http://127.0.0.1:\(p)","-s","http://example.invalid/soak"]
-                                c.standardOutput = pipe
-                                try c.run(); c.waitUntilExit()
-                                body = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                            let c = Process(), pipe = Pipe()
+                            c.executableURL = clientBins[idx]
+                            c.arguments = [String(p), "soak-\(idx)-\(round)"]
+                            c.standardOutput = pipe
+                            c.standardError = FileHandle.nullDevice
+                            try c.run(); c.waitUntilExit()
+                            let body = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                            statLock.lock()
+                            if c.terminationStatus == 0 && body == expectedTags[idx] {
+                                okByLine[idx] += 1
                             } else {
-                                body = try request(p)
+                                errByLine[idx] += 1
+                                soakErr = "line \(idx) mismatch/error rc=\(c.terminationStatus) expected=\(expectedTags[idx]) got=\(body) round=\(round)"
                             }
-                            if !body.contains("MOCK-JP") || body.contains("MOCK-US") {
-                                errLock.lock(); soakErr = "drift on curl=\(isCurl) round=\(round)"; errLock.unlock()
-                            }
+                            statLock.unlock()
                         } catch {
-                            errLock.lock(); soakErr = "req error on curl=\(isCurl) round=\(round): \(error)"; errLock.unlock()
+                            statLock.lock()
+                            errByLine[idx] += 1
+                            soakErr = "line \(idx) exec error round=\(round): \(error)"
+                            statLock.unlock()
                         }
                     }
                 }
                 grp.wait()
                 if let soakErr { throw Problem(soakErr) }
-                totalReqs += 2
                 for _ in 0..<100 where engine.relay.count != 0 { usleep(10_000) }
+                if engine.relay.count > maxRelay { maxRelay = engine.relay.count }
                 precondition(engine.relay.count == 0, "relay leaked \(engine.relay.count) connections on round \(round)")
                 if round % 60 == 0 || round == soakSeconds - 1 {
                     let fds = countOpenFDs()
                     let rss = currentRSSKB()
-                    print("SOAK_TICK t=\(round+1)/\(soakSeconds)s reqs=\(totalReqs) fds=\(fds) rss_kb=\(rss) relay_cnt=\(engine.relay.count)")
+                    let tot = okByLine.reduce(0, +)
+                    print("SOAK_TICK t=\(round+1)/\(soakSeconds)s ok=\(okByLine) err=\(errByLine) renews=\(renewByLine) total=\(tot) fds=\(fds) rss_kb=\(rss) relay_cnt=\(engine.relay.count)")
                     fflush(stdout)
                 }
                 sleep(1)
             }
             let endFDs = countOpenFDs()
             let endRSS = currentRSSKB()
+            let wallSec = Int(Date().timeIntervalSince(startWall))
             precondition(endFDs >= 0 && startFDs >= 0 && endFDs - startFDs < 64, "FD leak detected: start=\(startFDs) end=\(endFDs)")
+            precondition(errByLine == [0, 0, 0] && okByLine == [soakSeconds, soakSeconds, soakSeconds])
             engine.stop()
-            print("[RealCore+Mock] PASS fixed pin concurrent soak \(soakSeconds)s reqs=\(totalReqs) fds=\(startFDs)->\(endFDs) rss_kb=\(startRSS)->\(endRSS) zero drift, zero leaked conns")
+            print("[RealCore+Mock] PASS 3-stream concurrent soak \(soakSeconds)s wall=\(wallSec)s ok=\(okByLine) err=\(errByLine) renews=\(renewByLine) max_relay=\(maxRelay) fds=\(startFDs)->\(endFDs) rss_kb=\(startRSS)->\(endRSS) zero cross-line drift, zero leaked conns")
         }
         var failed=nodes
         failed["JP"]!["port"]=36784
@@ -639,8 +703,12 @@ func request(_ port:Int,half:Bool=false) throws -> String {
                 while true {
                     let c = accept(s, nil, nil)
                     if c < 0 { break }
-                    handler(c)
-                    close(c)
+                    DispatchQueue.global(qos: .utility).async {
+                        var noSig: Int32 = 1
+                        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSig, socklen_t(MemoryLayout<Int32>.size))
+                        handler(c)
+                        close(c)
+                    }
                 }
             }
             return (s, port)
@@ -990,29 +1058,66 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         // Verify update context locks to internal authenticated Browser listener (plan.ports[2] -> MOCK-JP)!
         let updCtx = try dirSess.buildUpdateTransportContext()
         precondition(updCtx.lineIndex == 2 && updCtx.proxy.port == hijackPlan.ports[2] && updCtx.internalAuthPassword == hijackPlan.password && updCtx.externalUpstreamPort == 36782)
-        // P0-05: real slow-stall curl MUST terminate promptly when UpdateCancellationToken is cancelled!
-        let slowStall = spawnMockTCP { c in
+        // P0-05: TRUE slow-drip streaming curl cancellation via shared Online.executeCancellableCurl!
+        let dripServer = spawnMockTCP { c in
             var buf = [UInt8](repeating: 0, count: 1024)
-            _ = recv(c, &buf, buf.count, 0)
-            let ok = "HTTP/1.1 200 Connection established\r\n\r\n"
-            _ = ok.withCString { send(c, $0, strlen($0), 0) }
-            for _ in 0..<150 { usleep(100_000); var b: UInt8 = 0; if recv(c, &b, 1, MSG_PEEK | MSG_DONTWAIT) == 0 { break } }
+            let nr = recv(c, &buf, buf.count, 0)
+            guard nr > 0 else { return }
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            _ = hdr.withCString { send(c, $0, strlen($0), 0) }
+            let pad = String(repeating: "X", count: 1024)
+            for seq in 0..<150 {
+                let piece = "DRIP-\(seq)-\(pad)\n"
+                let frame = String(format: "%x\r\n%@\r\n", piece.utf8.count, piece)
+                let sent = frame.withCString { send(c, $0, strlen($0), 0) }
+                if sent <= 0 { break }
+                usleep(40_000)
+            }
         }
-        defer { close(slowStall.sock) }
-        let slowOwner = UpstreamDiscovery.owner(of: slowStall.port)
-        let slowProxy = VerifiedProxy(port: slowStall.port, scheme: "http", owner: slowOwner, sourceLabel: "slow-stall")
+        defer { close(dripServer.sock) }
+        let dripOwner = UpstreamDiscovery.owner(of: dripServer.port)
+        let dripProxy = VerifiedProxy(port: dripServer.port, scheme: "http", owner: dripOwner, sourceLabel: "drip-mock")
         let cancelTok = UpdateCancellationToken()
         let cancelDone = DispatchSemaphore(value: 0)
+        var gotChunks = 0
+        var cancelReasonObserved: String?
         let t0 = ContinuousClock.now
+        let dripErrLock = NSLock()
+        var dripResult: Result<(bytes: Data, exitCode: Int32), Error>?
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = try? Online.fetch(URL(string: "https://api.github.com/repos/aluoaction-ai/app-exit-router/releases")!, proxy: slowProxy, allowOfficialHostsOnly: true, cancelToken: cancelTok)
+            let res = Result {
+                try Online.executeCancellableCurl(
+                    urlString: "http://example.invalid/drip",
+                    proxy: dripProxy,
+                    proto: "=http",
+                    limit: 1_048_576,
+                    maxTimeSec: 15,
+                    writeOut: "",
+                    cancelToken: cancelTok,
+                    onChunkReceived: { totalBytes in
+                        gotChunks += 1
+                        if gotChunks >= 2 && totalBytes > 20 && !cancelTok.isCancelled {
+                            cancelTok.cancel("simulated mid-stream browser block")
+                        }
+                    })
+            }
+            dripErrLock.lock(); dripResult = res; dripErrLock.unlock()
             cancelDone.signal()
         }
-        usleep(350_000)
-        cancelTok.cancel("simulated browser block mid-transfer")
-        precondition(cancelDone.wait(timeout: .now() + 2) == .success)
+        if cancelDone.wait(timeout: .now() + 5) != .success {
+            print("DRIP_TIMEOUT chunks=\(gotChunks) cancelled=\(cancelTok.isCancelled) reason=\(cancelTok.reason ?? "nil")")
+            fflush(stdout)
+            preconditionFailure("drip curl failed to exit promptly")
+        }
         let elapsedMs = t0.duration(to: .now).components
-        precondition(elapsedMs.seconds < 3, "curl cancel took too long")
+        precondition(gotChunks >= 2, "must actually receive streaming chunks before cancelling, got=\(gotChunks)")
+        precondition(elapsedMs.seconds < 3, "drip curl cancel took too long: \(elapsedMs.seconds)s")
+        if case .failure(let err) = dripResult {
+            cancelReasonObserved = (err as? Problem)?.errorDescription
+        }
+        // Also assert curl actually exited immediately (not still lingering)!
+        precondition(cancelReasonObserved == "simulated mid-stream browser block", "unexpected cancel outcome: \(String(describing: cancelReasonObserved))")
+        print("[RealCurl] drip cancel verified chunks=\(gotChunks) elapsed_s=\(elapsedMs.seconds) reason=matched")
         // Verify external upstream owner change aborts validateUpdateTransport!
         let swappedOwner = PortOwner(status: "verified_user", name: "other-proc", pid: 999, startTime: "T9", execPath: "/bin/other", listenerCount: 1)
         dirSess.testOwnerOf = { port in port == 36782 ? swappedOwner : mockGoodOwner }
@@ -1050,7 +1155,9 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         precondition(thirdPartyWrites == 0)
         print("[RealSession+Relay] PASS NET-09, NET-18..20 direct-block/suspend/all-direct, UPDATE-23..25 curl immunity + live cancel, UP-17 (scoped) zero writes")
 
-        // 6d-3. TRUE concurrent out-of-order RACE stress (200 rounds with real probeContexts + semaphores!)
+        // 6d-3. TRUE concurrent out-of-order RACE stress (200 rounds — ZERO artificial cleanup masking!)
+        // Tracks EVERY spawned probe with exact entry barrier + per-token mode so we verify:
+        // stale=0, timeouts=0, leaked=0, wrongBlocks=0, and normal commits actually succeed!
         let stressSess = Session(observe: false)
         stressSess.testSkipEnvCheck = true
         stressSess.profile.operatingMode = "port"
@@ -1060,60 +1167,152 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         stressSess.plan = upPlan; stressSess.live = true; stressSess.pendingFirst = false
         precondition(stressSess.engine.relay.renew(for: 120, initial: true))
         let gateLock = NSLock()
-        var gateMap = [Int: [DispatchSemaphore]]()
-        stressSess.testProbeSingle = { _, lineIdx, _ in
+        var gateList = [(sem: DispatchSemaphore, ret: ExitPair)]()
+        var activeWorkerRet = [UInt: ExitPair]()
+        var enteredCount = 0
+        var finishedCount = 0
+        var confirmFinished = 0
+        var nextProbeReturn = jpCountryNewIP
+        stressSess.testProbeSingle = { _, _, _ in
+            let tid = UInt(bitPattern: pthread_self())
             gateLock.lock()
+            if let confirmRet = activeWorkerRet.removeValue(forKey: tid) {
+                confirmFinished += 1
+                gateLock.unlock()
+                return confirmRet
+            }
             let sem = DispatchSemaphore(value: 0)
-            gateMap[lineIdx, default: []].append(sem)
+            let retVal = nextProbeReturn
+            gateList.append((sem, retVal))
+            activeWorkerRet[tid] = retVal
+            enteredCount += 1
             gateLock.unlock()
-            _ = sem.wait(timeout: .now() + 2)
-            return jpCountryNewIP
+            let ok = sem.wait(timeout: .now() + 2)
+            gateLock.lock()
+            finishedCount += 1
+            gateLock.unlock()
+            if ok != .success { throw Problem("gate timeout") }
+            return retVal
         }
         var staleCommits = 0
+        var normalCommits = 0
+        var cancelledStale = 0
+        var blockedOrRevoked = 0
+        var timeouts = 0
+        var wrongBlocks = 0
         for iter in 0..<200 {
-            let line = (iter * 7 + Int.random(in: 0..<3)) % 3
+            let line = iter % 3
             let otherLine = (line + 1) % 3
             let prevGen = stressSess.groupGenerations[line]
+            gateLock.lock()
+            activeWorkerRet.removeAll()
+            enteredCount = 0
+            finishedCount = 0
+            confirmFinished = 0
+            nextProbeReturn = jpCountryNewIP
+            gateLock.unlock()
+            // Launch stale probes on [line, otherLine] and wait until BOTH genuinely entered testProbeSingle.
             stressSess.verifyLivePerGroup(targets: [line, otherLine])
-            usleep(1_000)
+            let expectedProbes = stressSess.probeContexts.count
+            let enterEnd = Date().addingTimeInterval(2)
+            while Date() < enterEnd {
+                gateLock.lock(); let e = enteredCount; gateLock.unlock()
+                if e >= expectedProbes { break }
+                usleep(500)
+            }
+            gateLock.lock(); let gotEntered = enteredCount; gateLock.unlock()
+            if gotEntered < expectedProbes { timeouts += 1 }
+            let staleTok = stressSess.probeContexts[line]?.token
+            var replacementLaunched = false
             switch iter % 3 {
             case 0:
+                // Invalidate line AND immediately launch a fresh healthy probe on the SAME line while stale is blocked!
                 stressSess.invalidateGroup(line)
+                cancelledStale += 1
+                gateLock.lock(); nextProbeReturn = jpCountry; gateLock.unlock()
+                stressSess.verifyLivePerGroup(targets: [line])
+                replacementLaunched = true
+                let targetEnter = gotEntered + 1
+                let reEnd = Date().addingTimeInterval(2)
+                while Date() < reEnd {
+                    gateLock.lock(); let e = enteredCount; gateLock.unlock()
+                    if e >= targetEnter { break }
+                    usleep(500)
+                }
             case 1:
                 stressSess.baselineRevision += 1
+                cancelledStale += 1
             default:
                 stressSess.invalidateGroup(line)
                 stressSess.blockLine(line, reason: "race test block", errorCode: .drift)
                 _ = stressSess.engine.relay.restoreProtectedLine(line, leaseSeconds: 120)
                 stressSess.blockedGroups.remove(line)
+                blockedOrRevoked += 1
             }
             if iter % 3 != 1 { precondition(stressSess.groupGenerations[line] != prevGen) }
+            // Release all pending probes in shuffled random order!
             gateLock.lock()
-            var pending = gateMap.values.flatMap { $0 }
-            gateMap.removeAll()
+            var pending = gateList
+            gateList.removeAll()
+            let totalExpectedFinish = enteredCount
+            let expectedConfirms = pending.filter { $0.ret != jpCountry }.count
             gateLock.unlock()
             pending.shuffle()
-            for sem in pending { sem.signal() }
-            let pumpEnd = Date().addingTimeInterval(0.05)
-            while !stressSess.probeContexts.isEmpty && Date() < pumpEnd {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+            for item in pending { item.sem.signal() }
+            // Wait strictly for ALL spawned threads (including drift confirmation re-probes) + main-queue completions!
+            let drainEnd = Date().addingTimeInterval(2)
+            while Date() < drainEnd {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.002))
+                gateLock.lock()
+                let f = finishedCount
+                let cf = confirmFinished
+                gateLock.unlock()
+                if f >= totalExpectedFinish && cf >= expectedConfirms && stressSess.probeContexts.isEmpty { break }
             }
-            if stressSess.blockedGroups.contains(line) && iter % 3 == 0 { staleCommits += 1 }
-            if stressSess.probeContexts[line] != nil || stressSess.probeContexts[otherLine] != nil {
-                stressSess.invalidateGroup(line)
-                stressSess.invalidateGroup(otherLine)
+            // Main-queue fence ensures every stale main.async queued after confirmFinished has executed.
+            var fenceDone = false
+            DispatchQueue.main.async { fenceDone = true }
+            let fenceEnd = Date().addingTimeInterval(1)
+            while !fenceDone && Date() < fenceEnd {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.001))
+            }
+            gateLock.lock()
+            let finalDone = finishedCount >= totalExpectedFinish && confirmFinished >= expectedConfirms
+            gateLock.unlock()
+            if !finalDone || !fenceDone || !stressSess.probeContexts.isEmpty { timeouts += 1 }
+            // Verify invariants honestly:
+            if iter % 3 == 0 {
+                if stressSess.blockedGroups.contains(line) || staleTok == nil { staleCommits += 1 }
+                if replacementLaunched && !stressSess.blockedGroups.contains(line) && stressSess.probeWarnings[line] == nil {
+                    normalCommits += 1
+                }
+                // otherLine was NOT invalidated in case 0, so it legitimately receives drift & blocks -> recover for next round
+                if stressSess.blockedGroups.contains(otherLine) {
+                    _ = stressSess.engine.relay.restoreProtectedLine(otherLine, leaseSeconds: 120)
+                    stressSess.blockedGroups.remove(otherLine)
+                }
+            } else if iter % 3 == 1 {
+                // baselineRevision bumped -> NEITHER line nor otherLine may commit stale drift!
+                if stressSess.blockedGroups.contains(line) || stressSess.blockedGroups.contains(otherLine) {
+                    wrongBlocks += 1
+                }
+            } else {
+                // case 2: line was revoked/recovered; stale probe on line must NOT re-block line!
+                if stressSess.blockedGroups.contains(line) { staleCommits += 1 }
+                if stressSess.blockedGroups.contains(otherLine) {
+                    _ = stressSess.engine.relay.restoreProtectedLine(otherLine, leaseSeconds: 120)
+                    stressSess.blockedGroups.remove(otherLine)
+                }
             }
             stressSess.driftCandidates.removeAll()
             stressSess.probeTimeouts.removeAll()
             stressSess.probeWarnings.removeAll()
         }
-        let drainEnd = Date().addingTimeInterval(2)
-        while !stressSess.probeContexts.isEmpty && Date() < drainEnd {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-        }
-        precondition(staleCommits == 0 && stressSess.probeContexts.isEmpty)
+        let leakedTokens = stressSess.probeContexts.count
+        precondition(staleCommits == 0 && timeouts == 0 && leakedTokens == 0 && wrongBlocks == 0,
+            "RACE failed: stale=\(staleCommits) timeouts=\(timeouts) leaked=\(leakedTokens) wrongBlocks=\(wrongBlocks) normal=\(normalCommits)")
         stressSess.stop("cleanup stressSess")
-        print("[RealSession+Relay] PASS RACE true concurrent out-of-order (200 rounds, real threads + shuffled semaphores, zero stale commits, zero token leaks)")
+        print("[RealSession+Relay] PASS RACE zero-masking 200 rounds normal=\(normalCommits) cancelled=\(cancelledStale) revoked=\(blockedOrRevoked) stale=0 timeouts=0 leaked=0 wrongBlocks=0")
 
         // 6d-4. TAKE-01..20 Mock multi-NIC ProxySystemStore + two-class rollback matrix
         final class MockProxyStore: ProxySystemStore {
@@ -1199,13 +1398,21 @@ func request(_ port:Int,half:Bool=false) throws -> String {
                     dyn = v
                 }
             }
-            func applyTransactional(updates: [String: Node], expectedBefore: [String: Node]?, onPhase: (ProxyTxPhase) -> Void, didCommit: inout Bool) throws {
+            func applyTransactional(updates: [String: Node], expectedBefore: [String: Node]?, ownerCheck: (() throws -> Void)? = nil, isCancelled: (() -> Bool)? = nil, onPhase: (ProxyTxPhase) throws -> Void, didCommit: inout Bool) throws {
+                if addExtraNIC {
+                    services["en2-extra"] = ("en2", ["HTTPEnable": 0])
+                }
                 if tamperBeforeLock, let firstKey = services.keys.first {
                     services[firstKey] = (services[firstKey]!.bsd, ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 9999])
                 }
                 if failBeforeCommit { didCommit = false; throw Problem("auth cancelled") }
-                onPhase(.locking)
+                try onPhase(.locking)
                 if let expectedBefore {
+                    let curIDs = Set(services.keys)
+                    guard curIDs == Set(expectedBefore.keys) else {
+                        didCommit = false
+                        throw Problem("nic set changed during auth")
+                    }
                     for (k, exp) in expectedBefore {
                         guard let cur = services[k]?.dict, NSDictionary(dictionary: cur).isEqual(to: exp) else {
                             didCommit = false
@@ -1213,36 +1420,60 @@ func request(_ port:Int,half:Bool=false) throws -> String {
                         }
                     }
                 }
-                onPhase(.committing)
+                try ownerCheck?()
+                if isCancelled?() == true { didCommit = false; throw Problem("cancelled before commit") }
+                try onPhase(.committing)
                 for (k, v) in updates { services[k] = (services[k]!.bsd, v) }
                 didCommit = true
-                onPhase(.partialOrUncertain)
+                try? onPhase(.partialOrUncertain)
                 if commitThenFailApply { throw Problem("apply failed after commit") }
                 dyn = updates.values.first
-                onPhase(.applied)
+                try onPhase(.applied)
             }
+            var addExtraNIC = false
         }
         let fStore = FaultableProxyStore(["en0-svc": ("en0", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890])])
+        let fTK = Takeover(receipt: faultFile)
         fStore.failBeforeCommit = true
-        precondition((try? ProxyReceipt.apply(file: faultFile, previous: PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in verifiedA })) == nil)
+        do {
+            try fTK.install(PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in verifiedA }, isListeningFn: { _ in true }, verifyFn: {})
+            throw Problem("expected auth cancel")
+        } catch let e as Problem where e.errorDescription?.contains("auth cancelled") == true {}
         precondition(!fm.fileExists(atPath: faultFile.path))
-        fStore.failBeforeCommit = false; fStore.tamperBeforeLock = true
-        precondition((try? ProxyReceipt.apply(file: faultFile, previous: PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in verifiedA })) == nil)
+        fStore.failBeforeCommit = false; fStore.addExtraNIC = true
+        do {
+            try fTK.install(PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in verifiedA }, isListeningFn: { _ in true }, verifyFn: {})
+            throw Problem("expected nic set changed")
+        } catch let e as Problem where e.errorDescription?.contains("nic set changed") == true {}
+        precondition(!fm.fileExists(atPath: faultFile.path))
+        fStore.services.removeValue(forKey: "en2-extra"); fStore.addExtraNIC = false
+        var checkCalls = 0
+        do {
+            try fTK.install(PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in
+                checkCalls += 1
+                return checkCalls >= 2 ? verifiedB : verifiedA
+            }, isListeningFn: { _ in true }, verifyFn: {})
+            throw Problem("expected owner swap in lock")
+        } catch let e as Problem where e.errorDescription?.contains("身份变化") == true {}
         precondition(!fm.fileExists(atPath: faultFile.path))
         fStore.services["en0-svc"] = ("en0", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890])
-        fStore.tamperBeforeLock = false; fStore.commitThenFailApply = true
-        precondition((try? ProxyReceipt.apply(file: faultFile, previous: PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in verifiedA })) == nil)
+        fStore.commitThenFailApply = true
+        precondition((try? fTK.install(PreviousVPN.none, claimedPort: 7890, snapshot: snapSame, store: fStore, ownerLookup: { _ in verifiedA }, isListeningFn: { _ in true }, verifyFn: {})) == nil)
         precondition(fm.fileExists(atPath: faultFile.path))
         let partialRec = try ProxyReceipt.loadValidated(from: faultFile)
         precondition(partialRec.txPhase == .partialOrUncertain && partialRec.committed == true)
+        fStore.services["en0-svc"] = ("en0", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890])
         fStore.dyn = nil
         precondition(!partialRec.alreadyRestored(store: fStore, checkDynamic: true))
+        fStore.dyn = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 9999]
+        precondition(!partialRec.alreadyRestored(store: fStore, checkDynamic: true))
+        precondition((try? fTK.restore(reason: .initialHandoffFailure, expectedTxID: "other-tx-id", store: fStore, ownerLookup: { _ in verifiedA }, isListeningFn: { _ in true })) == nil)
+        precondition(fTK.pending)
         fStore.services["en0-svc"] = ("en0", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": previewPort])
         fStore.dyn = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": previewPort]
-        precondition(!partialRec.alreadyRestored(store: fStore, checkDynamic: true))
-        let fTK = Takeover(receipt: faultFile)
-        precondition((try? fTK.restore(reason: .initialHandoffFailure, store: fStore, ownerLookup: { _ in verifiedB }, isListeningFn: { _ in true })) == nil)
-        precondition(fTK.pending)
+        precondition((try? fTK.restore(reason: .initialHandoffFailure, expectedTxID: partialRec.txID, store: fStore, ownerLookup: { _ in verifiedB }, isListeningFn: { _ in true })) == nil)
+        let heldRec = try ProxyReceipt.loadValidated(from: faultFile)
+        precondition(heldRec.txPhase == .recoveryHeld)
         try? fm.removeItem(at: faultFile)
         let mockStore = MockProxyStore(["en0-svc": ("en0", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890]), "en1-svc": ("en1", ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890])])
         let tkFile = dir.appendingPathComponent("mock_handoff.json")
@@ -1251,7 +1482,7 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         precondition(mockTK.pending && ProxyReceipt.owns(mockStore.services["en0-svc"]!.dict) && ProxyReceipt.owns(mockStore.services["en1-svc"]!.dict))
         try mockTK.restore(reason: .userManualRestore, store: mockStore, ownerLookup: { _ in verifiedA }, isListeningFn: { _ in true })
         precondition(!mockTK.pending && mockStore.services["en0-svc"]!.dict["HTTPPort"] as? Int == 7890 && mockStore.services["en1-svc"]!.dict["HTTPPort"] as? Int == 7890)
-        // P2-05: non-HTML JSON 400 server & SOCKS5 0xFF rejection MUST classify as indeterminate (NOT http/socks5)!
+        // P2-05: non-HTML JSON 400 & plain-text generic 400 server & SOCKS5 0xFF rejection MUST classify as indeterminate!
         let json400 = spawnMockTCP { c in
             var b = [UInt8](repeating: 0, count: 512)
             _ = recv(c, &b, b.count, 0)
@@ -1259,6 +1490,13 @@ func request(_ port:Int,half:Bool=false) throws -> String {
             _ = r.withCString { send(c, $0, strlen($0), 0) }
         }
         defer { close(json400.sock) }
+        let plainText400 = spawnMockTCP { c in
+            var b = [UInt8](repeating: 0, count: 512)
+            _ = recv(c, &b, b.count, 0)
+            let r = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad request"
+            _ = r.withCString { send(c, $0, strlen($0), 0) }
+        }
+        defer { close(plainText400.sock) }
         let socksReject = spawnMockTCP { c in
             var b = [UInt8](repeating: 0, count: 16)
             _ = recv(c, &b, b.count, 0)
@@ -1266,6 +1504,7 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         }
         defer { close(socksReject.sock) }
         precondition(UpstreamDiscovery.classify(port: json400.port, selfPorts: [previewPort], knownControllers: []) == .indeterminate)
+        precondition(UpstreamDiscovery.classify(port: plainText400.port, selfPorts: [previewPort], knownControllers: []) == .indeterminate)
         precondition(UpstreamDiscovery.classify(port: socksReject.port, selfPorts: [previewPort], knownControllers: []) == .indeterminate)
         // UP: fragmented SOCKS5 + SOCKS5 auth + HTTP 400+HTML plain server
         let fragSocks = spawnMockTCP { c in
@@ -1465,7 +1704,7 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         precondition(plistAfterPostFail == origPlistData)
         precondition(!fm.fileExists(atPath: updParent.appendingPathComponent("IPExitStabilizer-macOS-1.10.6.app").path))
         // P1-06: rollbackFailed blocks any subsequent unpack!
-        let rfRec = PendingUpdateRecord(txID: "rf-1", phase: UpdatePhase.rollbackFailed.rawValue, version: "1.10.6", build: 11099, appPath: "/tmp/none.app", installParent: updParent.path, bundleID: "io.github.aluoaction-ai.router-preview", previousVersion: "1.10.6-preview.4", previousAppPath: nil, previousLaunchAgentLabel: nil, previousProgramArguments: nil, previousPlistSHA256: nil, previousPlistBase64: nil, newPlistSHA256: nil, launchAgentUpdated: false, installedAt: 1)
+        let rfRec = PendingUpdateRecord(txID: "rf-1", phase: UpdatePhase.rollbackFailed.rawValue, version: "1.10.6", build: 11099, appPath: "/tmp/none.app", installParent: updParent.path, bundleID: "io.github.aluoaction-ai.router-preview", previousVersion: "1.10.6-preview.4", previousAppPath: nil, previousLaunchAgentLabel: nil, previousProgramArguments: nil, previousPlistSHA256: nil, previousPlistBase64: nil, expectedNewPlistBase64: nil, newPlistSHA256: nil, launchAgentUpdated: false, installedAt: 1, lastError: nil)
         try MacUpdate.savePending(rfRec, in: updState)
         precondition((try? paginated.unpack(goodZip, in: updParent, stateDir: updState, plistTarget: plistFile, currentBuildNumber: 11021, currentVersionString: "1.10.6-preview.4", verifyCodesign: true)) == nil)
         try fm.removeItem(at: MacUpdate.pendingFile(in: updState))
@@ -1525,11 +1764,18 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         xsSess.trials["1 · 日本 01"] = (try Binding("1 · 日本 01", nodeV1), "两次一致 · 90 ms", ContinuousClock.now.advanced(by: .seconds(60)))
         _ = try xsSess.handle("/api/channels/promote", [:])
         precondition(xsSess.trials.isEmpty)
-        // Verify auditLog actually rotated cleanly when > 256 KB & rejects hardlink (st_nlink > 1)!
+        // Verify auditLog actually rotated cleanly when > 256 KB, tightened 0644 -> 0600 before rotation, & rejects hardlink!
         let bigDir=dir.appendingPathComponent("audit_rot")
+        try fm.createDirectory(at: bigDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let preRot = bigDir.appendingPathComponent("events.jsonl")
+        try Data(repeating: 0x61, count: 262_100).write(to: preRot)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: preRot.path)
         let bigLog=AuditLog(directory:bigDir,enabled:true)
-        for _ in 0..<1800 { bigLog.record(source:.probe,action:.probeRetry,fromState:.flowing,toState:.warning,errorCode:.timeout1) }
-        precondition(fm.fileExists(atPath:bigDir.appendingPathComponent("events.jsonl.1").path))
+        bigLog.record(source:.probe,action:.probeRetry,fromState:.flowing,toState:.warning,errorCode:.timeout1)
+        let rotPath = bigDir.appendingPathComponent("events.jsonl.1").path
+        precondition(fm.fileExists(atPath: rotPath))
+        var rotSt = stat()
+        precondition(stat(rotPath, &rotSt) == 0 && (rotSt.st_mode & 0o077) == 0, "rotated log must be 0600")
         let hlDir = dir.appendingPathComponent("audit_hl")
         try fm.createDirectory(at: hlDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let hlTarget = hlDir.appendingPathComponent("events.jsonl")
@@ -1541,6 +1787,87 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         hlLog.record(source: .probe, action: .probeRetry, fromState: .flowing, toState: .warning, errorCode: .timeout1)
         let hlContent = try String(contentsOf: hlTarget, encoding: .utf8)
         precondition(hlContent == "orig\n")
-        print("PASS P2-01 promote clears trials + P2-04 AuditLog 256KB rotation & hardlink refusal")
+        print("PASS P2-01 promote clears trials + P2-04 AuditLog pre-rotation 0600 & hardlink refusal")
+
+        // --- preview.5 new tests: P0-01 candidate isolation, P0-04 strict idle port, P1-01/02/05 WAL & ZIP, P1-04 leaseGen, auto-reconnect ---
+        // Candidate isolation validation matrix (sentinel prod overlap must fail closed!)
+        let candDir = dir.appendingPathComponent("candidate_data")
+        let candAgent = candDir.appendingPathComponent("mock_launch_agent/io.github.aluoaction-ai.router-candidate.guard.plist")
+        try RuntimeEnv.validateCandidateIsolation(
+            bundleIdentifier: "io.github.aluoaction-ai.router-candidate",
+            dataDir: candDir, port: 27891,
+            guardLabel: "io.github.aluoaction-ai.router-candidate.guard",
+            guardTarget: candAgent,
+            allowProxyWrite: false, allowLaunchAgent: false, allowProdSources: false)
+        let prodDataSentinel = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/" + RuntimeEnv.productionDataDirName)
+        precondition((try? RuntimeEnv.validateCandidateIsolation(bundleIdentifier: RuntimeEnv.productionBundleID, dataDir: candDir, port: 27891, guardLabel: "io.github.aluoaction-ai.router-candidate.guard", guardTarget: candAgent, allowProxyWrite: false, allowLaunchAgent: false, allowProdSources: false)) == nil)
+        precondition((try? RuntimeEnv.validateCandidateIsolation(bundleIdentifier: "io.github.aluoaction-ai.router-candidate", dataDir: prodDataSentinel, port: 27891, guardLabel: "io.github.aluoaction-ai.router-candidate.guard", guardTarget: candAgent, allowProxyWrite: false, allowLaunchAgent: false, allowProdSources: false)) == nil)
+        precondition((try? RuntimeEnv.validateCandidateIsolation(bundleIdentifier: "io.github.aluoaction-ai.router-candidate", dataDir: candDir, port: 17891, guardLabel: "io.github.aluoaction-ai.router-candidate.guard", guardTarget: candAgent, allowProxyWrite: false, allowLaunchAgent: false, allowProdSources: false)) == nil)
+        precondition((try? RuntimeEnv.validateCandidateIsolation(bundleIdentifier: "io.github.aluoaction-ai.router-candidate", dataDir: candDir, port: 27891, guardLabel: RuntimeEnv.productionGuardLabel, guardTarget: candAgent, allowProxyWrite: false, allowLaunchAgent: false, allowProdSources: false)) == nil)
+        precondition((try? RuntimeEnv.validateCandidateIsolation(bundleIdentifier: "io.github.aluoaction-ai.router-candidate", dataDir: candDir, port: 27891, guardLabel: "io.github.aluoaction-ai.router-candidate.guard", guardTarget: candAgent, allowProxyWrite: true, allowLaunchAgent: false, allowProdSources: false)) == nil)
+        // P0-04: strictPreferred port mode rejects control port / nil without falling back to system proxy!
+        precondition((try? Online.resolveProxy(preferredPort: ctrlPort, strictPreferred: true, selfPorts: [previewPort], excludedControllers: [ctrlPort])) == nil)
+        precondition((try? Online.resolveProxy(preferredPort: nil, strictPreferred: true, selfPorts: [previewPort], excludedControllers: [])) == nil)
+        // P0-04: checkUpstreamHealth() binding error restricts active lines rather than returning empty!
+        let badBindSess = Session(observe: false)
+        badBindSess.testSkipEnvCheck = true
+        badBindSess.profile.operatingMode = "port"
+        badBindSess.profile.primaryUpstreamPort = previewPort // illegal self port -> currentUpstreamBindings throws!
+        badBindSess.upstreamOwners = [36782: verifiedA]
+        try badBindSess.engine.start(core, upPlan, p, guarded: true)
+        badBindSess.plan = upPlan; badBindSess.live = true; badBindSess.pendingFirst = false
+        precondition(badBindSess.engine.relay.renew(for: 30, initial: true))
+        badBindSess.checkUpstreamHealth()
+        precondition(badBindSess.blockedGroups == [0, 1, 2])
+        badBindSess.stop("cleanup badBindSess")
+        // P1-01/02: WAL crash reconciliation + corrupt distinction + unparseable Bundle refusal!
+        let walDir = dir.appendingPathComponent("wal_test")
+        try fm.createDirectory(at: walDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("{corrupt".utf8).write(to: MacUpdate.pendingFile(in: walDir))
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: MacUpdate.pendingFile(in: walDir).path)
+        if case .corrupt = MacUpdate.loadPendingState(in: walDir) {} else { throw Problem("expected corrupt pending state") }
+        precondition((try? paginated.unpack(goodZip, in: updParent, stateDir: walDir, plistTarget: plistFile)) == nil)
+        try MacUpdate.clearCorruptPending(in: walDir)
+        precondition(MacUpdate.loadPendingState(in: walDir) == .none)
+        // preparing with missing dest clears cleanly
+        let prepRec = PendingUpdateRecord(txID: "prep-1", phase: UpdatePhase.preparing.rawValue, version: "1.10.6", build: 11099, appPath: updParent.appendingPathComponent("Missing.app").path, installParent: updParent.path, bundleID: "io.github.aluoaction-ai.router-preview", previousVersion: "1.10.6-preview.4", previousAppPath: nil, previousLaunchAgentLabel: nil, previousProgramArguments: nil, previousPlistSHA256: nil, previousPlistBase64: nil, expectedNewPlistBase64: nil, newPlistSHA256: nil, launchAgentUpdated: false, installedAt: 1, lastError: nil)
+        try MacUpdate.savePending(prepRec, in: walDir)
+        precondition(MacUpdate.reconcileOnStartup(in: walDir, plistTarget: plistFile) == .none)
+        // registering with altered plist becomes rollbackFailed!
+        let regPlistData = Data("altered".utf8)
+        let regPlistFile = walDir.appendingPathComponent("reg.plist")
+        try regPlistData.write(to: regPlistFile)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: regPlistFile.path)
+        let regRec = PendingUpdateRecord(txID: "reg-1", phase: UpdatePhase.registering.rawValue, version: "1.10.6", build: 11099, appPath: updParent.appendingPathComponent("Missing.app").path, installParent: updParent.path, bundleID: "io.github.aluoaction-ai.router-preview", previousVersion: "1.10.6-preview.4", previousAppPath: nil, previousLaunchAgentLabel: nil, previousProgramArguments: nil, previousPlistSHA256: "aaaa", previousPlistBase64: nil, expectedNewPlistBase64: nil, newPlistSHA256: "bbbb", launchAgentUpdated: true, installedAt: 1, lastError: nil)
+        try MacUpdate.savePending(regRec, in: walDir)
+        if case .loaded(let rr) = MacUpdate.reconcileOnStartup(in: walDir, plistTarget: regPlistFile) {
+            precondition(rr.phase == UpdatePhase.rollbackFailed.rawValue)
+        } else { throw Problem("expected rollbackFailed on altered registering plist") }
+        // Unparseable bundle directory MUST refuse removal!
+        let badBundle = updParent.appendingPathComponent("IPExitStabilizer-macOS-1.99.9.app")
+        try fm.createDirectory(at: badBundle, withIntermediateDirectories: true)
+        let badBundleRec = PendingUpdateRecord(txID: "bb-1", phase: UpdatePhase.staged.rawValue, version: "1.99.9", build: 19999, appPath: badBundle.path, installParent: updParent.path, bundleID: "io.github.aluoaction-ai.router-preview", previousVersion: "1.10.6-preview.4", previousAppPath: nil, previousLaunchAgentLabel: nil, previousProgramArguments: nil, previousPlistSHA256: nil, previousPlistBase64: nil, expectedNewPlistBase64: nil, newPlistSHA256: nil, launchAgentUpdated: false, installedAt: 1, lastError: nil)
+        try MacUpdate.savePending(badBundleRec, in: walDir)
+        precondition((try? MacUpdate.rollbackPending(in: walDir, plistTarget: regPlistFile, removeStagedApp: true)) == nil)
+        precondition(fm.fileExists(atPath: badBundle.path))
+        // P1-05: ZIP validator rejects empty segment (a//b), single-dot segment (a/./b), and NFD/NFC duplicate!
+        for badSpec in [
+            "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('IPExitStabilizer.app/a//b','1'); z.close()",
+            "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('IPExitStabilizer.app/./b','1'); z.close()",
+            "import unicodedata,zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('IPExitStabilizer.app/'+unicodedata.normalize('NFC','é'),'1'); z.writestr('IPExitStabilizer.app/'+unicodedata.normalize('NFD','é'),'2'); z.close()",
+        ] {
+            let bz = dir.appendingPathComponent("bad_\(UUID().uuidString).zip")
+            _ = try Resident.output("/usr/bin/python3", ["-c", badSpec, bz.path])
+            precondition((try? MacUpdate.validateZipEntries(zipPath: bz)) == nil)
+        }
+        // Auto-reconnect policy: triggers on transient crash/wake/path change, NEVER on drift/userStop/hijack!
+        let rcSess = Session(observe: false)
+        rcSess.scheduleAutoReconnect(reasonText: "drift", wasLocal: true, errorCode: .ipDrift)
+        precondition(!rcSess.autoReconnectPending)
+        rcSess.scheduleAutoReconnect(reasonText: "hijack", wasLocal: true, errorCode: .proxyHijack)
+        precondition(!rcSess.autoReconnectPending)
+        rcSess.scheduleAutoReconnect(reasonText: "user", wasLocal: true, errorCode: .userStop)
+        precondition(!rcSess.autoReconnectPending)
+        print("[Preview5] PASS candidate isolation matrix + P0-04 strictPreferred & bind-fail block + P1-01/02/05 WAL/corrupt/unparseable-bundle/ZIP-dots-NFD + reconnect guard")
     }
 }

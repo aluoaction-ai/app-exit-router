@@ -106,6 +106,7 @@ extension Session {
           try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
         }
         try engine.relay.setDirect(true, line: i)
+        activeLeaseGenerations.removeValue(forKey: i)
         invalidateGroup(i)
         directGroups.insert(i)
         expiredGroups.remove(i)
@@ -167,9 +168,9 @@ extension Session {
         var endpoint = raw
         if !Observation.publicEndpoint(host) {
           do {
-            endpoint["server"] = try Observation.upstreamIPv4(host)
+            endpoint["server"] = try Observation.upstreamIPv4(host, allowIndependentFallback: true)
           } catch {
-            throw Problem("节点域名无法解析（当前依赖外部 Clash DNS 接口；稳定器运行不受影响，请改用 IP 节点或等待独立 DNS）")
+            throw Problem((error as? Problem)?.errorDescription ?? "节点域名无法解析，请改用 IPv4 节点")
           }
         }
         var pins = Array(repeating:blocked,count:3)
@@ -244,6 +245,7 @@ extension Session {
                 self.directGroups.remove(i)
                 self.blockedGroups.remove(i)
                 self.expiredGroups.remove(i)
+                if let gen = self.engine.relay.lineLeaseGeneration(i) { self.activeLeaseGenerations[i] = gen }
                 self.blockedReasons.removeValue(forKey: i)
                 self.driftCandidates.removeValue(forKey: i)
                 self.probeTimeouts[i] = nil
