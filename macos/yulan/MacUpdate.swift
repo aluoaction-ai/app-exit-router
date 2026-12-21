@@ -92,7 +92,7 @@ struct MacUpdate: Equatable {
     Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.6"
   }
   static var currentBuild: Int {
-    Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 11024
+    Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 11025
   }
   static var isPreviewBuild: Bool { current.contains("-preview.") }
   static let repo = "aluoaction-ai/app-exit-router"
@@ -1072,6 +1072,9 @@ with zf:
       try? fm.removeItem(at: Self.pendingFile(in: stateDir))
       throw Problem("无法保存待切换状态，已完整回滚本次安装")
     }
+    if !isolatedTestMode && !RuntimeEnv.isCandidate {
+      _ = Resident.syncDesktopShortcut(to: dest)
+    }
     return record
   }
 
@@ -1361,6 +1364,9 @@ with zf:
       stagedCDHash: pending.stagedCDHash,
       activationAttempts: pending.activationAttempts)
     try savePending(completed, in: stateDir)
+    if !isolatedTestMode && !RuntimeEnv.isCandidate {
+      _ = Resident.syncDesktopShortcut(to: URL(fileURLWithPath: runningAppPath))
+    }
     return true
   }
 
@@ -1465,6 +1471,11 @@ with zf:
         plistTarget: plistTarget, allowIsolatedParent: allowIsolatedParent)
     }
     try fm.removeItem(at: pendingFile(in: stateDir))
+    if !isolatedTestMode && !RuntimeEnv.isCandidate,
+      let prev = pending.previousAppPath, !prev.isEmpty
+    {
+      _ = Resident.syncDesktopShortcut(to: URL(fileURLWithPath: prev))
+    }
   }
 
   static func clearCorruptPending(in stateDir: URL) throws {

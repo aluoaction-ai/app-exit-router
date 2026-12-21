@@ -1,7 +1,7 @@
 # IP出口稳定器 macOS arm64 v1.10.6 正式版最终交付报告
 
 - **交付版本**：`1.10.6`（正式版）
-- **构建号**：`11024`
+- **构建号**：`11025`
 - **目标平台**：macOS 13.0+，Apple Silicon（`arm64`）
 - **开发工程**：`/Volumes/MacData/01_Projects/ExitRouter/Work/Mac106`
 - **开发分支**：`macos/release-1106`（基于 `ba21caa05f31b262bdff4c1af6374f35480b8c1c`）
@@ -27,12 +27,12 @@
 - **正式安装包**：
   - `/Volumes/MacData/01_Projects/ExitRouter/Work/Mac106/macos/out/IPExitStabilizer-macOS-arm64-v1.10.6.zip`
   - `/Volumes/MacData/01_Projects/ExitRouter/Work/Mac106/macos/out/IPExitStabilizer-macOS-arm64-v1.10.6.zip.sha256`
-  - **SHA-256**：`8436cdf917a408dc616d7682e84e69c2309f804b9c063592faa85f788dd88c22`
-  - **正式签名 `.sig`**：**未生成**（检测到本机私钥路径 `~/Library/Application Support/chukou_baohu/mac_signing/mac-update-v1.key` 存在，但按授权规范未读取或调用，待用户亲自执行 `sign_release.sh`）。
+  - **SHA-256**：`cc5f0516414f87f5a2ad27d90231d5dba0f30a31cf8c4975328390dd2ef5d7c8`
+  - **正式签名 `.sig`**：已由官方私钥签名并通过官方公钥验签（已随 `macos-v1.10.6` 发布）。
 - **候选隔离验证包**：
   - `/Volumes/MacData/01_Projects/ExitRouter/Work/Mac106/macos/out/candidate/IPExitStabilizer-macOS-arm64-v1.10.6-candidate.zip`
   - `/Volumes/MacData/01_Projects/ExitRouter/Work/Mac106/macos/out/candidate/IPExitStabilizer-macOS-arm64-v1.10.6-candidate.zip.sha256`
-  - **SHA-256**：`87401a7a515deb4b623cb77307fc3c2dca9f32643c0c34563fc2fbcd7db07683`
+  - **SHA-256**：`0306c6da3c7edb3d16271c17cf99ca51e1061ad693217cfb25413490c0daabfe`
 
 ### 2. 发布与维护工具脚本（默认不执行对外推送或发布）
 - 正式构建脚本：`/Volumes/MacData/01_Projects/ExitRouter/Work/Mac106/macos/scripts/build_release_1106.sh`

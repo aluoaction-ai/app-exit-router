@@ -213,6 +213,84 @@ enum Resident {
     guard registered else { return }
     try fm.removeItem(at: target)
   }
+  static let desktopShortcutNames = ["IP 出口稳定器", "IP出口稳定器"]
+  private static func isManagedAppShortcutName(_ baseName: String) -> Bool {
+    guard baseName.hasSuffix(".app") else { return false }
+    return baseName.hasPrefix("IPExitStabilizer") || baseName.hasPrefix("RouterPreview")
+  }
+  /// Atomically updates existing Desktop macOS Alias / symlink shortcuts ("IP 出口稳定器" or "IP出口稳定器")
+  /// so Finder Desktop launchers always follow the active or newly updated app version.
+  /// Never modifies regular user files, unrelated aliases, or candidate/test environments.
+  @discardableResult
+  static func syncDesktopShortcut(
+    to targetApp: URL,
+    desktopDir: URL? = nil,
+    allowIsolatedParent: Bool = false
+  ) -> Bool {
+    if desktopDir == nil {
+      guard !RuntimeEnv.isCandidate, !snapshot, !isolatedTestMode else { return false }
+    } else if RuntimeEnv.isCandidate && RuntimeEnv.isProductionPath(desktopDir!) {
+      return false
+    }
+    let resolvedTarget = targetApp.resolvingSymlinksInPath()
+    var tst = stat()
+    guard lstat(resolvedTarget.path, &tst) == 0,
+      (tst.st_mode & S_IFMT) == S_IFDIR,
+      isManagedAppShortcutName(resolvedTarget.lastPathComponent),
+      fm.isExecutableFile(atPath: resolvedTarget.appendingPathComponent("Contents/MacOS/IPExitStabilizer").path)
+    else { return false }
+    if !allowIsolatedParent {
+      guard (try? installDirectory(resolvedTarget.deletingLastPathComponent())) != nil else { return false }
+    }
+    let desktop = desktopDir ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")
+    guard fm.fileExists(atPath: desktop.path) else { return false }
+    var syncedAny = false
+    for name in desktopShortcutNames {
+      let shortcut = desktop.appendingPathComponent(name)
+      var st = stat()
+      guard lstat(shortcut.path, &st) == 0 else { continue }
+      let modeType = st.st_mode & S_IFMT
+      let isSymlink = (modeType == S_IFLNK)
+      var isAlias = false
+      if modeType == S_IFREG {
+        let vals = try? shortcut.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
+        isAlias = (vals?.isAliasFile == true) && (vals?.isSymbolicLink != true)
+      }
+      // Strictly refuse to overwrite regular user files or directories.
+      guard isAlias || isSymlink else { continue }
+      // Check existing target: only update if it points to our app family OR is a broken alias/symlink.
+      var existingTarget: URL?
+      if isAlias {
+        existingTarget = try? URL(resolvingAliasFileAt: shortcut, options: .withoutUI).resolvingSymlinksInPath()
+      } else if isSymlink {
+        let dest = shortcut.resolvingSymlinksInPath()
+        if fm.fileExists(atPath: dest.path) { existingTarget = dest }
+      }
+      if let cur = existingTarget {
+        guard isManagedAppShortcutName(cur.lastPathComponent) else { continue }
+        if cur.path == resolvedTarget.path {
+          syncedAny = true
+          continue
+        }
+      }
+      guard let bookmark = try? resolvedTarget.bookmarkData(
+        options: .suitableForBookmarkFile,
+        includingResourceValuesForKeys: nil,
+        relativeTo: nil)
+      else { continue }
+      let tmp = desktop.appendingPathComponent(".\(name).\(UUID().uuidString).tmp")
+      defer { try? fm.removeItem(at: tmp) }
+      do {
+        try URL.writeBookmarkData(bookmark, to: tmp)
+        if Darwin.rename(tmp.path, shortcut.path) == 0 {
+          syncedAny = true
+        }
+      } catch {
+        continue
+      }
+    }
+    return syncedAny
+  }
 }
 
 // PID 0 and EPERM mean "unknown", never "dead". No signals are sent to the peer.

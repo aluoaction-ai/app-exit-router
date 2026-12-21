@@ -2513,6 +2513,62 @@ int main(int argc, char **argv) {
         }
         precondition(msBlockedRead < 1500 && msOwnerChange < 1500 && msRelaySuspend < 1500 && msWillSleep < 1500 && msUserStop < 1500)
         print("[CurlCancel1106] PASS blocked_read=\(msBlockedRead)ms owner_change=\(msOwnerChange)ms relay_suspend=\(msRelaySuspend)ms will_sleep=\(msWillSleep)ms user_stop=\(msUserStop)ms (all curl PIDs verified exited + server EOF)")
+
+        // --- F. Desktop Shortcut Auto-Sync Tests (isolated temp desktop only, never touches ~/Desktop) ---
+        do {
+            let dsRoot = dir.appendingPathComponent("desktop_sync_test")
+            let appsDir = dsRoot.appendingPathComponent("Apps")
+            let deskDir = dsRoot.appendingPathComponent("Desktop")
+            try fm.createDirectory(at: appsDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: deskDir, withIntermediateDirectories: true)
+            func makeFakeApp(_ name: String) throws -> URL {
+                let app = appsDir.appendingPathComponent(name)
+                let macos = app.appendingPathComponent("Contents/MacOS")
+                try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+                let bin = macos.appendingPathComponent("IPExitStabilizer")
+                try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+                return app
+            }
+            let oldApp = try makeFakeApp("IPExitStabilizer.app")
+            let newApp = try makeFakeApp("IPExitStabilizer-macOS-1.10.6.app")
+            let newerApp = try makeFakeApp("IPExitStabilizer-macOS-1.10.7.app")
+            let unrelatedApp = appsDir.appendingPathComponent("OtherBrowser.app")
+            try fm.createDirectory(at: unrelatedApp, withIntermediateDirectories: true)
+            // 1. Missing shortcut on Desktop is not created unsolicited.
+            precondition(!Resident.syncDesktopShortcut(to: newApp, desktopDir: deskDir, allowIsolatedParent: true))
+            // 2. Existing stale macOS Alias ("IP 出口稳定器" -> oldApp) updates atomically to 1.10.6, then 1.10.7, then rolls back to 1.10.6!
+            let shortcut = deskDir.appendingPathComponent("IP 出口稳定器")
+            let oldBM = try oldApp.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil)
+            try URL.writeBookmarkData(oldBM, to: shortcut)
+            precondition(Resident.syncDesktopShortcut(to: newApp, desktopDir: deskDir, allowIsolatedParent: true))
+            let r1 = try URL(resolvingAliasFileAt: shortcut, options: .withoutUI).resolvingSymlinksInPath()
+            precondition(r1.path == newApp.resolvingSymlinksInPath().path)
+            // Idempotent re-sync
+            precondition(Resident.syncDesktopShortcut(to: newApp, desktopDir: deskDir, allowIsolatedParent: true))
+            // Update to 1.10.7
+            precondition(Resident.syncDesktopShortcut(to: newerApp, desktopDir: deskDir, allowIsolatedParent: true))
+            let r2 = try URL(resolvingAliasFileAt: shortcut, options: .withoutUI).resolvingSymlinksInPath()
+            precondition(r2.path == newerApp.resolvingSymlinksInPath().path)
+            // Rollback to 1.10.6
+            precondition(Resident.syncDesktopShortcut(to: newApp, desktopDir: deskDir, allowIsolatedParent: true))
+            let r3 = try URL(resolvingAliasFileAt: shortcut, options: .withoutUI).resolvingSymlinksInPath()
+            precondition(r3.path == newApp.resolvingSymlinksInPath().path)
+            // 3. Regular user file MUST NOT be overwritten!
+            let regFile = deskDir.appendingPathComponent("IP出口稳定器")
+            try Data("user-note".utf8).write(to: regFile)
+            _ = Resident.syncDesktopShortcut(to: newerApp, desktopDir: deskDir, allowIsolatedParent: true)
+            let regText = try String(contentsOf: regFile, encoding: .utf8)
+            precondition(regText == "user-note")
+            try fm.removeItem(at: regFile)
+            // 4. Alias pointing to unrelated app MUST NOT be overwritten!
+            let otherBM = try unrelatedApp.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil)
+            try URL.writeBookmarkData(otherBM, to: shortcut)
+            precondition(!Resident.syncDesktopShortcut(to: newerApp, desktopDir: deskDir, allowIsolatedParent: true))
+            let r4 = try URL(resolvingAliasFileAt: shortcut, options: .withoutUI).resolvingSymlinksInPath()
+            precondition(r4.path == unrelatedApp.resolvingSymlinksInPath().path)
+            print("[DesktopShortcut1106] PASS alias auto-sync, idempotency, upgrade->1.10.7, rollback->1.10.6, regular-file & unrelated-alias protection")
+        }
         print("[Release1106] ALL ISOLATED SUITES PASSED")
     }
 }
