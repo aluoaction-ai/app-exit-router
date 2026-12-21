@@ -2606,6 +2606,66 @@ int main(int argc, char **argv) {
             precondition((try? Address(badNoASN, family: AF_INET)) == nil)
             print("[MultiProbe1106] PASS multi-provider IPv4+Country+ASN parsing & cross-provider ExitPair stability")
         }
-        print("[Release1106] ALL ISOLATED SUITES PASSED")
+        // --- I. 1.10.7 One-Click Quit Occupied Apps Safety Matcher (pure, zero signal side-effects) ---
+        do {
+            let myUID = getuid()
+            let fakeSelfPID: Int32 = 42424
+            let rows: [(pid: Int32, uid: uid_t, path: String)] = [
+                (1, 0, "/sbin/launchd"),
+                (fakeSelfPID, myUID, "/Volumes/MacData/03_Apps/Applications/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer"),
+                (500, myUID, "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"),
+                (501, myUID, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"),
+                (502, myUID + 1, "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
+                (601, myUID, "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
+                (602, myUID, "/usr/local/bin/codex"),
+                (603, myUID, "/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+                (604, myUID, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                (605, myUID, "/Applications/MyCustomApp.app/Contents/MacOS/MyCustomApp"),
+            ]
+            let customRules = ["mycustomapp": groups[0]]
+            let matched = CountryGate.matchingEntries(rows, rules: customRules, selfPID: fakeSelfPID, currentUID: myUID)
+            let g0PIDs = Set((matched[0] ?? []).map(\.pid))
+            let g1PIDs = Set((matched[1] ?? []).map(\.pid))
+            let g2PIDs = Set((matched[2] ?? []).map(\.pid))
+            precondition(g0PIDs == [601, 602, 605], "expected group 0 to match only user-owned ChatGPT, codex, and custom rule: \(g0PIDs)")
+            precondition(g1PIDs == [603], "expected group 1 to match only Antigravity: \(g1PIDs)")
+            precondition(g2PIDs == [604], "expected group 2 to match only Google Chrome: \(g2PIDs)")
+            let g0Names = Set((matched[0] ?? []).map(\.name))
+            precondition(g0Names.contains("ChatGPT") && g0Names.contains("codex") && g0Names.contains("MyCustomApp"))
+            print("[QuitOccupied1107] PASS group-scoped matching + selfPID/root/other-UID/system-process/mihomo exclusion")
+        }
+        // --- J. 1.10.7 Domestic Direct Batch Multi-Select + Select-All + Live Edit While Active ---
+        do {
+            let domSess = Session(observe: false)
+            domSess.testSkipEnvCheck = true
+            let appA = DomesticApp(name: "微信", id: "com.tencent.xinWeChat", team: "TEAM1", url: URL(fileURLWithPath: "/Applications/WeChat.app"), preset: true)
+            let appB = DomesticApp(name: "QQ", id: "com.tencent.qq", team: "TEAM2", url: URL(fileURLWithPath: "/Applications/QQ.app"), preset: true)
+            let appC = DomesticApp(name: "哔哩哔哩", id: "tv.danmaku.bili", team: "TEAM3", url: URL(fileURLWithPath: "/Applications/Bili.app"), preset: false)
+            let appD = DomesticApp(name: "腾讯会议", id: "com.tencent.meeting", team: "TEAM4", url: URL(fileURLWithPath: "/Applications/Meeting.app"), preset: false)
+            domSess.localApps = [appA, appB, appC, appD]
+            domSess.refreshLiveDomesticBypass()
+            precondition(domSess.snapshotLiveDomesticApps().map(\.id) == ["com.tencent.xinWeChat", "com.tencent.qq"])
+            // Simulate active running proxy (plan != nil) and verify ALL batch & single edits work LIVE!
+            domSess.plan = upPlan
+            _ = try domSess.handle("/api/domestic/batch", ["ids": "*", "enabled": "1"])
+            precondition(domSess.localApps.allSatisfy { $0.enabled(domSess.profile) })
+            precondition(domSess.snapshotLiveDomesticApps().count == 4, "live bypass must include all 4 apps immediately")
+            _ = try domSess.handle("/api/domestic/batch", ["ids": "*", "enabled": "0"])
+            precondition(domSess.localApps.allSatisfy { !$0.enabled(domSess.profile) })
+            precondition(domSess.snapshotLiveDomesticApps().isEmpty)
+            // Multi-select diff (enable_ids + disable_ids)
+            _ = try domSess.handle("/api/domestic/batch", ["enable_ids": "com.tencent.xinWeChat,tv.danmaku.bili", "disable_ids": "com.tencent.qq"])
+            precondition(appA.enabled(domSess.profile) && !appB.enabled(domSess.profile) && appC.enabled(domSess.profile) && !appD.enabled(domSess.profile))
+            precondition(Set(domSess.snapshotLiveDomesticApps().map(\.id)) == ["com.tencent.xinWeChat", "tv.danmaku.bili"])
+            // Single toggle while active
+            _ = try domSess.handle("/api/domestic/set", ["id": "com.tencent.meeting", "enabled": "1"])
+            precondition(appD.enabled(domSess.profile) && domSess.snapshotLiveDomesticApps().count == 3)
+            // Reset to presets while active
+            _ = try domSess.handle("/api/domestic/batch", ["mode": "presets"])
+            precondition(Set(domSess.snapshotLiveDomesticApps().map(\.id)) == ["com.tencent.xinWeChat", "com.tencent.qq"])
+            domSess.plan = nil
+            print("[DomesticBatch1107] PASS select-all, clear-all, multi-select diff, presets reset, and live bypass update while active")
+        }
+        print("[Release1107] ALL ISOLATED SUITES PASSED")
     }
 }

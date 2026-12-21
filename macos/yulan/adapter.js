@@ -77,16 +77,37 @@ function installMacAdapter() {
     .route-card button, #healthAlert button {display:none!important}
     .rc-name {white-space:normal; overflow:visible; line-height:1.3}
     .rc-apps { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-    .rc-controls .card-node-sel {width:100%}
+    .route-card .rc-controls {display:flex;flex-direction:column;align-items:stretch;gap:7px;margin-top:2px}
+    .route-card .rc-controls .card-node-sel {width:100%;flex:none}
     .route-card .inline-field-label {color:var(--text-2);font-size:12px}
     .route-card .mac-select {width:100%;min-width:0}
     .route-card .mac-select:enabled {cursor:pointer}
     .route-card .mac-select:focus {outline:2px solid var(--blue)}
     .mac-mark {color:var(--blue);font-weight:600}
-    .parent-top-line .btn[hidden], .mac-node-tools[hidden], .mac-node-tools .btn[hidden], #macCloseTun[hidden], #macLocalOnlyBtn[hidden] {display:none!important}
-    .mac-inline-note {font-size:11.5px;line-height:1.45;color:var(--amber-text,#b45309);margin-top:4px;overflow-wrap:anywhere}
-    .mac-inline-note.bad {color:var(--red,#dc2626)}
+    .parent-top-line .btn[hidden], .mac-node-tools[hidden], #macCloseTun[hidden], #macLocalOnlyBtn[hidden] {display:none!important}
+    .mac-inline-note {font-size:11.5px;line-height:1.45;color:var(--orange-text,#b45309);margin-top:4px;overflow-wrap:anywhere}
+    .mac-inline-note.bad {color:var(--red-text,#dc2626)}
     .mac-inline-note:empty {display:none}
+    .mac-dom-bar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+    .mac-dom-actions {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--divider)}
+    .mac-dom-actions .btn[hidden] {display:none!important}
+    .mac-dom-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:8px;margin-top:12px}
+    .mac-dom-item {
+      display:flex;align-items:center;gap:10px;border:1px solid var(--border);padding:9px 11px;
+      border-radius:10px;min-width:0;background:var(--surface);cursor:pointer;user-select:none;
+      transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease
+    }
+    .mac-dom-item:hover {background:var(--surface-hover);border-color:var(--border-strong)}
+    .mac-dom-item.checked {border-color:var(--blue-border);background:var(--blue-tint)}
+    .mac-dom-item.draft-changed {border-color:var(--blue);box-shadow:0 0 0 2px var(--blue-tint)}
+    .mac-dom-item input[type=checkbox] {width:15px;height:15px;flex-shrink:0;accent-color:var(--blue);cursor:pointer}
+    .mac-dom-meta {display:grid;gap:2px;min-width:0;flex:1}
+    .mac-dom-top {display:flex;align-items:center;gap:6px;min-width:0}
+    .mac-dom-name {font-size:12.8px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .mac-dom-tag {font-size:10.3px;font-weight:600;padding:1px 6px;border-radius:999px;flex-shrink:0;background:var(--surface-subtle);color:var(--text-3);border:1px solid var(--divider)}
+    .mac-dom-tag.on {background:var(--green-tint);color:var(--green-text);border-color:var(--green-border)}
+    .mac-dom-tag.draft {background:var(--blue-tint);color:var(--blue-text);border-color:var(--blue-border)}
+    .mac-dom-id {font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .mac-mode-bar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 6px}
     .mac-upstream-panel {display:grid;gap:8px;margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,var(--surface))}
     .mac-upstream-panel[hidden] {display:none!important}
@@ -130,24 +151,37 @@ function installMacAdapter() {
     .mac-actions[hidden] {display:none!important}
     .route-card {container-type:inline-size}
     .mac-node-tools {
-      display:flex;flex:none;align-items:stretch;height:32px;overflow:hidden;
-      background:var(--surface);border:1px solid var(--border-strong);
-      border-radius:8.5px;box-shadow:var(--shadow-btn)
+      display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);
+      align-items:stretch;width:100%;height:32px;overflow:hidden;
+      background:var(--surface-subtle);border:1px solid var(--border-strong);
+      border-radius:9px;box-shadow:var(--shadow-btn)
     }
     .mac-node-tools .btn {
-      display:inline-flex!important;height:100%;padding:0 8px;gap:4px;
-      font-size:12px;border:0;border-radius:0;box-shadow:none;background:transparent;
-      color:var(--text);transition:background-color .14s ease
+      display:inline-flex!important;align-items:center;justify-content:center;
+      width:100%;min-width:0;height:100%;padding:0 6px;gap:4px;
+      font-size:11.8px;font-weight:580;border:0;border-radius:0;box-shadow:none;background:transparent;
+      color:var(--text);transition:background-color .14s ease,color .14s ease
     }
-    .mac-node-tools .btn+.btn {border-left:1px solid var(--border)}
+    .mac-node-tools .btn[hidden] {display:none!important}
+    .mac-node-tools .btn:not([hidden]) ~ .btn:not([hidden]) {border-left:1px solid var(--border)}
+    .mac-node-tools .btn svg {width:13px;height:13px;flex-shrink:0}
     .mac-node-tools .btn:enabled:hover {color:var(--blue-text);background:var(--blue-tint)}
     .mac-node-tools .btn:enabled:active {background:var(--blue-tint-hover);transform:none}
     .mac-node-tools .btn:focus-visible {outline:2px solid var(--blue);outline-offset:-2px}
+    .mac-node-tools .btn.mac-quit-apps.has-occ {
+      background:var(--orange-tint);color:var(--orange-text);font-weight:640
+    }
+    .mac-node-tools .btn.mac-quit-apps.has-occ:enabled:hover {
+      background:rgba(245,158,11,0.22);color:var(--orange-text)
+    }
+    .mac-node-tools .btn:disabled {opacity:.42;color:var(--text-3)}
     @container (max-width:330px) {
       .rc-top {min-height:58px}
       .rc-top-right {flex-direction:column;align-items:stretch;gap:4px}
       .rc-top-right .latency-pill {justify-content:center}
-      .mac-node-tools .btn {padding:0 6px}
+      .mac-node-tools .btn {padding:0 5px;font-size:11.5px}
+    }
+    @container (max-width:255px) {
       .mac-node-tools .btn svg {display:none}
     }
     .mac-actions button:not([hidden]) {display:inline-flex!important}
@@ -673,6 +707,7 @@ function installMacAdapter() {
   async function saveLine(id,path,body,message){
     const d=latestStatus,line=d?.route_lines.find(l=>l.id===id);
     const allowed=path==='clear-stall'?d?.active&&line?.can_clear:
+      path==='group/quit-apps'?d?.active&&d?.operating_mode!=='port'&&(line?.occupied_procs?.length>0):
       path==='tun'?false:
       path==='draft/cancel'?true:
       path==='group/recover'?!!line?.blocked_group:
@@ -685,7 +720,8 @@ function installMacAdapter() {
     if(d.active&&path==='select')showToast('正在核验 IPv4，请在本机确认新出口。');
     try{
       const data=await (await request('/api/'+path,{body:JSON.stringify(body)})).json();
-      showToast(data.ok?message:(data.error||'操作失败，请核对当前线路'));
+      const okMsg=typeof message==='function'?message(data):message;
+      showToast(data.ok?okMsg:(data.error||'操作失败，请核对当前线路'));
     }catch{showToast('未收到本机响应，请核对当前线路');}
     finally{
       if(d.active&&path==='select')chosenSlot.delete(JSON.stringify([id,line.country,d.source_ids]));
@@ -734,51 +770,202 @@ function installMacAdapter() {
   tunBar.replaceChildren(tunLabel,localOnlyBtn,closeTun);
   const directTab=el('seg-whitelist');
   directTab.addEventListener('click',()=>{
-    if(latestStatus&&!latestStatus.app_scan&&!latestStatus.active)action('domestic/scan');
+    if(latestStatus&&!latestStatus.app_scan&&(!latestStatus.active||!(latestStatus.local_apps||[]).length))action('domestic/scan');
   });
   directTab.querySelector('span').textContent='大陆应用直连';
   const scanApps=button('重新扫描应用',()=>action('domestic/scan'));
   const localPanel=el('pane-whitelist'),localGrid=document.createElement('div');
   localGrid.id='domesticList';
-  localGrid.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:8px;margin-top:14px';
+  localGrid.className='mac-dom-grid';
   const help=document.createElement('p');
   help.className='sec-hint';
-  help.textContent='勾选的应用在稳定器独立运行时使用本地公网 IP。简体中文应用仅作为候选，按签名识别。手动分流规则优先。';
+  help.textContent='勾选的应用在稳定器独立运行时使用本地公网 IP。支持全选、反选、Shift 连续多选及批量修改；代理运行时修改对新连接立即生效，手动分流规则优先。';
   const search=document.createElement('input');search.type='search';search.placeholder='按应用名称或标识筛选';search.className='mac-input';
-  search.style.cssText='width:250px;margin-right:12px';
-  const countLabel=document.createElement('span');countLabel.className='sec-hint';countLabel.style.marginLeft='12px';
-  localPanel.replaceChildren(help,search,scanApps,countLabel,localGrid);
+  search.style.cssText='width:240px;flex:0 1 240px';
+  const countLabel=document.createElement('span');countLabel.className='sec-hint';
+  const domTopBar=document.createElement('div');domTopBar.className='mac-dom-bar';
+  domTopBar.append(search,scanApps,countLabel);
+  let domBatchMode=false;
+  let domDraft=new Map();
+  let domLastIdx=-1;
+  let domBusy=false;
+  function visibleDomesticApps(){
+    const list=latestStatus?.local_apps||[];
+    const q=search.value.toLowerCase().trim();
+    return list.filter(a=>(a.name+' '+a.id).toLowerCase().includes(q));
+  }
+  function domDiff(){
+    const list=latestStatus?.local_apps||[];
+    const enable=[],disable=[];
+    for(const a of list){
+      const cur=domDraft.has(a.id)?domDraft.get(a.id):a.enabled;
+      if(cur&&!a.enabled)enable.push(a.id);
+      else if(!cur&&a.enabled)disable.push(a.id);
+    }
+    return {enable,disable,total:enable.length+disable.length};
+  }
+  async function commitDomesticBatch(payload,okText){
+    if(domBusy)return;
+    domBusy=true;localSignature='';renderWhitelist();
+    try{
+      const data=await (await request('/api/domestic/batch',{body:JSON.stringify(payload)})).json();
+      if(!data.ok){showToast(data.error||'批量修改失败');return false;}
+      if(data.cancelled){showToast('已取消批量修改');return false;}
+      const liveNote=latestStatus?.active?'（新连接立即生效）':'';
+      showToast((typeof okText==='function'?okText(data):okText)+liveNote);
+      return true;
+    }catch{showToast('未收到本机响应');return false;}
+    finally{domBusy=false;localSignature='';await refresh();}
+  }
+  const domSelectAllBtn=button('全选当前',async()=>{
+    const vis=visibleDomesticApps();
+    if(!vis.length)return;
+    if(domBatchMode){vis.forEach(a=>domDraft.set(a.id,true));localSignature='';renderWhitelist();return;}
+    await commitDomesticBatch({ids:vis.map(a=>a.id).join(','),enabled:'1'},d=>'已全选 '+vis.length+' 款应用直连');
+  });
+  domSelectAllBtn.id='macDomSelectAll';
+  const domClearAllBtn=button('全不选',async()=>{
+    const vis=visibleDomesticApps();
+    if(!vis.length)return;
+    if(domBatchMode){vis.forEach(a=>domDraft.set(a.id,false));localSignature='';renderWhitelist();return;}
+    await commitDomesticBatch({ids:vis.map(a=>a.id).join(','),enabled:'0'},()=>'已取消当前 '+vis.length+' 款应用直连');
+  });
+  domClearAllBtn.id='macDomClearAll';
+  const domInvertBtn=button('反选',async()=>{
+    const vis=visibleDomesticApps();
+    if(!vis.length)return;
+    if(domBatchMode){
+      vis.forEach(a=>domDraft.set(a.id,!(domDraft.has(a.id)?domDraft.get(a.id):a.enabled)));
+      localSignature='';renderWhitelist();return;
+    }
+    const enable=vis.filter(a=>!a.enabled).map(a=>a.id);
+    const disable=vis.filter(a=>a.enabled).map(a=>a.id);
+    await commitDomesticBatch({enable_ids:enable.join(','),disable_ids:disable.join(',')},d=>'已反选更新 '+(d.updated??vis.length)+' 款应用');
+  });
+  domInvertBtn.id='macDomInvert';
+  const domPresetsBtn=button('仅选预设',async()=>{
+    const list=latestStatus?.local_apps||[];
+    if(domBatchMode){list.forEach(a=>domDraft.set(a.id,!!a.preset));localSignature='';renderWhitelist();return;}
+    await commitDomesticBatch({mode:'presets'},()=>'已恢复仅预设大陆应用直连');
+  });
+  domPresetsBtn.id='macDomPresets';
+  const domBatchToggle=button('批量多选',()=>{
+    const list=latestStatus?.local_apps||[];
+    if(!domBatchMode){
+      domBatchMode=true;
+      domDraft=new Map(list.map(a=>[a.id,!!a.enabled]));
+      domLastIdx=-1;
+    }else{
+      domBatchMode=false;domDraft.clear();domLastIdx=-1;
+    }
+    localSignature='';renderWhitelist();
+  });
+  domBatchToggle.id='macDomBatchToggle';
+  const domBatchSave=button('保存修改',async()=>{
+    const diff=domDiff();
+    if(!diff.total){domBatchMode=false;domDraft.clear();localSignature='';renderWhitelist();return;}
+    const ok=await commitDomesticBatch(
+      {enable_ids:diff.enable.join(','),disable_ids:diff.disable.join(',')},
+      d=>'已批量保存 '+(d.updated??diff.total)+' 款应用修改'
+    );
+    if(ok){domBatchMode=false;domDraft.clear();domLastIdx=-1;localSignature='';renderWhitelist();}
+  });
+  domBatchSave.id='macDomBatchSave';
+  domBatchSave.className='btn btn-primary btn-sm';
+  domBatchSave.hidden=true;
+  const domBatchCancel=button('取消',()=>{
+    domBatchMode=false;domDraft.clear();domLastIdx=-1;localSignature='';renderWhitelist();
+  });
+  domBatchCancel.id='macDomBatchCancel';
+  domBatchCancel.hidden=true;
+  const domActionBar=document.createElement('div');domActionBar.className='mac-dom-actions';
+  domActionBar.append(domSelectAllBtn,domClearAllBtn,domInvertBtn,domPresetsBtn,domBatchToggle,domBatchSave,domBatchCancel);
+  localPanel.replaceChildren(help,domTopBar,domActionBar,localGrid);
   let localSignature='';
-  search.oninput=()=>renderWhitelist();
+  search.oninput=()=>{domLastIdx=-1;renderWhitelist();};
   renderWhitelist=()=>{
     const d=latestStatus;
     if(!d?.local_apps)return;
     const query=search.value.toLowerCase().trim();
-    const next=JSON.stringify([d.local_apps,d.app_scan,d.active,query]);
+    const draftSnap=domBatchMode?Array.from(domDraft.entries()):[];
+    const next=JSON.stringify([d.local_apps,d.app_scan,d.active,query,domBatchMode,draftSnap,domBusy]);
     if(next===localSignature)return;
     localSignature=next;
-    scanApps.disabled=d.app_scan||d.active;
-    set('cntWhitelist',d.local_apps.filter(a=>a.enabled&&a.present).length);
-    countLabel.textContent=d.app_scan?'正在扫描…':'已发现 '+d.local_apps.filter(a=>a.present).length+' 款 · 仅勾选项直连';
+    const vis=visibleDomesticApps();
+    const disabled=!!d.app_scan||domBusy;
+    scanApps.disabled=disabled;
+    domSelectAllBtn.disabled=disabled||!vis.length;
+    domClearAllBtn.disabled=disabled||!vis.length;
+    domInvertBtn.disabled=disabled||!vis.length;
+    domPresetsBtn.disabled=disabled||!d.local_apps.length;
+    domBatchToggle.disabled=disabled||!d.local_apps.length;
+    domBatchToggle.className='btn btn-sm'+(domBatchMode?' btn-tinted':'');
+    domBatchToggle.textContent=domBatchMode?'退出批量模式':'批量多选';
+    const diff=domBatchMode?domDiff():{total:0};
+    domBatchSave.hidden=!domBatchMode;
+    domBatchCancel.hidden=!domBatchMode;
+    domBatchSave.disabled=disabled||diff.total===0;
+    domBatchSave.textContent=diff.total>0?('保存修改 ('+diff.total+')'):'无改动';
+    const selectedPresent=d.local_apps.filter(a=>a.enabled&&a.present).length;
+    const selectedTotal=d.local_apps.filter(a=>domBatchMode?(domDraft.has(a.id)?domDraft.get(a.id):a.enabled):a.enabled).length;
+    set('cntWhitelist',selectedPresent);
+    countLabel.textContent=d.app_scan?'正在扫描…':
+      '已发现 '+d.local_apps.filter(a=>a.present).length+' 款 · 已选 '+selectedTotal+' 款'+(domBatchMode?'（批量编辑中，点保存生效）':(d.active?' · 修改即时生效':' · 仅勾选项直连'));
     localGrid.replaceChildren();
-    for(const app of d.local_apps){
-      if(!(app.name+' '+app.id).toLowerCase().includes(query))continue;
-      const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:10px;border:1px solid var(--border);padding:10px;border-radius:10px;min-width:0';
-      const box=document.createElement('input');box.type='checkbox';box.checked=app.enabled;box.disabled=d.active||d.app_scan;
-      box.style.accentColor='var(--blue)';
-      const title=document.createElement('span');title.style.cssText='display:grid;gap:3px;min-width:0;font-size:13px;overflow-wrap:anywhere';
-      title.textContent=app.name+' · '+(!app.present?'未检测到':app.enabled?'已选直连':app.preset?'跟随分流':'简体中文候选');
-      const id=document.createElement('small');id.textContent=app.id;id.style.color='var(--text-3)';title.append(id);
+    vis.forEach((app,idx)=>{
+      const checked=domBatchMode?(domDraft.has(app.id)?domDraft.get(app.id):app.enabled):app.enabled;
+      const changed=domBatchMode&&checked!==app.enabled;
+      const label=document.createElement('label');
+      label.className='mac-dom-item'+(checked?' checked':'')+(changed?' draft-changed':'');
+      const box=document.createElement('input');
+      box.type='checkbox';box.checked=checked;box.disabled=disabled;
+      const meta=document.createElement('span');meta.className='mac-dom-meta';
+      const topRow=document.createElement('span');topRow.className='mac-dom-top';
+      const nameEl=document.createElement('span');nameEl.className='mac-dom-name';nameEl.textContent=app.name;
+      const tag=document.createElement('span');
+      tag.className='mac-dom-tag'+(changed?' draft':checked?' on':'');
+      tag.textContent=changed?(checked?'待开启':'待关闭'):(!app.present?'未检测到':checked?'直连':app.preset?'预设':'候选');
+      topRow.append(nameEl,tag);
+      const idEl=document.createElement('small');idEl.className='mac-dom-id';idEl.textContent=app.id;
+      meta.append(topRow,idEl);
+      let shiftHeld=false;
+      box.addEventListener('click',ev=>{shiftHeld=ev.shiftKey;});
       box.onchange=async()=>{
+        const targetVal=box.checked;
+        if(domBatchMode){
+          if(shiftHeld&&domLastIdx>=0&&domLastIdx<vis.length){
+            const lo=Math.min(domLastIdx,idx),hi=Math.max(domLastIdx,idx);
+            for(let k=lo;k<=hi;k++)domDraft.set(vis[k].id,targetVal);
+          }else{
+            domDraft.set(app.id,targetVal);
+          }
+          domLastIdx=idx;
+          localSignature='';renderWhitelist();
+          return;
+        }
+        if(shiftHeld&&domLastIdx>=0&&domLastIdx<vis.length&&domLastIdx!==idx){
+          const lo=Math.min(domLastIdx,idx),hi=Math.max(domLastIdx,idx);
+          const range=vis.slice(lo,hi+1);
+          domLastIdx=idx;
+          await commitDomesticBatch(
+            {ids:range.map(a=>a.id).join(','),enabled:targetVal?'1':'0'},
+            ()=>(targetVal?'已连选开启 ':'已连选取消 ')+range.length+' 款应用直连'
+          );
+          return;
+        }
+        domLastIdx=idx;
         box.disabled=true;
         try{
-          const data=await (await request('/api/domestic/set',{body:JSON.stringify({id:app.id,enabled:box.checked?'1':'0'})})).json();
+          const data=await (await request('/api/domestic/set',{body:JSON.stringify({id:app.id,enabled:targetVal?'1':'0'})})).json();
           if(!data.ok)showToast(data.error);
         }finally{localSignature='';await refresh();}
       };
-      label.append(box,title);localGrid.append(label);
+      label.append(box,meta);localGrid.append(label);
+    });
+    if(!localGrid.childElementCount){
+      const empty=document.createElement('div');empty.className='empty-state';empty.textContent='没有匹配的应用';
+      localGrid.append(empty);
     }
-    if(!localGrid.childElementCount)localGrid.textContent='没有匹配的应用';
   };
   for (const id of ['cnGameDirectBanner']) el(id).style.setProperty('display','none','important');
   document.querySelectorAll('#settingsModal .setting-row').forEach(n=>{n.hidden=true;n.style.display='none';});
@@ -1117,9 +1304,11 @@ function installMacAdapter() {
       const control=tun.querySelector('[role="switch"]');
       control.hidden=true;
       control.disabled=true;
-      const clear=card.querySelector('.rc-controls button:not(.mac-country-test)');
+      const clear=card.querySelector('.rc-controls button:not(.mac-country-test):not(.mac-quit-apps)');
       if(clear){
-        clear.style.setProperty('display',d.active?'inline-flex':'none','important');
+        clear.classList.add('mac-clear-stall');
+        clear.style.removeProperty('display');
+        clear.hidden=!d.active;
         clear.disabled=busy||!d.active||!line.can_clear;
         clear.title='仅断开本组旧连接，不切换节点';
         clear.setAttribute('aria-label',line.name+'清卡顿');
@@ -1142,7 +1331,7 @@ function installMacAdapter() {
       }else if(d.active&&!line.can_country&&occ.length&&!isPort){
         inlineNote.style.color='';
         inlineNote.className='mac-inline-note';
-        inlineNote.textContent='退出 '+occ.slice(0,3).join('、')+' 后可更换国家（当前仍可手选同国节点）';
+        inlineNote.textContent='占用中：'+occ.slice(0,3).join('、')+' · 点上方「退应用」可一键退出后换国';
       }else if(pending){
         inlineNote.style.color='';
         inlineNote.className='mac-inline-note';
@@ -1211,20 +1400,37 @@ function installMacAdapter() {
       const hint=!line.country?'请先在上方选择国家':d.dual&&!slot?'请先选择通道':line.missing?'原节点已变化，请重新确认':options.length?'请选择固定节点':'该地区暂无节点';
       const selected=options.includes(line.node)?line.node:'';
       let test=card.querySelector('.mac-country-test');
+      let quitApps=card.querySelector('.mac-quit-apps');
       if(!test){
         test=button('',null);test.classList.add('mac-country-test');
+        quitApps=button('',null);quitApps.classList.add('mac-quit-apps');
         const tools=document.createElement('div');
         tools.className='mac-node-tools';
         tools.setAttribute('role','group');
         tools.setAttribute('aria-label',line.name+'节点工具');
         test.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span></span>';
         test.setAttribute('aria-label',line.name+'测试同国节点');
+        quitApps.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span>退应用</span>';
+        quitApps.setAttribute('aria-label',line.name+'退出占用应用');
         sel.after(tools);
         tools.append(test);
         if(clear)tools.append(clear);
+        tools.append(quitApps);
       }
       test.disabled=!!(isPort||isBlockedGroup||busy||d.testing_country||!options.length||d.recovery);
       test.hidden=isPort;
+      if(quitApps){
+        const hasOcc=!!(d.active&&!isPort&&!isBlockedGroup&&!line.can_country&&occ.length>0);
+        quitApps.hidden=isPort||!d.active;
+        quitApps.disabled=busy||!hasOcc;
+        quitApps.classList.toggle('has-occ',hasOcc);
+        quitApps.title=hasOcc
+          ?('一键安全退出占用本组的应用（'+occ.slice(0,4).join('、')+'），退出后即可更换国家')
+          :'当前无占用本组的应用，可直接更换国家';
+        quitApps.onclick=()=>saveLine(line.id,'group/quit-apps',{id:line.id},data=>
+          data.cleared?'已退出本组占用应用，现在可以直接更换国家。'
+            :('已请求退出，仍有 '+(data.remaining||[]).slice(0,3).join('、')+' 正在退出或等待保存。'));
+      }
       const toolsGroup=card.querySelector('.mac-node-tools');
       if(toolsGroup)toolsGroup.hidden=isPort&&!d.active;
       test.querySelector('span').textContent=d.testing_country?'检测中':'测同国';

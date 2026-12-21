@@ -4,15 +4,15 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "=== 1. 构建正式版 1.10.6 (Build 11028) ==="
-rm -f "$ROOT/out/IPExitStabilizer-macOS-arm64-v1.10.6.zip.sig"
+echo "=== 1. 构建正式版 1.10.7 (Build 11029) ==="
+rm -f "$ROOT/out/IPExitStabilizer-macOS-arm64-v1.10.7.zip.sig"
 ./preview.sh
 
-echo "=== 2. 构建候选隔离验证包 1.10.6-candidate (Build 11028) ==="
+echo "=== 2. 构建候选隔离验证包 1.10.7-candidate (Build 11029) ==="
 ./preview.sh --candidate
 
 echo "=== 3. 校验正式包与候选包完整性 ==="
-./scripts/verify_package.sh "$ROOT/out/IPExitStabilizer-macOS-arm64-v1.10.6.zip" --expected-version 1.10.6 --expected-build 11028 --expected-mode release
-./scripts/verify_package.sh "$ROOT/out/candidate/IPExitStabilizer-macOS-arm64-v1.10.6-candidate.zip" --expected-version 1.10.6 --expected-build 11028 --expected-mode candidate
+./scripts/verify_package.sh "$ROOT/out/IPExitStabilizer-macOS-arm64-v1.10.7.zip" --expected-version 1.10.7 --expected-build 11029 --expected-mode release
+./scripts/verify_package.sh "$ROOT/out/candidate/IPExitStabilizer-macOS-arm64-v1.10.7-candidate.zip" --expected-version 1.10.7 --expected-build 11029 --expected-mode candidate
 
 echo "=== 构建完成（未推送、未发布、未签名生产私钥） ==="

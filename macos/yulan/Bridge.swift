@@ -335,10 +335,10 @@ extension Session {
       !snapshot
         || (interactionCheck
           && [
-            "/api/route-lines", "/api/select", "/api/domestic/set", "/api/channels/promote",
+            "/api/route-lines", "/api/select", "/api/domestic/set", "/api/domestic/batch", "/api/channels/promote",
             "/api/settings/set", "/api/draft/cancel", "/api/clear-pin", "/api/mode/set",
             "/api/upstreams/bind", "/api/upstreams/scan", "/api/tun", "/api/external/recover",
-            "/api/group/recover", "/api/reconnect/retry", "/api/update/skip", "/api/update/clear-skip",
+            "/api/group/recover", "/api/group/quit-apps", "/api/reconnect/retry", "/api/update/skip", "/api/update/clear-skip",
             "/api/subscriptions/rename", "/api/subscriptions/delete", "/api/subscriptions/set-primary",
           ].contains(parts.path))
     else { throw Problem("只读预览") }
@@ -775,6 +775,98 @@ extension Session {
         throw Problem("此平台未支持")
       }
       return ok
+    case "/api/group/quit-apps":
+      let targetID = body["id"] ?? (q("id").isEmpty ? nil : q("id"))
+      guard let targetID, let idx = groups.prefix(3).firstIndex(of: targetID) else {
+        throw Problem("请选择要退出占用应用的分组")
+      }
+      let res = try quitOccupiedApps(groupIndex: idx)
+      return ["ok": true, "closed": res.closed, "cleared": res.remaining.isEmpty, "remaining": res.remaining]
+    case "/api/domestic/scan":
+      scanDomestic()
+      return ok
+    case "/api/domestic/set":
+      guard !scanningDomestic, let app = localApps.first(where: { $0.id == body["id"] }),
+        let value = body["enabled"], ["0", "1"].contains(value)
+      else { throw Problem("请重新扫描应用") }
+      if value == "1" && !app.preset && !snapshot && !isolatedTestMode {
+        guard
+          confirmPrompt("允许「" + app.name + "」直连本地网络？", app.id + "\n支持简体中文不代表应用来自中国大陆。该应用将看到本地公网 IP，请确认应用身份。")
+        else { return ok }
+      }
+      var nextDom = profile
+      var choices = nextDom.localApps ?? [:]
+      choices[app.key] = (value == "1")
+      if app.preset { choices[app.id] = value == "1" }
+      nextDom.localApps = choices
+      try persist(nextDom)
+      refreshLiveDomesticBypass()
+      log(plan != nil ? "已更新直连应用「\(app.name)」（新连接立即生效）" : "已保存直连选择 · 独立接管后生效")
+      return ok
+    case "/api/domestic/batch":
+      guard !scanningDomestic else { throw Problem("正在扫描应用，请稍候") }
+      var nextDom = profile
+      var choices = nextDom.localApps ?? [:]
+      let mode = body["mode"] ?? ""
+      if mode == "presets" {
+        for app in localApps {
+          choices[app.key] = app.preset
+          if app.preset { choices[app.id] = true }
+        }
+        nextDom.localApps = choices
+        try persist(nextDom)
+        refreshLiveDomesticBypass()
+        log(plan != nil ? "已恢复默认大陆应用直连（新连接立即生效）" : "已恢复默认大陆应用直连")
+        return ["ok": true, "updated": localApps.count]
+      }
+      let enableSet = Set((body["enable_ids"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty })
+      let disableSet = Set((body["disable_ids"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty })
+      let singleIDs = (body["ids"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty }
+      let singleVal = body["enabled"]
+      var toEnable = [DomesticApp]()
+      var toDisable = [DomesticApp]()
+      if !enableSet.isEmpty || !disableSet.isEmpty {
+        toEnable = localApps.filter { enableSet.contains($0.id) }
+        toDisable = localApps.filter { disableSet.contains($0.id) }
+      } else if let singleVal, ["0", "1"].contains(singleVal) {
+        let targets: [DomesticApp]
+        if body["ids"] == "*" {
+          targets = localApps
+        } else {
+          let wanted = Set(singleIDs)
+          targets = localApps.filter { wanted.contains($0.id) }
+        }
+        if singleVal == "1" { toEnable = targets } else { toDisable = targets }
+      } else {
+        throw Problem("批量参数无效")
+      }
+      let newlyEnabledCandidates = toEnable.filter { !$0.preset && !$0.enabled(profile) }
+      if !newlyEnabledCandidates.isEmpty && !snapshot && !isolatedTestMode {
+        let preview = newlyEnabledCandidates.prefix(5).map(\.name).joined(separator: "、")
+        let suffix = newlyEnabledCandidates.count > 5 ? " 等 \(newlyEnabledCandidates.count) 款" : ""
+        guard confirmPrompt(
+          "批量允许 \(newlyEnabledCandidates.count) 款候选应用直连？",
+          "包含：\(preview)\(suffix)。\n这些应用的新连接将使用本地公网 IP，仅对已签名应用本体生效。"
+        ) else {
+          return ["ok": true, "cancelled": true]
+        }
+      }
+      var changedCount = 0
+      for app in toEnable {
+        if !app.enabled(profile) { changedCount += 1 }
+        choices[app.key] = true
+        if app.preset { choices[app.id] = true }
+      }
+      for app in toDisable {
+        if app.enabled(profile) { changedCount += 1 }
+        choices[app.key] = false
+        if app.preset { choices[app.id] = false }
+      }
+      nextDom.localApps = choices
+      try persist(nextDom)
+      refreshLiveDomesticBypass()
+      log(plan != nil ? "已批量更新 \(changedCount) 款大陆应用直连（新连接立即生效）" : "已批量保存 \(changedCount) 款大陆应用直连")
+      return ["ok": true, "updated": changedCount]
     default: break
     }
     if plan != nil && ["/api/route-lines","/api/select","/api/clear-stall"].contains(parts.path) {
@@ -792,25 +884,6 @@ extension Session {
     let oldBaselineRev = baselineRevision
     var next = profile
     switch parts.path {
-    case "/api/domestic/scan":
-      scanDomestic()
-      return ok
-    case "/api/domestic/set":
-      guard !scanningDomestic, let app = localApps.first(where: { $0.id == body["id"] }),
-        let value = body["enabled"], ["0", "1"].contains(value)
-      else { throw Problem("请重新扫描应用") }
-      if value == "1" && !app.preset {
-        guard
-          ask("允许「" + app.name + "」直连本地网络？", app.id + "\n支持简体中文不代表应用来自中国大陆。该应用将看到本地公网 IP，请确认应用身份。")
-        else { return ok }
-      }
-      var choices = next.localApps ?? [:]
-      choices[app.key] = (value == "1")
-      if app.preset { choices[app.id] = value == "1" }
-      next.localApps = choices
-      try persist(next)
-      log("已保存直连选择 · 独立接管后生效")
-      return ok
     case "/api/use-current":
       guard !scanning, !externalChecking, armed, alert == nil, external.count == 4,
         external == profile.externalBaseline

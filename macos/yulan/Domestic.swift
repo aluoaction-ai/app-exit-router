@@ -155,13 +155,16 @@ extension Session {
         let found=DomesticApp.scan(paths,approved:ids)
         DispatchQueue.main.async {
           self.scanningDomestic=false
-          if self.plan==nil { self.localApps=found }
+          if self.plan==nil {
+            self.localApps=found
+            self.refreshLiveDomesticBypass()
+          }
           self.changed?()
         }
       }
       return
     }
-    guard !snapshot, !scanningDomestic, plan == nil else { return }
+    guard !snapshot, !scanningDomestic else { return }
     scanningDomestic = true
     let paths =
       NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL }
@@ -172,8 +175,8 @@ extension Session {
       let apps = DomesticApp.scan(paths)
       DispatchQueue.main.async {
         self.scanningDomestic = false
-        guard self.plan == nil else { return }
         self.localApps = apps
+        self.refreshLiveDomesticBypass()
         self.changed?()
       }
     }

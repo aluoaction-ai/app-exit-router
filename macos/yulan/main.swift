@@ -717,6 +717,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         self.web.callAsyncJavaScript(Self.interaction, arguments: [
           "exampleFirstLaunch": CommandLine.arguments.contains("--example-first-launch"),
           "exampleMultiSubs": CommandLine.arguments.contains("--example-multi-subs"),
+          "exampleWhitelist": CommandLine.arguments.contains("--example-whitelist"),
           "exampleReconnecting": CommandLine.arguments.contains("--example-reconnecting"),
           "exampleReconnectFailed": CommandLine.arguments.contains("--example-reconnect-failed"),
           "exampleUpdateSettings": CommandLine.arguments.contains("--example-update-settings"),
@@ -737,7 +738,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
             let skipPersistCheck = CommandLine.arguments.contains(where: {
-              ["--example-first-launch", "--example-multi-subs", "--example-reconnecting",
+              ["--example-first-launch", "--example-multi-subs", "--example-whitelist", "--example-reconnecting",
                "--example-reconnect-failed", "--example-update-settings",
                "--example-port", "--example-port-multi", "--example-update-check",
                "--example-update-download", "--example-update-ok", "--example-update-err",
@@ -799,6 +800,18 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         return {ok:true,json:async()=>d};
       };
       await refresh();
+      return true;
+    }
+    if(exampleWhitelist){
+      switchTab('whitelist');
+      await wait(120);
+      assert(document.getElementById('macDomSelectAll')&&document.getElementById('macDomBatchToggle'),'whitelist batch toolbar visible');
+      document.getElementById('macDomBatchToggle').click();
+      await wait(60);
+      const boxes=document.querySelectorAll('#domesticList input[type=checkbox]');
+      if(boxes.length>=2){boxes[0].click();boxes[boxes.length-1].click();}
+      await wait(80);
+      assert(!document.getElementById('macDomBatchSave').hidden,'batch save button visible');
       return true;
     }
     if(exampleMultiSubs){
@@ -1018,6 +1031,21 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     }
     switchTab('whitelist');
     assert(document.querySelectorAll('#domesticList input:checked').length===6,'six direct defaults');
+    document.getElementById('macDomSelectAll').click();
+    await until(()=>latestStatus.local_apps.every(a=>a.enabled===true));
+    document.getElementById('macDomClearAll').click();
+    await until(()=>latestStatus.local_apps.every(a=>a.enabled===false));
+    document.getElementById('macDomPresets').click();
+    await until(()=>latestStatus.local_apps.filter(a=>a.enabled).length===6);
+    document.getElementById('macDomBatchToggle').click();
+    await until(()=>!document.getElementById('macDomBatchSave').hidden);
+    document.querySelectorAll('#domesticList input')[0].click();
+    document.querySelectorAll('#domesticList input')[1].click();
+    await until(()=>document.getElementById('macDomBatchSave').textContent.includes('(2)'));
+    document.getElementById('macDomBatchSave').click();
+    await until(()=>document.getElementById('macDomBatchSave').hidden&&latestStatus.local_apps[0].enabled===false&&latestStatus.local_apps[1].enabled===false);
+    document.getElementById('macDomPresets').click();
+    await until(()=>latestStatus.local_apps[0].enabled===true&&latestStatus.local_apps[1].enabled===true);
     const check=document.querySelector('#domesticList input');
     check.click();
     await until(()=>latestStatus.local_apps[0].enabled===false);
@@ -1070,30 +1098,37 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         countryTests.push(new URLSearchParams(url.split('?')[1]));
         return {ok:true,json:async()=>({ok:true})};
       }
-      if(['/api/select','/api/clear-stall','/api/route-lines'].includes(url)){
+      if(['/api/select','/api/clear-stall','/api/route-lines','/api/group/quit-apps'].includes(url)){
         sent.push([url,JSON.parse(opts.body)]);
+        if(url==='/api/group/quit-apps')return {ok:true,json:async()=>({ok:true,closed:2,cleared:true,remaining:[]})};
         return {ok:true,json:async()=>({ok:true})};
       }
       const response=await original(url,opts);
       if(url!=='/api/status')return response;
       const data=await response.json();
       data.active=true;data.owned=true;data.paused=false;
-      data.route_lines.forEach(l=>{l.can_switch=true;l.can_clear=true;l.can_country=!blockedCountry;});
+      data.route_lines.forEach((l,idx)=>{
+        l.can_switch=true;l.can_clear=true;l.can_country=!blockedCountry;
+        l.occupied_procs=(blockedCountry&&idx===0)?['ChatGPT','Codex']:[];
+      });
       return {ok:true,json:async()=>data};
     };
     await refresh();
     const first=cards[0],menu=first.querySelector('.card-node-sel'),large=first.querySelector('.card-country-sel');
-    const clear=first.querySelector('.rc-controls button:not(.mac-country-test)');
+    const clear=first.querySelector('.mac-clear-stall');
+    const quitBtn=first.querySelector('.mac-quit-apps');
     for(const card of cards){
       const row=card.querySelector('.rc-controls'),tools=row.querySelector('.mac-node-tools');
       const buttons=tools.querySelectorAll('button');
-      assert(buttons.length===2&&[...buttons,tools].every(b=>b.offsetWidth&&b.scrollWidth<=b.clientWidth+1),'tool clipping');
+      assert(buttons.length===3&&[...buttons,tools].every(b=>b.offsetWidth&&b.scrollWidth<=b.clientWidth+1),'tool clipping');
       assert(row.scrollWidth<=row.clientWidth+1&&card.querySelector('.mac-actions').offsetHeight===0,'empty tool row');
       const sel=row.querySelector('select').getBoundingClientRect(),pair=tools.getBoundingClientRect();
-      assert(sel.top===pair.top&&sel.height===pair.height&&sel.right<pair.left,'node layout');
+      assert(sel.bottom<pair.top&&Math.abs(sel.width-pair.width)<=2,'stacked 3-button node layout');
     }
     const bypass=first.querySelector('.rc-top-right button');
     assert(first.querySelector('.mac-country-test')?.offsetWidth&&!first.querySelector('.mac-country-test').disabled,'country test button');
+    assert(quitBtn&&!quitBtn.disabled&&quitBtn.classList.contains('has-occ'),'occupied quit apps button active');
+    assert(cards[1].querySelector('.mac-quit-apps').disabled,'unoccupied card quit button muted');
     assert(bypass&&!bypass.disabled&&bypass.offsetWidth&&bypass.textContent==='断开代理','independent switch');
     assert(clear&&clear.offsetWidth&&!clear.disabled&&large.disabled&&!menu.disabled,'live controls');
     first.querySelector('.mac-country-test').click();
@@ -1101,16 +1136,18 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(countryTests[0].get('id')===latestStatus.route_lines[0].id&&sent.length===0,'scoped country test');
     clear.click();await until(()=>sent.length===1&&!menu.disabled);
     assert(sent[0][0]==='/api/clear-stall'&&sent[0][1].id===latestStatus.route_lines[0].id,'scoped clear');
+    quitBtn.click();await until(()=>sent.length===2&&!menu.disabled);
+    assert(sent[1][0]==='/api/group/quit-apps'&&sent[1][1].id===latestStatus.route_lines[0].id,'one-click quit occupied apps');
     const alt=[...menu.options].find(o=>o.value&&o.value!==menu.value);
     assert(alt,'second same-country node');
-    choose(menu,alt.value);await until(()=>sent.length===2&&!menu.disabled);
-    assert(sent[1][0]==='/api/select'&&sent[1][1].node===alt.value,'live selection');
+    choose(menu,alt.value);await until(()=>sent.length===3&&!menu.disabled);
+    assert(sent[2][0]==='/api/select'&&sent[2][1].node===alt.value,'live selection');
     blockedCountry=false;await refresh();
-    choose(large,'HK');await until(()=>sent.length===3);
-    assert(sent[2][0]==='/api/route-lines'&&sent[2][1].country==='HK','country after close');
+    choose(large,'HK');await until(()=>sent.length===4);
+    assert(sent[3][0]==='/api/route-lines'&&sent[3][1].country==='HK','country after close');
     await until(()=>!bypass.disabled);
-    bypass.click();await until(()=>sent.length===4);
-    assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
+    bypass.click();await until(()=>sent.length===5);
+    assert(sent[4][1].action==='set_bypass'&&sent[4][1].bypass_direct==='1'&&sent[4][1].id===latestStatus.route_lines[0].id,'one group direct');
     request=original;await refresh();
     if(exampleAllBlocked){
       request=async(url,opts={})=>{
@@ -1160,6 +1197,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       await refresh();
       document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();});
       assert(cards[0].querySelector('.mac-inline-note').textContent.includes('Codex'),'visible occupied process names');
+      assert(cards[0].querySelector('.mac-quit-apps').classList.contains('has-occ')&&!cards[0].querySelector('.mac-quit-apps').disabled,'highlighted quit-apps on occupied card');
       assert(cards[1].querySelector('.latency-pill').textContent==='已阻断','single group blocked');
       assert(cards[1].querySelector('.mac-reset').textContent==='恢复本组','recover button visible on blocked group');
       assert(cards[0].querySelector('.latency-pill').textContent.includes('日本'),'healthy group stays flowing');
@@ -1173,9 +1211,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         Object.assign(data,{active:true,owned:true,paused:false,clash_tun:false,watching:true,supervised:true,
           controller:{kind:'stabilizer_owned',label:'稳定器已接管系统代理',port:17891,detail:'遵循系统代理的 TCP 经 127.0.0.1:17891 转发',external_conflict:false},
           reason:'稳定器接管中 · 模拟数据',port_alive:true});
-        data.route_lines.forEach(l=>{
+        data.route_lines.forEach((l,idx)=>{
           const node=l.node.slice(0,4)+'日本 03 · 东京专线';
-          Object.assign(l,{can_switch:true,can_clear:true,can_country:false,measured_country:'JP',ok:true,
+          Object.assign(l,{can_switch:true,can_clear:true,can_country:idx!==0,
+            occupied_procs:idx===0?['ChatGPT','Codex']:[],
+            measured_country:'JP',ok:true,
             options:[node,...l.options],node});
         });
         return {ok:true,json:async()=>data};
@@ -1185,9 +1225,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();});
       if(exampleDark)assert(document.documentElement.dataset.theme==='dark','dark mode');
       for(const card of cards){
-        const test=card.querySelector('.mac-country-test'),clear=card.querySelector('.mac-node-tools .btn:last-child');
+        const test=card.querySelector('.mac-country-test'),clear=card.querySelector('.mac-clear-stall');
         assert(getComputedStyle(test).color===getComputedStyle(clear).color&&getComputedStyle(test).opacity==='1','tool contrast');
       }
+      assert(cards[0].querySelector('.mac-quit-apps').classList.contains('has-occ')&&!cards[0].querySelector('.mac-quit-apps').disabled,'active occupied card highlights quit button');
       const rows=cards.map(card=>card.querySelector('.rc-controls').getBoundingClientRect());
       assert(rows.every(r=>Math.abs(r.top-rows[0].top)<1),'uneven node rows');
       assert(cards.every(card=>!card.querySelector('.mac-country-test').disabled),'inactive test');

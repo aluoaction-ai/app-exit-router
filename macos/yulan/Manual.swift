@@ -5,32 +5,41 @@ enum CountryGate {
   static func occupied(_ paths: [String], _ rules: [String:String]) -> Set<Int> {
     Set(occupiedMap(paths, rules).keys)
   }
-  static func occupiedMap(_ paths: [String], _ rules: [String:String]) -> [Int: [String]] {
-    var names = [String:Int]()
-    for (i,list) in appNames.enumerated() {
+  static let protectedSystemNames: Set<String> = [
+    "ipexitstabilizer", "verge-mihomo", "finder", "windowserver", "loginwindow", "launchd", "dock",
+  ]
+  static func matchLine(_ path: String, _ names: [String: Int], _ rules: [String: String]) -> Int? {
+    guard !path.isEmpty else { return nil }
+    let procLower = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+    if protectedSystemNames.contains(procLower) { return nil }
+    if path.hasSuffix("/com.apple.WebKit.Networking") &&
+      rules.keys.allSatisfy({ $0.lowercased() != "com.apple.webkit.networking" }) { return nil }
+    let line = routeIndex(path, names)
+    if line < 3 { return line }
+    if let range = path.range(of: ".app/Contents/") {
+      let appBase = URL(fileURLWithPath: String(path[..<range.lowerBound])).lastPathComponent.lowercased()
+      if protectedSystemNames.contains(appBase) { return nil }
+      if let i = names[appBase] { return i }
+    }
+    return nil
+  }
+  static func buildLookup(_ rules: [String: String]) -> [String: Int] {
+    var names = [String: Int]()
+    for (i, list) in appNames.enumerated() {
       for name in list { names[name.lowercased()] = i }
     }
-    for (name,id) in rules {
+    for (name, id) in rules {
       guard let i = groups.prefix(3).firstIndex(of: id) else { continue }
       names[name.lowercased()] = i
       names["/" + name.lowercased()] = i
     }
+    return names
+  }
+  static func occupiedMap(_ paths: [String], _ rules: [String:String]) -> [Int: [String]] {
+    let names = buildLookup(rules)
     var result = [Int: Set<String>]()
     for path in paths where !path.isEmpty {
-      // Never flag our own stabilizer binary as occupying a route group.
-      if path.hasSuffix("/IPExitStabilizer") { continue }
-      // Shared WebKit networking also serves our own dashboard. Safari itself is tracked.
-      if path.hasSuffix("/com.apple.WebKit.Networking") &&
-          rules.keys.allSatisfy({ $0.lowercased() != "com.apple.webkit.networking" }) { continue }
-      var matchedLine: Int?
-      let line = routeIndex(path, names)
-      if line < 3 {
-        matchedLine = line
-      } else if let range = path.range(of: ".app/Contents/") {
-        let name = URL(fileURLWithPath: String(path[..<range.lowerBound])).lastPathComponent
-        if let i = names[name.lowercased()] { matchedLine = i }
-      }
-      if let matchedLine {
+      if let matchedLine = matchLine(path, names, rules) {
         let procName = URL(fileURLWithPath: path).lastPathComponent
         var set = result[matchedLine] ?? []
         if set.count < 6 { set.insert(procName) }
@@ -38,6 +47,27 @@ enum CountryGate {
       }
     }
     return result.mapValues { $0.sorted() }
+  }
+  static func matchingEntries(
+    _ rows: [(pid: Int32, uid: uid_t, path: String)],
+    rules: [String: String],
+    selfPID: Int32 = getpid(),
+    currentUID: uid_t = getuid()
+  ) -> [Int: [(pid: Int32, name: String, path: String)]] {
+    let names = buildLookup(rules)
+    var out = [Int: [(pid: Int32, name: String, path: String)]]()
+    for row in rows {
+      guard row.pid > 1, row.pid != selfPID, row.uid == currentUID else { continue }
+      guard let matchedLine = matchLine(row.path, names, rules) else { continue }
+      let display: String
+      if let range = row.path.range(of: ".app/Contents/") {
+        display = URL(fileURLWithPath: String(row.path[..<range.lowerBound])).lastPathComponent
+      } else {
+        display = URL(fileURLWithPath: row.path).lastPathComponent
+      }
+      out[matchedLine, default: []].append((row.pid, display, row.path))
+    }
+    return out
   }
 }
 extension Session {
@@ -70,6 +100,72 @@ extension Session {
       let detail = procs.prefix(3).joined(separator: "、")
       throw Problem("请先完全退出" + labels[i] + "（" + detail + "）后再更换国家")
     }
+  }
+  func quitOccupiedApps(groupIndex i: Int) throws -> (closed: Int, remaining: [String]) {
+    guard !snapshot, !RuntimeEnv.isCandidate else {
+      throw Problem("当前预览或隔离模式禁止退出外部应用")
+    }
+    guard (0..<3).contains(i) else { throw Problem("未知分组") }
+    let raw = (try? Resident.output("/bin/ps", ["-ax", "-o", "pid=,uid=,comm="])) ?? ""
+    var rows = [(pid: Int32, uid: uid_t, path: String)]()
+    for line in raw.split(separator: "\n") {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      guard !trimmed.isEmpty else { continue }
+      let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+      guard parts.count == 3, let pid = Int32(parts[0]), let uid = uid_t(parts[1]) else { continue }
+      rows.append((pid, uid, String(parts[2])))
+    }
+    let matched = CountryGate.matchingEntries(rows, rules: profile.independent.rules)[i] ?? []
+    guard !matched.isEmpty else { return (0, []) }
+    let displayNames = Array(Set(matched.map(\.name))).sorted()
+    guard confirmPrompt(
+      "退出\(labels[i])的占用应用？",
+      "将温和关闭以下应用以便立即更换锁定国家：\(displayNames.prefix(5).joined(separator: "、"))。\n未保存内容将由各应用自行提示保存，不会影响当前代理或其他分组。"
+    ) else {
+      throw Problem("已取消，未退出任何应用")
+    }
+    let matchedPIDSet = Set(matched.map(\.pid))
+    let matchedBundles: Set<String> = Set(matched.compactMap { entry -> String? in
+      guard let r = entry.path.range(of: ".app/Contents/") else { return nil }
+      return String(entry.path[..<r.lowerBound]) + ".app"
+    })
+    let selfBundleID = Bundle.main.bundleIdentifier ?? ""
+    let myPID = getpid()
+    var signaledPIDs = Set<Int32>()
+    for app in NSWorkspace.shared.runningApplications {
+      let pid = app.processIdentifier
+      guard pid > 1, pid != myPID, app.bundleIdentifier != selfBundleID else { continue }
+      let bundleMatch = app.bundleURL.map { matchedBundles.contains($0.path) || matchedBundles.contains($0.resolvingSymlinksInPath().path) } ?? false
+      if matchedPIDSet.contains(pid) || bundleMatch {
+        if app.terminate() {
+          signaledPIDs.insert(pid)
+        }
+      }
+    }
+    // Politely SIGTERM matched non-GUI CLI processes owned by the current user (e.g. codex CLI).
+    for entry in matched {
+      if signaledPIDs.contains(entry.pid) { continue }
+      let insideMatchedBundle = entry.path.range(of: ".app/Contents/").map {
+        matchedBundles.contains(String(entry.path[..<$0.lowerBound]) + ".app")
+      } ?? false
+      if insideMatchedBundle { continue }
+      if kill(entry.pid, SIGTERM) == 0 {
+        signaledPIDs.insert(entry.pid)
+      }
+    }
+    // Give apps up to 2.0s to finish graceful shutdown so the country picker unlocks right away.
+    let deadline = Date().addingTimeInterval(2.0)
+    while Date() < deadline {
+      if (occupiedDetail()[i] ?? []).isEmpty { break }
+      usleep(100_000)
+    }
+    let remaining = occupiedDetail()[i] ?? []
+    if remaining.isEmpty {
+      log(labels[i] + " · 已退出占用应用，现在可以直接更换国家")
+    } else {
+      log(labels[i] + " · 已请求退出应用，仍有进程未关闭：\(remaining.prefix(3).joined(separator: "、"))")
+    }
+    return (signaledPIDs.count, remaining)
   }
   var maySwitch: Bool {
     live && !pendingFirst && !starting && !installing && !damaged && !switching

@@ -726,6 +726,19 @@ final class Session {
   var sourceIssue = ["", ""]
   var scanning = false, scanningDomestic = false
   var localApps = DomesticApp.placeholders
+  private let domesticBypassLock = NSLock()
+  private var liveAllowedDomesticApps = [DomesticApp]()
+  func refreshLiveDomesticBypass() {
+    let allowed = localApps.filter { $0.enabled(profile) && $0.url != nil }
+    domesticBypassLock.lock()
+    liveAllowedDomesticApps = allowed
+    domesticBypassLock.unlock()
+  }
+  func snapshotLiveDomesticApps() -> [DomesticApp] {
+    domesticBypassLock.lock()
+    defer { domesticBypassLock.unlock() }
+    return liveAllowedDomesticApps
+  }
   var nodes: [String: Node] {
     profile.dual == true ? catalogs[0].merging(catalogs[1]) { first, _ in first } : catalogs[0]
   }
@@ -1476,8 +1489,12 @@ final class Session {
     return verified
   }
   func candidatePlan(prepare: Bool = false) throws -> Plan {
-    let allowed = localApps.filter { $0.enabled(profile) && $0.url != nil }
-    let bypass: LocalBypass = { path, pid in !allowed.isEmpty && DomesticApp.allows(path, pid, allowed) }
+    refreshLiveDomesticBypass()
+    let bypass: LocalBypass = { [weak self] path, pid in
+      guard let self else { return false }
+      let allowed = self.snapshotLiveDomesticApps()
+      return !allowed.isEmpty && DomesticApp.allows(path, pid, allowed)
+    }
     if isPortMode {
       let bindings = try validatedUpstreamBindings()
       let pins = (0..<3).map { bindings[$0] == nil ? blocked : localHTTP }
