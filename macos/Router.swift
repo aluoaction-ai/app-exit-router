@@ -32,13 +32,25 @@ func parseNodes(_ source:Data,strict:Bool) throws -> [String:Node] {
     if (try? JSONSerialization.jsonObject(with:data)) == nil {
         guard fm.isExecutableFile(atPath:"/usr/bin/ruby") else { throw Problem("此系统未提供 Ruby，请用 Clash JSON。") }
         let task = Process(), input = Pipe(), output = Pipe()
+        let writeGroup = DispatchGroup()
+        defer {
+            writeGroup.wait()
+            try? input.fileHandleForReading.close()
+            try? input.fileHandleForWriting.close()
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+        }
         task.executableURL = URL(fileURLWithPath:"/usr/bin/ruby")
         task.environment = ["PATH":"/usr/bin:/bin","LANG":"en_US.UTF-8"]
         task.arguments = ["--disable-gems","-ryaml","-rjson","-e","x=YAML.safe_load(STDIN.read); puts JSON.generate({'proxies'=>x.fetch('proxies')})"]
         task.standardInput = input; task.standardOutput = output; task.standardError = FileHandle.nullDevice
         try task.run()
+        try? input.fileHandleForReading.close()
+        try? output.fileHandleForWriting.close()
         let payload = data
+        writeGroup.enter()
         DispatchQueue.global().async {
+            defer { writeGroup.leave() }
             try? input.fileHandleForWriting.write(contentsOf:payload)
             try? input.fileHandleForWriting.close()
         }
@@ -155,6 +167,7 @@ final class Engine {
         observer.standardInput=pipe
         observer.standardOutput=FileHandle.nullDevice;observer.standardError=FileHandle.nullDevice
         try observer.run()
+        try? pipe.fileHandleForReading.close()
         sentinel=pipe
     }
     var folder:URL?

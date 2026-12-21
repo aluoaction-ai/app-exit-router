@@ -220,6 +220,9 @@ struct Observation {
     _ = try exchange("configs", "PATCH", ["tun": tun], capability: capability)
   }
   private static func exchange(_ path: String, _ method: String, _ body: Node?, capability: LegacyRestoreCapability? = nil) throws -> Node {
+    if RuntimeEnv.isCandidate {
+      throw Problem("候选隔离模式禁止访问外部 Clash 控制接口")
+    }
     if isolatedTestMode, let rec = testRequestRecorder { rec(method, path) }
     if method != "GET" && capability == nil {
       throw Problem("已拦截对第三方 VPN 的写请求（" + method + "）")
@@ -232,6 +235,13 @@ struct Observation {
     let dns = path.hasPrefix("dns/query?")
     let task = Process()
     let stream = Pipe()
+    let input: Pipe? = (dns || body != nil) ? Pipe() : nil
+    defer {
+      try? stream.fileHandleForReading.close()
+      try? stream.fileHandleForWriting.close()
+      try? input?.fileHandleForReading.close()
+      try? input?.fileHandleForWriting.close()
+    }
     task.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     task.environment = ["PATH": "/usr/bin:/bin"]
     task.arguments = [
@@ -239,24 +249,25 @@ struct Observation {
       "-X", method, "-H", "Content-Type: application/json",
       dns ? "--config" : "http://localhost/" + path,
     ]
-    let input = Pipe()
-    if dns {
+    if dns, let input {
       task.arguments! += ["-"]
       task.standardInput = input
     }
-    if body != nil {
+    if body != nil, let input {
       task.arguments! += ["--data-binary", "@-"]
       task.standardInput = input
     }
     task.standardOutput = stream
     task.standardError = FileHandle.nullDevice
     try task.run()
-    if dns {
+    try? stream.fileHandleForWriting.close()
+    try? input?.fileHandleForReading.close()
+    if dns, let input {
       try input.fileHandleForWriting.write(
         contentsOf: Data(("url = \"http://localhost/" + path + "\"\n").utf8))
       try input.fileHandleForWriting.close()
     }
-    if let body {
+    if let body, let input {
       try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: body))
       try input.fileHandleForWriting.close()
     }
@@ -283,6 +294,9 @@ struct Observation {
     return true
   }
   static func sample() throws -> Observation {
+    if RuntimeEnv.isCandidate {
+      throw Problem("候选隔离模式禁止连接外部 Clash 接口")
+    }
     let cfg = try read("configs")
     guard let proxies = try read("proxies")["proxies"] as? [String: Node],
       let raw = try read("connections")["connections"],

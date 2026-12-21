@@ -7,6 +7,13 @@ final class UpdateCancellationToken: @unchecked Sendable {
   private var _cancelled = false
   private var _reason: String?
   private weak var activeProcess: Process?
+  private var _lastAttachedPID: pid_t = 0
+
+  var lastAttachedPID: pid_t {
+    lock.lock()
+    defer { lock.unlock() }
+    return _lastAttachedPID
+  }
 
   var isCancelled: Bool {
     lock.lock()
@@ -23,6 +30,7 @@ final class UpdateCancellationToken: @unchecked Sendable {
   func attach(_ process: Process) {
     lock.lock()
     let already = _cancelled
+    _lastAttachedPID = process.processIdentifier
     if !already { activeProcess = process }
     lock.unlock()
     if already { killProcess(process) }
@@ -106,7 +114,8 @@ enum Online {
     selfPorts: Set<Int> = [previewPort],
     excludedControllers: Set<Int>? = nil,
     internalBrowserPort: Int? = nil,
-    internalOwner: PortOwner? = nil
+    internalOwner: PortOwner? = nil,
+    systemProxyStore: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore
   ) throws -> VerifiedProxy {
     let controllers = excludedControllers ?? UpstreamDiscovery.dynamicExcludedControllers()
     if let p = internalBrowserPort {
@@ -127,7 +136,7 @@ enum Online {
     if strictPreferred {
       throw Problem("上游端口模式未指定有效本机代理端口，已拒绝改选其他系统代理")
     }
-    let sys = UpstreamDiscovery.currentSystemProxyPorts()
+    let sys = UpstreamDiscovery.currentSystemProxyPorts(store: systemProxyStore)
     guard !sys.hasPAC else {
       throw Problem("检测到系统 PAC/自动代理，请先在「上游端口模式」选择明确端口（不会静默改选）")
     }
@@ -191,6 +200,12 @@ enum Online {
     let p = Process()
     let input = Pipe()
     let output = Pipe()
+    defer {
+      try? input.fileHandleForReading.close()
+      try? input.fileHandleForWriting.close()
+      try? output.fileHandleForReading.close()
+      try? output.fileHandleForWriting.close()
+    }
     p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     p.environment = ["PATH": "/usr/bin:/bin"]
     p.arguments = [
@@ -202,6 +217,8 @@ enum Online {
     p.standardOutput = output
     p.standardError = FileHandle.nullDevice
     try p.run()
+    try? input.fileHandleForReading.close()
+    try? output.fileHandleForWriting.close()
     cancelToken?.attach(p)
     // Continuous background owner watch during blocked curl read() calls.
     let monitorQueue = DispatchQueue(label: "router.online.watch")
@@ -318,8 +335,15 @@ enum Online {
         ownerLookup: ownerLookup,
         externalOwnerCheck: externalOwnerCheck)
     }
-    guard termCode == 0, bytes.count > 3, bytes.suffix(3) == Data("200".utf8) else {
+    guard termCode == 0, bytes.count >= 3 else {
       throw Problem("下载未成功（网络错误或代理断开，未回退直连）")
+    }
+    let codeStr = String(decoding: bytes.suffix(3), as: UTF8.self)
+    if codeStr == "403" || codeStr == "429" {
+      throw Problem("GitHub 接口触发限流（HTTP \(codeStr)），已自动退避稍后重试")
+    }
+    guard codeStr == "200" else {
+      throw Problem("下载未成功（HTTP \(codeStr)，未回退直连）")
     }
     try preflightCheck?()
     try verifyProxyUnchanged(proxy, ownerLookup: ownerLookup)

@@ -103,7 +103,7 @@ extension Session {
           throw Problem("网络状态已改变")
         }
         if !(isolatedTestMode && testSkipEnvCheck) {
-          try checkEnvironment(previewCore, verifySignature: false, owned: true, allowLocalOnly: false)
+          try checkEnvironment(effectiveCorePath, verifySignature: false, owned: true, allowLocalOnly: false, store: activeProxyStore, routesProvider: currentRoutes)
         }
         try engine.relay.setDirect(true, line: i)
         activeLeaseGenerations.removeValue(forKey: i)
@@ -161,10 +161,13 @@ extension Session {
     hotSwitchID = switchID
     startError = nil
     log("正在隔离核验新节点 · 现有连接保持不变")
+    let switchCore = effectiveCorePath
+    let switchStore = activeProxyStore
+    let switchRoutes = currentRoutes
     DispatchQueue.global(qos:.userInitiated).async {
       let spare = Engine()
       let result = Result { () throws -> (Plan, ExitPair) in
-        try checkEnvironment(previewCore, owned: own, allowLocalOnly: !own)
+        try checkEnvironment(switchCore, owned: own, allowLocalOnly: !own, store: switchStore, routesProvider: switchRoutes)
         var endpoint = raw
         if !Observation.publicEndpoint(host) {
           do {
@@ -176,7 +179,7 @@ extension Session {
         var pins = Array(repeating:blocked,count:3)
         pins[i] = name
         let candidate = try config(pins, [name:endpoint], previewPort, 7897, "")
-        try spare.start(previewCore,candidate,previewPort,guarded:true,internalOnly:true)
+        try spare.start(switchCore,candidate,previewPort,guarded:true,internalOnly:true)
         guard let sample = try probe(candidate,[id])[id], sample.v4.country == cc
         else { throw Problem("新节点的 IPv4 国家不符") }
         return (candidate,sample)
@@ -214,7 +217,7 @@ extension Session {
                   self.takeover.pending == own, self.baselineRevision == startRev,
                   let original = self.nodes[name], try Binding(name,original) == binding
                 else { throw Problem("复核不一致或入口已关闭") }
-                try checkEnvironment(previewCore, verifySignature: false, owned: own, allowLocalOnly: !own)
+                try checkEnvironment(switchCore, verifySignature: false, owned: own, allowLocalOnly: !own, store: switchStore, routesProvider: switchRoutes)
                 if changingCountry { try self.requireClosed(i) }
                 var next = self.profile
                 let baselineChanged = (next.expected[id] != sample)
@@ -313,7 +316,10 @@ extension Session {
     let owned = takeover.pending
     let stamp = epoch
     let id = groups[i]
-    try verifyCore(previewCore)
+    let testCore = effectiveCorePath
+    let testStore = activeProxyStore
+    let testRoutes = currentRoutes
+    try verifyCore(testCore)
     testingCountry = true
     for key in items { trials[key] = nil }
     DispatchQueue.global(qos:.utility).async { [weak self] in
@@ -331,12 +337,12 @@ extension Session {
         do {
           if useTunnel {
             guard let view = try? Observation.sample(), view.guarded, view.seal == tester.observation?.seal else { return }
-          } else { try checkEnvironment(previewCore,verifySignature:false,owned:owned) }
+          } else { try checkEnvironment(testCore,verifySignature:false,owned:owned,store:testStore,routesProvider:testRoutes) }
           tester.profile.pins[i] = binding
           let candidate = try tester.candidatePlan(prepare:useTunnel)
           let spare = Engine()
           defer { spare.stop() }
-          try spare.start(previewCore,candidate,previewPort,guarded:true,internalOnly:true)
+          try spare.start(testCore,candidate,previewPort,guarded:true,internalOnly:true)
           let start = ContinuousClock.now
           guard let a = try probe(candidate,[id])[id] else { throw Problem("无结果") }
           let time = start.duration(to:.now).components

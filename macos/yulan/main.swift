@@ -37,7 +37,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     let tray = NSMenu()
     for (t, s) in [
       ("打开稳定器", #selector(show)),
-      ("隐藏窗口", #selector(hideWindow)),
+      ("隐藏窗口（后台运行）", #selector(hideWindow)),
+      ("检查更新", #selector(openUpdateFromMenu)),
       ("停止代理 / 恢复原网络", #selector(halt)),
       ("恢复上一份配置", #selector(restore)),
       ("退出", #selector(quit)),
@@ -71,7 +72,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     web.uiDelegate = self
     window.delegate = self
     window.isReleasedWhenClosed = false
-    window.title = "IP 出口稳定器 · macOS " + MacUpdate.current
+    window.title = RuntimeEnv.isCandidate ? "IP出口稳定器（候选隔离）" : "IP出口稳定器"
     window.contentView = web
     window.center()
     if snapshot && CommandLine.arguments.contains("--show-routing") {
@@ -138,14 +139,23 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       session.reason = "模拟环境 · 仅供界面验收"
     }
     if !snapshot {
-      session.scanSources()
-      session.scanUpstreams()
-      session.savedOnce = session.claimSavedOnce()
-      session.scanDomestic(approvedOnly:true)
-      if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
-        session.beginJapanOnce()
+      // B01: Candidate mode NEVER scans production third-party apps/ports or claims production one-shot tickets.
+      if !RuntimeEnv.isCandidate {
+        session.scanSources()
+        session.scanUpstreams()
+        session.savedOnce = session.claimSavedOnce()
+        session.scanDomestic(approvedOnly: true)
+        if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
+          session.beginJapanOnce()
+        }
+      } else {
+        session.reloadMergedSources()
+        session.scanUpstreams()
       }
       if session.takeover.pending { session.log("警告 · 上次接管未结束，请核查并恢复原网络") }
+      // Section 3.1 & 3.2: Wire background GitHub auto-update coordinator (default ON, 60s startup delay, 6h interval).
+      configureAutoUpdater()
+      session.autoUpdater.start()
     }
     if !snapshot && !CommandLine.arguments.contains("--background") { show() }
     web.loadHTMLString(
@@ -158,6 +168,67 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     NSApp.activate(ignoringOtherApps: true)
   }
   @objc func hideWindow() { window.orderOut(nil) }
+  @objc func openUpdateFromMenu() {
+    show()
+    web.evaluateJavaScript("openUpdateModal()")
+  }
+  func configureAutoUpdater() {
+    let upd = session.autoUpdater
+    upd.getEnabled = { [weak self] in self?.session.profile.autoUpdateEnabled ?? true }
+    upd.getMode = { [weak self] in
+      AutoUpdateMode(rawValue: self?.session.profile.autoUpdateMode ?? "") ?? .autoInstall
+    }
+    upd.getSkippedVersion = { [weak self] in self?.session.profile.skippedUpdateVersion }
+    upd.getLastCheckAt = { [weak self] in self?.session.profile.lastUpdateCheckAt }
+    upd.getStateDir = { [weak self] in self?.session.directory ?? RuntimeEnv.dataDirectoryURL }
+    upd.resolveContext = { [weak self] in
+      guard let self else { throw Problem("会话已释放") }
+      return try self.session.buildUpdateTransportContext()
+    }
+    upd.validateContext = { [weak self] ctx in
+      guard let self else { throw Problem("会话已释放") }
+      var failure: Error?
+      if Thread.isMainThread {
+        do { try self.session.validateUpdateTransport(ctx) } catch { failure = error }
+      } else {
+        DispatchQueue.main.sync {
+          do { try self.session.validateUpdateTransport(ctx) } catch { failure = error }
+        }
+      }
+      if let failure { throw failure }
+    }
+    upd.onRegisterCancelToken = { [weak self] token in
+      guard let self else { return }
+      if Thread.isMainThread {
+        self.session.activeUpdateCancel = token
+      } else {
+        DispatchQueue.main.async { self.session.activeUpdateCancel = token }
+      }
+    }
+    upd.onPersistCheckStatus = { [weak self] ts, text, version in
+      guard let self else { return }
+      var next = self.session.profile
+      next.lastUpdateCheckAt = ts
+      next.lastUpdateCheckResult = text
+      if let version { next.lastUpdateCheckVersion = version }
+      try? self.session.persist(next)
+      self.session.changed?()
+    }
+    upd.onPendingRecordUpdated = { [weak self] rec in
+      guard let self else { return }
+      self.session.pendingUpdate = rec
+      self.updatePhase = rec.launchAgentUpdated ? .switchPending : .staged
+      self.session.audit.record(
+        source: .update, action: .updateAutoDownload,
+        fromState: self.session.auditState, toState: .pendingSwitch)
+      self.session.log("新版 v\(rec.version) 已静默下载并并行安装，下次重启自动切换")
+    }
+    upd.onPhaseChanged = { [weak self] ph, _ in
+      guard let self else { return }
+      self.updatePhase = ph
+      self.session.changed?()
+    }
+  }
   @objc func halt() { session.japanDeadline = nil; session.releaseNetwork(source: .menu) }
   @objc func quit() { NSApp.terminate(nil) }
   @objc func restore() {
@@ -234,12 +305,75 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       if !["/api/status", "/api/processes"].contains(endpoint?.path ?? "") {
         session.japanDeadline = nil
       }
+      let refreshingSavedOnline: Subscription? = {
+        guard endpoint?.path == "/api/sources/refresh" else { return nil }
+        let bodyDict = payload["body"] as? [String: String] ?? [:]
+        let targetID = bodyDict["id"] ?? endpoint?.queryItems?.first(where: { $0.name == "id" })?.value ?? session.sourceIDs[i]
+        return session.sources.first { $0.id == targetID && $0.isSavedVault && $0.kind == "https_online" }
+      }()
       let refreshing =
-        endpoint?.path == "/api/sources/refresh" && session.sourceURLs[i]?.scheme == "https"
+        (endpoint?.path == "/api/sources/refresh" && (session.sourceURLs[i]?.scheme == "https" || refreshingSavedOnline != nil))
       let release = endpoint?.path == "/api/update/check"
+      if endpoint?.path == "/api/update/restart-now" {
+        guard !snapshot else { throw Problem("只读预览") }
+        guard !downloading, !session.installing else { throw Problem("请等待当前网络操作完成") }
+        let (rec, appURL) = try MacUpdate.markActivating(in: session.directory)
+        if session.takeover.pending || session.plan != nil {
+          session.releaseNetwork(source: .update)
+          if session.takeover.pending {
+            // Restore failed — do NOT restart blindly while system proxy is unrecovered!
+            try? MacUpdate.savePending(PendingUpdateRecord(
+              txID: rec.txID, phase: rec.launchAgentUpdated ? UpdatePhase.switchPending.rawValue : UpdatePhase.staged.rawValue,
+              version: rec.version, build: rec.build, appPath: rec.appPath, installParent: rec.installParent,
+              bundleID: rec.bundleID, previousVersion: rec.previousVersion, previousAppPath: rec.previousAppPath,
+              previousLaunchAgentLabel: rec.previousLaunchAgentLabel, previousProgramArguments: rec.previousProgramArguments,
+              previousPlistSHA256: rec.previousPlistSHA256, previousPlistBase64: rec.previousPlistBase64,
+              expectedNewPlistBase64: rec.expectedNewPlistBase64, newPlistSHA256: rec.newPlistSHA256,
+              launchAgentUpdated: rec.launchAgentUpdated, installedAt: rec.installedAt,
+              lastError: "原网络未确认恢复，已暂停自动重启", stagedInstallDigest: rec.stagedInstallDigest,
+              stagedCDHash: rec.stagedCDHash, activationAttempts: 0), in: session.directory)
+            throw Problem("原网络尚未确认恢复，已暂停立即重启，请先恢复原网络")
+          }
+        }
+        try AutoUpdateCoordinator.spawnDetachedHandoffLauncher(waitForPID: getpid(), newAppURL: appURL)
+        replyHandler(["ok": true, "restarting": true, "version": rec.version], nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180)) {
+          NSApp.terminate(nil)
+        }
+        return
+      }
+      if endpoint?.path == "/api/update/install-cached" {
+        guard !snapshot else { throw Problem("只读预览") }
+        guard !downloading, !session.switching, !session.starting else {
+          throw Problem("请等待当前网络操作完成")
+        }
+        guard let ver = session.autoUpdater.downloadedVersion,
+          let path = session.autoUpdater.downloadedArchivePath,
+          let item = session.autoUpdater.offered, item.version == ver,
+          let archive = try? Data(contentsOf: path)
+        else { throw Problem("没有已下载校验完成的缓存安装包，请先检查更新") }
+        let parent = RuntimeEnv.isCandidate
+          ? RuntimeEnv.candidateInstallParent
+          : try Resident.installDirectory(Bundle.main.bundleURL.deletingLastPathComponent())
+        let record = try item.unpack(archive, in: parent, stateDir: session.directory)
+        session.pendingUpdate = record
+        updatePhase = record.launchAgentUpdated ? .switchPending : .staged
+        session.autoUpdater.clearNotification()
+        session.log("已从本地校验缓存并行安装新版 v\(record.version)，下次重启自动切换")
+        replyHandler([
+          "ok": true, "installed": true, "version": record.version,
+          "phase": updatePhase.rawValue, "launch_agent_updated": record.launchAgentUpdated,
+          "pending_update": [
+            "version": record.version, "phase": record.phase,
+            "previous_version": record.previousVersion,
+            "launch_agent_updated": record.launchAgentUpdated,
+          ] as Node,
+        ], nil)
+        return
+      }
       if endpoint?.path == "/api/update/status" {
         let pending = session.pendingUpdate.flatMap { p -> Node? in
-          guard p.needsSwitch || p.isInterrupted || p.phase == UpdatePhase.rollbackFailed.rawValue else { return nil }
+          guard p.needsSwitch || p.isActivating || p.isInterrupted || p.phase == UpdatePhase.rollbackFailed.rawValue else { return nil }
           return [
             "version": p.version, "build": p.build, "phase": p.phase,
             "previous_version": p.previousVersion,
@@ -253,10 +387,12 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         replyHandler([
           "ok": true,
           "phase": session.pendingCorruptMessage != nil ? "corrupt" : (pending != nil ? (pending?["phase"] ?? updatePhase.rawValue) : updatePhase.rawValue),
-          "downloading": downloading,
-          "has_offer": offered != nil,
-          "offer_version": (offered?.version ?? "") as String,
-          "offer_prerelease": (offered?.prerelease ?? false) as Bool,
+          "downloading": downloading || session.autoUpdater.inFlight,
+          "has_offer": offered != nil || session.autoUpdater.offered != nil,
+          "offer_version": ((offered ?? session.autoUpdater.offered)?.version ?? "") as String,
+          "offer_prerelease": ((offered ?? session.autoUpdater.offered)?.prerelease ?? false) as Bool,
+          "downloaded_version": (session.autoUpdater.downloadedVersion ?? "") as String,
+          "skipped_version": (session.profile.skippedUpdateVersion ?? "") as String,
           "proxy_label": pLabel,
           "proxy_scheme": pScheme,
           "pending_corrupt": session.pendingCorruptMessage != nil,
@@ -381,6 +517,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
                 self.offered = isAvail ? found : nil
                 self.offeredContext = isAvail ? ctx : nil
                 self.updatePhase = isAvail ? .available : .idle
+                var nextProf = self.session.profile
+                nextProf.lastUpdateCheckAt = Int(Date().timeIntervalSince1970)
+                nextProf.lastUpdateCheckVersion = found.version
+                nextProf.lastUpdateCheckResult = isAvail ? "发现新版本 v\(found.version)" : "已是最新版本（v\(MacUpdate.current)）"
+                try? self.session.persist(nextProf)
                 self.session.audit.record(
                   source: .update, action: .updateCheck,
                   fromState: self.session.auditState, toState: self.session.auditState)
@@ -459,11 +600,27 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       if !snapshot && (refreshing || endpoint?.path == "/api/online") {
         guard !downloading, session.plan == nil else { throw Problem("请等待操作完成或停止本地入口") }
         let ctx = try session.buildUpdateTransportContext()
-        let remote = refreshing ? session.sourceURLs[i] : try Online.prompt()
+        let bodyDict = payload["body"] as? [String: String] ?? [:]
+        let remote: URL?
+        let savedOnlineID: String?
+        if let savedSub = refreshingSavedOnline {
+          remote = try session.vault.readOnlineURL(id: savedSub.id)
+          savedOnlineID = savedSub.id
+        } else if refreshing {
+          remote = session.sourceURLs[i]
+          savedOnlineID = nil
+        } else if let rawURL = bodyDict["url"], !rawURL.isEmpty {
+          remote = try Online.validate(rawURL)
+          savedOnlineID = nil
+        } else {
+          remote = try Online.prompt()
+          savedOnlineID = nil
+        }
         guard let source = remote else {
           replyHandler(["ok": true], nil)
           return
         }
+        let customTitle = (bodyDict["title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cancelToken = UpdateCancellationToken()
         session.activeUpdateCancel?.cancel("已发起新的订阅读取")
         session.activeUpdateCancel = cancelToken
@@ -493,11 +650,38 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
             }
             self.downloading = false
             do {
-              try self.session.applyCatalog(result.get(), i, source)
+              let imported = try result.get()
+              if let existingID = savedOnlineID {
+                let updated = try self.session.vault.recordRefreshSuccess(id: existingID, importedNodes: imported)
+                self.session.reloadMergedSources()
+                if self.session.sourceIDs[i] == existingID {
+                  self.session.load(updated.asSubscription(fallbackDir: self.session.directory), i)
+                }
+                self.session.log("已刷新在线订阅「\(updated.meta.title)」（\(updated.nodes.count) 个节点），已固定节点未更改")
+              } else {
+                // Save HTTPS subscription URL ONLY to macOS Keychain + cache validated nodes in vault!
+                let title = customTitle.isEmpty ? (source.host ?? "HTTPS 在线订阅") : customTitle
+                let savedRec = try self.session.vault.addOnlineHTTPS(
+                  title: title, vendor: "HTTPS 在线订阅", url: source, importedNodes: imported)
+                let sub = savedRec.asSubscription(fallbackDir: self.session.directory)
+                var next = self.session.profile
+                var refs = next.sources ?? [:]
+                refs[String(i)] = sub.id
+                next.sources = refs
+                try self.session.persist(next)
+                self.session.reloadMergedSources()
+                self.session.load(sub, i)
+                self.session.log("已通过钥匙串安全保存在线订阅「\(sub.title)」（\(sub.nodes.count) 个节点），重启后自动恢复")
+              }
               replyHandler(["ok": true], nil)
             } catch {
+              let msg = (error as? Problem)?.errorDescription ?? "无法完成验证，已保留现有配置"
+              if let existingID = savedOnlineID {
+                try? self.session.vault.recordRefreshFailure(id: existingID, message: msg)
+                self.session.reloadMergedSources()
+              }
               replyHandler(
-                ["ok": false, "error": (error as? Problem)?.errorDescription ?? "无法完成验证，保留现有配置"],
+                ["ok": false, "error": msg],
                 nil)
             }
           }
@@ -525,6 +709,11 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         }
         print("PASS background warnings leave the window hidden")
         self.web.callAsyncJavaScript(Self.interaction, arguments: [
+          "exampleFirstLaunch": CommandLine.arguments.contains("--example-first-launch"),
+          "exampleMultiSubs": CommandLine.arguments.contains("--example-multi-subs"),
+          "exampleReconnecting": CommandLine.arguments.contains("--example-reconnecting"),
+          "exampleReconnectFailed": CommandLine.arguments.contains("--example-reconnect-failed"),
+          "exampleUpdateSettings": CommandLine.arguments.contains("--example-update-settings"),
           "exampleClash":CommandLine.arguments.contains("--example-clash"),
           "exampleActive":CommandLine.arguments.contains("--example-active"),
           "exampleDark":CommandLine.arguments.contains("--example-dark"),
@@ -542,7 +731,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           do {
             guard try outcome.get() as? Bool == true else { exit(3) }
             let skipPersistCheck = CommandLine.arguments.contains(where: {
-              ["--example-port", "--example-port-multi", "--example-update-check",
+              ["--example-first-launch", "--example-multi-subs", "--example-reconnecting",
+               "--example-reconnect-failed", "--example-update-settings",
+               "--example-port", "--example-port-multi", "--example-update-check",
                "--example-update-download", "--example-update-ok", "--example-update-err",
                "--example-update-rollback", "--example-recovery"].contains($0)
             })
@@ -589,6 +780,87 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(cards0.length===3,'must have exactly 3 cards');
     assert(!cards0.some(c=>c.textContent.includes('夸克')),'browser card must not mention quark');
     assert(!cards0.some(c=>c.textContent.includes('其他应用')),'no other-apps card');
+    if(exampleFirstLaunch){
+      const origReq=request;
+      request=async(url,opts={})=>{
+        const r=await origReq(url,opts);
+        if(url!=='/api/status')return r;
+        const d=await r.json();
+        Object.assign(d,{active:false,owned:false,paused:true,sources_loaded:[false,false],counts:[0,0],countries:[],subscriptions:[],
+          controller:{kind:'direct',label:'未开启代理 · 直连本机网络',port:0,detail:'请导入订阅或切换上游端口模式',external_conflict:false},
+          reason:'欢迎使用 IP出口稳定器 · 请导入订阅或选择上游端口'});
+        d.route_lines.forEach(l=>Object.assign(l,{preset:false,country:'',node:'',options:[],measured_country:''}));
+        return {ok:true,json:async()=>d};
+      };
+      await refresh();
+      return true;
+    }
+    if(exampleMultiSubs){
+      const origReq=request;
+      request=async(url,opts={})=>{
+        const r=await origReq(url,opts);
+        if(url!=='/api/status')return r;
+        const d=await r.json();
+        d.subscriptions=[
+          {id:'sub_qianmo_01',vendor:'阡陌星云',title:'阡陌主力订阅',active:true,count:36,quota_text:'已用 14.0 GB / 100.0 GB (14%)',expire_text:'到期 2027-01-13',quota_exhausted:false,saved_vault:true,kind:'local_file',masked_hint:'qianmo_main.yaml',last_refresh_error:''},
+          {id:'sub_verge_02',vendor:'Clash Verge Rev',title:'Verge 东京专线',active:false,count:28,quota_text:'已用 8.5 GB / 200.0 GB (4%)',expire_text:'到期 2027-06-30',quota_exhausted:false,saved_vault:true,kind:'local_file',masked_hint:'verge_jp.yaml',last_refresh_error:''},
+          {id:'sub_https_03',vendor:'HTTPS 在线订阅',title:'云端加密订阅（钥匙串）',active:false,count:42,quota_text:'',expire_text:'',quota_exhausted:false,saved_vault:true,kind:'https_online',masked_hint:'https://sub.example.invalid/***',last_refresh_error:''},
+        ];
+        d.source_ids=['sub_qianmo_01','sub_https_03'];
+        return {ok:true,json:async()=>d};
+      };
+      await refresh();
+      openSourceModal();
+      await wait(120);
+      return true;
+    }
+    if(exampleReconnecting||exampleReconnectFailed){
+      const origReq=request;
+      request=async(url,opts={})=>{
+        const r=await origReq(url,opts);
+        if(url!=='/api/status')return r;
+        const d=await r.json();
+        Object.assign(d,{
+          active:false,owned:false,paused:true,
+          auto_reconnect_pending:exampleReconnecting,
+          auto_reconnect_attempt:exampleReconnecting?2:3,
+          auto_reconnect_phase:exampleReconnecting?'waiting_retry':'exhausted',
+          auto_reconnect_exhausted:exampleReconnectFailed,
+          auto_reconnect_can_retry:true,
+          auto_reconnect_reason:exampleReconnecting
+            ?'正在自动重连原固定线路（系统睡眠唤醒 · 第 2/3 次，8 秒后尝试）'
+            :'自动重连失败（已尝试 3/3 次：原节点暂不可达），请检查原节点后点击「重试原线路」',
+          reason:exampleReconnecting
+            ?'正在自动重连原固定线路（第 2/3 次，8 秒后尝试）'
+            :'警告 · 自动重连已达 3 次上限，请点击「重试原线路」',
+          controller:{kind:'direct',label:'等待原固定线路恢复',port:0,detail:'严禁自动切换国家、节点或回落直连',external_conflict:false}
+        });
+        return {ok:true,json:async()=>d};
+      };
+      await refresh();
+      return true;
+    }
+    if(exampleUpdateSettings){
+      const origReq=request;
+      request=async(url,opts={})=>{
+        const r=await origReq(url,opts);
+        if(url!=='/api/status')return r;
+        const d=await r.json();
+        Object.assign(d.settings,{
+          auto_update_enabled:true,
+          auto_update_mode:'auto_install',
+          skipped_update_version:'',
+          last_update_check_at:1797831600,
+          last_update_check_result:'已是最新版本（v1.10.6）',
+          last_update_check_version:'1.10.6'
+        });
+        return {ok:true,json:async()=>d};
+      };
+      await refresh();
+      openSettingsModal();
+      await wait(120);
+      return true;
+    }
     if(exampleRecovery){
       const origReq=request;
       request=async(url,opts={})=>{
@@ -617,16 +889,16 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
             return {ok:false,json:async()=>({ok:false,phase:'failed',error:'代理端口 :7890 监听进程已更换，已中止操作（未回退直连）',proxy_label:'阡陌星云 :7890',proxy_scheme:'HTTP',can_retry:true,needs_recheck:true})};
           }
           if(exampleUpdateRollback){
-            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.6-preview.5',version:'1.10.6-preview.5',signed:true,available:false,prerelease:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6-preview.5',phase:'rollbackFailed',previous_version:latestStatus?.version||'1.10.6-preview.5',launch_agent_updated:true,last_error:'检测到守护配置已被外部修改，拒绝覆盖'}})}
+            return {ok:true,json:async()=>({ok:true,phase:'rollbackFailed',tag:'1.10.7',version:'1.10.7',signed:true,available:false,prerelease:false,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.7',phase:'rollbackFailed',previous_version:latestStatus?.version||'1.10.6',launch_agent_updated:true,last_error:'检测到守护配置已被外部修改，拒绝覆盖'}})}
           }
-          return {ok:true,json:async()=>({ok:true,phase:'available',tag:'1.10.6',version:'1.10.6',signed:true,available:true,prerelease:false,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:null})};
+          return {ok:true,json:async()=>({ok:true,phase:'available',tag:'1.10.7',version:'1.10.7',signed:true,available:true,prerelease:false,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:null})};
         }
         if(url==='/api/update/install'){
           installCalls++;
           if(exampleUpdateDownload){
             await wait(10000);
           }
-          return {ok:true,json:async()=>({ok:true,phase:'switchPending',installed:true,version:'1.10.6',launch_agent_updated:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.6',phase:'switchPending',previous_version:latestStatus?.version||'1.10.6-preview.5',launch_agent_updated:true}})};
+          return {ok:true,json:async()=>({ok:true,phase:'switchPending',installed:true,version:'1.10.7',launch_agent_updated:true,proxy_label:'浏览器保护线路（内部通道）',proxy_scheme:'HTTP',pending_update:{version:'1.10.7',phase:'switchPending',previous_version:latestStatus?.version||'1.10.6',launch_agent_updated:true}})};
         }
         if(url==='/api/update/rollback'){
           return {ok:true,json:async()=>({ok:true})};
@@ -637,7 +909,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       await wait(120);
       assert(document.getElementById('updateModal').classList.contains('open'),'update modal open');
       if(exampleUpdateCheck){
-        assert(document.getElementById('updateBody').textContent.includes('1.10.6'),'update available shown');
+        assert(document.getElementById('updateBody').textContent.includes('1.10.7'),'update available shown');
         return true;
       }
       if(exampleUpdateDownload){
@@ -933,7 +1205,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     """
   func capture() {
     self.web.evaluateJavaScript(
-      "document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();}); [document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length, document.getElementById('routesGrid').getBoundingClientRect().top, document.getElementById('routesGrid').getBoundingClientRect().bottom]"
+      "document.getElementById('toast')?.classList.remove('show'); document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();}); [document.querySelectorAll('.route-card').length,document.querySelectorAll('#rulesBody tr').length,document.getElementById('statusText').textContent, document.querySelectorAll('.card-country-sel').length,document.querySelectorAll('.card-node-sel')[0]?.options.length, getComputedStyle(document.getElementById('channelRow2')).display,document.getElementById('chkDualVpn').checked,document.getElementById('quickSubSel').options.length, document.getElementById('routesGrid').getBoundingClientRect().top, document.getElementById('routesGrid').getBoundingClientRect().bottom]"
     ) { result, error in
       print(result ?? "UI error")
       let config = WKSnapshotConfiguration()
@@ -950,6 +1222,65 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         NSApp.terminate(nil)
       }
     }
+  }
+}
+// B01: Verify candidate isolation BEFORE ANY CLI entrypoint or GUI startup!
+if CommandLine.arguments.contains("--verify-candidate-isolation") {
+  do {
+    guard RuntimeEnv.isCandidate else {
+      throw Problem("当前产物不是 candidate 隔离构建模式")
+    }
+    try RuntimeEnv.validateCandidateIsolation()
+    guard !RuntimeEnv.isProductionPath(RuntimeEnv.dataDirectoryURL),
+      !RuntimeEnv.isProductionPath(Resident.target),
+      !RuntimeEnv.isProductionPath(RuntimeEnv.candidateInstallParent),
+      RuntimeEnv.defaultSystemProxyStore is SimulatedSystemProxyStore,
+      Subscription.scan().isEmpty,
+      LocalSource.discover().isEmpty,
+      UpstreamDiscovery.discover().isEmpty,
+      !RuntimeEnv.allowSystemProxyWrite,
+      !RuntimeEnv.allowLaunchAgentMutation,
+      !RuntimeEnv.allowProductionSources
+    else {
+      throw Problem("候选隔离边界断言未通过")
+    }
+    // Verify LaunchAgent, LiveSystemProxyStore, Observation, and LegacyRestore ALL hard-fail in candidate mode.
+    var regBlocked = false
+    do { try Resident.register(Bundle.main.bundleURL) } catch { regBlocked = true }
+    guard regBlocked else { throw Problem("候选模式未拦截 LaunchAgent 注册") }
+    var disBlocked = false
+    do { try Resident.disable() } catch { disBlocked = true }
+    guard disBlocked else { throw Problem("候选模式未拦截 LaunchAgent 禁用") }
+    var liveBlocked = false
+    do { try LiveSystemProxyStore().apply(updates: [:]) } catch { liveBlocked = true }
+    guard liveBlocked else { throw Problem("候选模式未拦截真实系统代理写入") }
+    var obsBlocked = false
+    do { _ = try Observation.sample() } catch { obsBlocked = true }
+    guard obsBlocked else { throw Problem("候选模式未拦截外部 Clash 控制接口") }
+    var legacyBlocked = false
+    do { try Takeover(receipt: RuntimeEnv.dataDirectoryURL.appendingPathComponent("handoff.json")).restoreLegacyReceipt(userAuthorized: true) } catch { legacyBlocked = true }
+    guard legacyBlocked else { throw Problem("候选模式未拦截历史收据恢复") }
+    print("PASS candidate isolation verified: bundle=\(RuntimeEnv.bundleID) port=\(RuntimeEnv.listenPort) data=\(RuntimeEnv.dataDirectoryURL.lastPathComponent)")
+    exit(0)
+  } catch {
+    fputs("FAIL \(error.localizedDescription)\n", stderr)
+    exit(78)
+  }
+}
+if RuntimeEnv.isCandidate && !snapshot {
+  do {
+    try RuntimeEnv.validateCandidateIsolation()
+  } catch {
+    fputs("FAIL candidate isolation rejected startup: \(error.localizedDescription)\n", stderr)
+    exit(78)
+  }
+  let forbiddenProdCLI = [
+    "--check-pins", "--check-saved-pins", "--check-apps", "--check-sources",
+    "--register-login", "--enroll", "--routes", "--audit",
+  ]
+  if forbiddenProdCLI.contains(where: CommandLine.arguments.contains) {
+    fputs("FAIL candidate isolation blocks production CLI flags\n", stderr)
+    exit(78)
   }
 }
 // Diagnostic path uses only a closed loopback relay. No system settings, no handoff.
@@ -1123,17 +1454,18 @@ if CommandLine.arguments.contains("--routes") {
 }
 if CommandLine.arguments.contains("--check-release") {
   do {
-    let allowPre = CommandLine.arguments.contains("--allow-preview") || (MacUpdate.isPreviewBuild && !CommandLine.arguments.contains("--stable-only"))
-    let proxy = try Online.resolveProxy()
-    guard proxy.owner.isTrustworthyForAutoRollback else {
-      print("代理属主不可核实，已拒绝高安全更新检查")
-      exit(1)
+    // B07: CLI update check shares the EXACT SAME Session.buildUpdateTransportContext() security policy as GUI & auto-updater!
+    let cliSession = Session(observe: false)
+    if fm.fileExists(atPath: cliSession.file.path), let loaded = try? cliSession.decode(cliSession.file) {
+      cliSession.profile = loaded
     }
-    let release = try MacUpdate.latest(proxy: proxy, allowPreviewChannel: allowPre)
-    print("macOS arm64", release.version, "available", release.isAvailable(allowPreviewChannel: allowPre), "signed", release.signed, "preview_channel", allowPre, "proxy", proxy.scheme)
+    let ctx = try cliSession.buildUpdateTransportContext()
+    let allowPre = CommandLine.arguments.contains("--allow-preview") || (MacUpdate.isPreviewBuild && !CommandLine.arguments.contains("--stable-only"))
+    let release = try MacUpdate.latest(proxy: ctx.proxy, internalAuthPassword: ctx.internalAuthPassword, allowPreviewChannel: allowPre)
+    print("macOS arm64", release.version, "available", release.isAvailable(allowPreviewChannel: allowPre), "signed", release.signed, "preview_channel", allowPre, "proxy", ctx.proxy.scheme)
     exit(0)
   } catch {
-    print("官方版本不可用")
+    print((error as? Problem)?.errorDescription ?? "官方版本不可用")
     exit(1)
   }
 }
@@ -1151,50 +1483,24 @@ if CommandLine.arguments.contains("--audit") {
     exit(1)
   }
 }
-if CommandLine.arguments.contains("--verify-candidate-isolation") {
-  do {
-    guard RuntimeEnv.isCandidate else {
-      throw Problem("当前产物不是 candidate 隔离构建模式")
-    }
-    try RuntimeEnv.validateCandidateIsolation()
-    guard !RuntimeEnv.isProductionPath(RuntimeEnv.dataDirectoryURL),
-      !RuntimeEnv.isProductionPath(Resident.target),
-      !RuntimeEnv.isProductionPath(RuntimeEnv.candidateInstallParent),
-      RuntimeEnv.defaultSystemProxyStore is SimulatedSystemProxyStore,
-      Subscription.scan().isEmpty,
-      LocalSource.discover().isEmpty,
-      !RuntimeEnv.allowSystemProxyWrite,
-      !RuntimeEnv.allowLaunchAgentMutation,
-      !RuntimeEnv.allowProductionSources
-    else {
-      throw Problem("候选隔离边界断言未通过")
-    }
-    // Verify LaunchAgent register/disable and LiveSystemProxyStore hard-fail in candidate mode.
-    var regBlocked = false
-    do { try Resident.register(Bundle.main.bundleURL) } catch { regBlocked = true }
-    guard regBlocked else { throw Problem("候选模式未拦截 LaunchAgent 注册") }
-    var disBlocked = false
-    do { try Resident.disable() } catch { disBlocked = true }
-    guard disBlocked else { throw Problem("候选模式未拦截 LaunchAgent 禁用") }
-    var liveBlocked = false
-    do { try LiveSystemProxyStore().apply(updates: [:]) } catch { liveBlocked = true }
-    guard liveBlocked else { throw Problem("候选模式未拦截真实系统代理写入") }
-    print("PASS candidate isolation verified: bundle=\(RuntimeEnv.bundleID) port=\(RuntimeEnv.listenPort) data=\(RuntimeEnv.dataDirectoryURL.lastPathComponent)")
-    exit(0)
-  } catch {
-    fputs("FAIL \(error.localizedDescription)\n", stderr)
-    exit(78)
-  }
-}
-if RuntimeEnv.isCandidate && !snapshot {
-  do {
-    try RuntimeEnv.validateCandidateIsolation()
-  } catch {
-    fputs("FAIL candidate isolation rejected startup: \(error.localizedDescription)\n", stderr)
-    exit(78)
-  }
-}
+var candidateInstanceLockFD: Int32 = -1
 if !snapshot {
+  // Section 3.2: Automatic switch to verified pending update on next normal restart (with max-1 activation guard)!
+  if !CommandLine.arguments.contains("--no-auto-switch"),
+    case .loaded(let pending) = MacUpdate.loadPendingState(in: RuntimeEnv.dataDirectoryURL),
+    pending.needsSwitch,
+    (pending.activationAttempts ?? 0) < 1,
+    (pending.version != MacUpdate.current || pending.build != MacUpdate.currentBuild),
+    URL(fileURLWithPath: pending.appPath).resolvingSymlinksInPath().path != Bundle.main.bundleURL.resolvingSymlinksInPath().path
+  {
+    if let (_, newAppURL) = try? MacUpdate.markActivating(in: RuntimeEnv.dataDirectoryURL) {
+      if (try? AutoUpdateCoordinator.spawnDetachedHandoffLauncher(
+        waitForPID: getpid(), newAppURL: newAppURL, extraArgs: Array(CommandLine.arguments.dropFirst()))) != nil
+      {
+        exit(0)
+      }
+    }
+  }
   let other = NSRunningApplication.runningApplications(
     withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
   ).first { $0.processIdentifier != getpid() && !$0.isTerminated }
@@ -1206,15 +1512,25 @@ if !snapshot {
     exit(75)
   }
   if RuntimeEnv.isCandidate {
+    // B01: Instance lock failure MUST immediately exit (never silently continue if open() returns -1!).
     let lockDir = RuntimeEnv.dataDirectoryURL
-    try? fm.createDirectory(at: lockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let lockPath = lockDir.appendingPathComponent(".instance.lock").path
-    let fd = open(lockPath, O_WRONLY | O_CREAT | O_NOFOLLOW, 0o600)
-    if fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0 {
-      close(fd)
-      fputs("候选实例已在运行\n", stderr)
+    do {
+      try fm.createDirectory(at: lockDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    } catch {
+      fputs("候选隔离锁目录创建失败\n", stderr)
       exit(75)
     }
+    let lockPath = lockDir.appendingPathComponent(".instance.lock").path
+    let fd = open(lockPath, O_WRONLY | O_CREAT | O_NOFOLLOW, 0o600)
+    var lst = stat()
+    guard fd >= 0, fstat(fd, &lst) == 0, (lst.st_mode & S_IFMT) == S_IFREG, lst.st_uid == getuid(),
+      flock(fd, LOCK_EX | LOCK_NB) == 0
+    else {
+      if fd >= 0 { close(fd) }
+      fputs("候选实例锁获取失败或已有候选实例运行中\n", stderr)
+      exit(75)
+    }
+    candidateInstanceLockFD = fd
   }
 }
 let app = NSApplication.shared

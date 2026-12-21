@@ -409,6 +409,9 @@ extension ProxySystemStore {
 
 final class LiveSystemProxyStore: ProxySystemStore {
   func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)] {
+    if RuntimeEnv.isCandidate || !RuntimeEnv.allowSystemProxyWrite {
+      throw Problem("候选隔离模式禁止读取真实系统网络服务")
+    }
     guard let prefs = SCPreferencesCreate(nil, "IP Exit Stabilizer" as CFString, nil),
       let set = SCNetworkSetCopyCurrent(prefs),
       let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
@@ -427,6 +430,7 @@ final class LiveSystemProxyStore: ProxySystemStore {
   }
 
   func readService(id: String) -> Node? {
+    if RuntimeEnv.isCandidate || !RuntimeEnv.allowSystemProxyWrite { return nil }
     guard let prefs = SCPreferencesCreate(nil, "IP Exit Stabilizer" as CFString, nil),
       let set = SCNetworkSetCopyCurrent(prefs),
       let services = SCNetworkSetCopyServices(set) as? [SCNetworkService]
@@ -439,7 +443,8 @@ final class LiveSystemProxyStore: ProxySystemStore {
   }
 
   func dynamicProxy() -> Node? {
-    SCDynamicStoreCopyProxies(nil) as? Node
+    if RuntimeEnv.isCandidate || !RuntimeEnv.allowSystemProxyWrite { return nil }
+    return SCDynamicStoreCopyProxies(nil) as? Node
   }
 
   func apply(updates: [String: Node]) throws {
@@ -510,16 +515,30 @@ final class LiveSystemProxyStore: ProxySystemStore {
         throw Problem("系统代理服务数量不匹配，未提交")
       }
       try onPhase(.committing)
+      // B06: Final cancellation check IMMEDIATELY before committing persistent preferences.
+      if isCancelled?() == true { throw Problem("提交前操作已取消或超时，未提交系统代理") }
       guard SCPreferencesCommitChanges(prefs) else {
         throw Problem("系统代理提交失败（未提交持久配置）")
       }
       // Once Commit succeeds, persistent preferences MAY already be mutated even if Apply fails!
+      // B06: Never swallow post-commit uncertain-phase errors.
       localCommit = true
-      try? onPhase(.partialOrUncertain)
+      var uncertainErr: Error?
+      do {
+        try onPhase(.partialOrUncertain)
+      } catch {
+        uncertainErr = error
+      }
       guard SCPreferencesApplyChanges(prefs) else {
+        if let uncertainErr {
+          throw Problem("系统代理已提交但应用失败，且状态落盘异常（\(uncertainErr.localizedDescription)），已保留现场")
+        }
         throw Problem("系统代理已提交但应用失败，已保留恢复收据")
       }
       try onPhase(.applied)
+      if let uncertainErr {
+        throw Problem("系统代理已应用但提交后收据中间态记录异常（\(uncertainErr.localizedDescription)），已保留恢复收据")
+      }
     }
   }
 }
@@ -612,8 +631,8 @@ struct ProxyReceipt: Codable {
     defer { close(fd) }
     var st = stat()
     guard fstat(fd, &st) == 0 else { throw Problem("无法校验恢复收据属性") }
-    guard (st.st_mode & S_IFMT) == S_IFREG else {
-      throw Problem("恢复收据不是普通文件，已拒绝自动处理")
+    guard (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1 else {
+      throw Problem("恢复收据不是安全的普通文件（或存在硬链接），已拒绝自动处理")
     }
     guard st.st_uid == getuid() else {
       throw Problem("恢复收据归属用户不符，已拒绝自动处理")
@@ -693,11 +712,71 @@ struct ProxyReceipt: Codable {
       throw Problem("恢复收据状态更新落盘失败")
     }
     let dfd = open(dir.path, O_RDONLY | O_DIRECTORY)
-    if dfd >= 0 {
-      let dirOK = (fsync(dfd) == 0)
-      close(dfd)
-      if !dirOK { throw Problem("恢复收据目录同步失败") }
+    guard dfd >= 0 else { throw Problem("恢复收据目录无法同步") }
+    let dirOK = (fsync(dfd) == 0)
+    close(dfd)
+    guard dirOK else { throw Problem("恢复收据目录同步失败") }
+  }
+
+  // B06: Race-free receipt removal — verifies inode identity, UID, mode, nlink, bundleID, and txID via dirfd before unlinkat.
+  static func removeVerified(
+    at file: URL,
+    expectedTxID: String?,
+    expectedBundleID: String? = Bundle.main.bundleIdentifier
+  ) throws {
+    let dirURL = file.deletingLastPathComponent()
+    let rawDir = dirURL.path
+    let normalizedDir = rawDir.hasPrefix("/var/") || rawDir.hasPrefix("/tmp/") ? "/private" + rawDir : rawDir
+    let dfd = open(normalizedDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    guard dfd >= 0 else { throw Problem("无法安全打开收据目录") }
+    defer { close(dfd) }
+    let name = file.lastPathComponent
+    let fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else {
+      if errno == ENOENT { return }
+      throw Problem("收据无法安全打开或为符号链接，已拒绝删除")
     }
+    var st1 = stat()
+    var raw = Data()
+    do {
+      defer { close(fd) }
+      guard fstat(fd, &st1) == 0,
+        (st1.st_mode & S_IFMT) == S_IFREG,
+        st1.st_uid == getuid(),
+        (st1.st_mode & 0o077) == 0,
+        st1.st_nlink == 1,
+        st1.st_size > 0 && st1.st_size <= 262_144
+      else {
+        throw Problem("收据属性异常，已拒绝删除")
+      }
+      var buf = [UInt8](repeating: 0, count: 4096)
+      while raw.count <= 262_144 {
+        let n = read(fd, &buf, buf.count)
+        if n < 0 { throw Problem("读取收据失败，已拒绝删除") }
+        if n == 0 { break }
+        raw.append(contentsOf: buf.prefix(n))
+      }
+    }
+    let rec = try JSONDecoder().decode(ProxyReceipt.self, from: raw)
+    if let expectedTxID, rec.txID != expectedTxID {
+      throw Problem("收据事务标识变化，已拒绝删除他笔收据")
+    }
+    if let uid = rec.ownerUID, uid != Int(getuid()) {
+      throw Problem("收据归属用户不符，已拒绝删除")
+    }
+    if let expectedBundleID, let bid = rec.bundleID, bid != expectedBundleID {
+      throw Problem("收据应用标识不符，已拒绝删除")
+    }
+    var st2 = stat()
+    guard fstatat(dfd, name, &st2, AT_SYMLINK_NOFOLLOW) == 0,
+      st2.st_dev == st1.st_dev, st2.st_ino == st1.st_ino, st2.st_nlink == 1
+    else {
+      throw Problem("删除前收据实体已变化，已拒绝删除")
+    }
+    guard unlinkat(dfd, name, 0) == 0 else {
+      throw Problem("删除恢复收据失败")
+    }
+    _ = fsync(dfd)
   }
 
   static func touchesOurs(_ dict: Node) -> Bool {
@@ -780,16 +859,36 @@ struct ProxyReceipt: Codable {
     }
     guard count == originals.count && count > 0 else { return false }
     if checkDynamic {
-      // Dynamic store unreadable/nil or still touching ours MUST NOT be treated as restored!
+      // B06: Dynamic store unreadable/nil or still touching ours MUST NOT be treated as restored!
       guard let dyn = store.dynamicProxy() else { return false }
       if Self.owns(dyn) || Self.touchesOurs(dyn) { return false }
       if expectedPortByUserOff {
         if !Self.available(dyn) { return false }
-      } else if let expected = restoredExpectedSample, let snap = priorSnapshot, let expPort = snap.claimedPort {
-        // Accept dynamic store matching expected original port OR completely disabled (user turned OFF).
-        let dynMatchesPort = Observation.compatible(dyn, port: expPort)
+      } else if !Self.available(dyn) {
+        guard let expected = restoredExpectedSample else { return false }
         let dynMatchesExact = NSDictionary(dictionary: dyn.filter { Self.keys.contains($0.key) }).isEqual(to: expected)
-        if !(dynMatchesPort || dynMatchesExact || Self.available(dyn)) { return false }
+        let dynMatchesSchemes: Bool = {
+          if dyn["ProxyAutoConfigEnable"] as? Int == 1 || dyn["ProxyAutoDiscoveryEnable"] as? Int == 1 { return false }
+          for scheme in Self.schemes {
+            let expOn = (expected[scheme + "Enable"] as? Int) == 1
+            let dynOn = (dyn[scheme + "Enable"] as? Int) == 1
+            if expOn != dynOn { return false }
+            if expOn {
+              let expHost = (expected[scheme + "Proxy"] as? String ?? "").lowercased()
+              let dynHost = (dyn[scheme + "Proxy"] as? String ?? "").lowercased()
+              let expPort = expected[scheme + "Port"] as? Int ?? 0
+              let dynPort = dyn[scheme + "Port"] as? Int ?? 0
+              if expHost != dynHost || expPort != dynPort { return false }
+            }
+          }
+          return true
+        }()
+        let dynMatchesClaimedPort: Bool = {
+          guard let expPort = priorSnapshot?.claimedPort else { return false }
+          let anyOn = Self.schemes.contains { (dyn[$0 + "Enable"] as? Int) == 1 }
+          return anyOn && Observation.compatible(dyn, port: expPort)
+        }()
+        if !(dynMatchesExact || dynMatchesSchemes || dynMatchesClaimedPort) { return false }
       }
     }
     return true
@@ -908,7 +1007,7 @@ struct ProxyReceipt: Codable {
     } catch {
       if !didCommit {
         if let onDisk = try? loadValidated(from: file), onDisk.txID == txID, onDisk.committed != true {
-          try? fm.removeItem(at: file)
+          try? removeVerified(at: file, expectedTxID: txID)
         }
       } else {
         do {
@@ -939,6 +1038,7 @@ struct Takeover {
     claimedPort: Int? = nil,
     snapshot: PriorNetworkSnapshot? = nil,
     store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore,
+    routesProvider: @escaping () -> Set<String> = RuntimeEnv.currentRoutes,
     ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
     isListeningFn: @escaping (Int) -> Bool = listening,
     isCancelled: (() -> Bool)? = nil,
@@ -968,8 +1068,9 @@ struct Takeover {
       disconnect: { },
       verify: {
         if let verifyFn { try verifyFn() }
-        else if !RuntimeEnv.isCandidate {
-          try checkEnvironment(previewCore, verifySignature: false, owned: true)
+        else {
+          // B02: Always verify against the SAME isolated/production store & routesProvider.
+          try checkEnvironment(previewCore, verifySignature: false, owned: true, store: store, routesProvider: routesProvider)
         }
       },
       rollback: {
@@ -1025,10 +1126,7 @@ struct Takeover {
       throw Problem("检测到旧版接管收据，已阻止自动修改第三方 VPN；请使用明确的「历史收据迁移/恢复」入口")
     }
     if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
-      if let expectedTxID, (try? ProxyReceipt.loadValidated(from: receipt))?.txID != expectedTxID {
-        throw Problem("收据事务标识变化，未删除")
-      }
-      try fm.removeItem(at: receipt)
+      try ProxyReceipt.removeVerified(at: receipt, expectedTxID: expectedTxID ?? data.txID)
       return
     }
     let allOwned = data.originals.keys.allSatisfy { id in
@@ -1055,9 +1153,7 @@ struct Takeover {
       ownerLookup: ownerLookup, isListeningFn: isListeningFn)
     for _ in 0..<20 {
       if data.alreadyRestored(store: store, checkDynamic: checkDynamic) {
-        if let onDisk = try? ProxyReceipt.loadValidated(from: receipt), onDisk.txID == data.txID {
-          try fm.removeItem(at: receipt)
-        }
+        try ProxyReceipt.removeVerified(at: receipt, expectedTxID: expectedTxID ?? data.txID)
         return
       }
       usleep(100_000)
@@ -1067,6 +1163,9 @@ struct Takeover {
   }
 
   func restoreLegacyReceipt(userAuthorized: Bool) throws {
+    if RuntimeEnv.isCandidate || !RuntimeEnv.allowSystemProxyWrite {
+      throw Problem("候选隔离模式禁止历史收据恢复与真实系统代理写入")
+    }
     guard userAuthorized else { throw Problem("需要用户明确授权才能处理历史收据") }
     guard pending else { return }
     let data = try ProxyReceipt.loadValidated(from: receipt)
@@ -1101,12 +1200,15 @@ extension Session {
     if !enable {
       startRequested = false
       startError = nil
+      cancelAutoReconnect()
       audit.record(source: .uiButton, action: .release, fromState: auditState, toState: .idle)
       if plan != nil || takeover.pending { releaseNetwork(source: .uiButton) }
       return
     }
     if plan != nil || startRequested { return }
     guard !snapshot, !damaged, !takeover.pending else { throw Problem("请先恢复原网络或配置") }
+    reconnect.clearDriftLatch()
+    cancelAutoReconnect()
     startError = nil
     startRequested = true
     startLocal = localOnly
@@ -1116,117 +1218,99 @@ extension Session {
     log("正在启动 · 读取已保存的线路")
     resumeStart()
   }
+  // B03: Throwing start path so ReconnectController receives real errors (never silently swallowed).
+  func resumeStartThrowing() throws {
+    let store = activeProxyStore
+    if isPortMode {
+      let bindings = try validatedUpstreamBindings()
+      guard !bindings.isEmpty else { throw Problem("请先选择一个可用的本机上游代理端口") }
+      if !startLocal {
+        let routes = currentRoutes()
+        let vpn = try currentVPNInventory()
+        let services = try store.readEnabledServices().map {
+          try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
+        }
+        let hasExternalTun = RuntimeEnv.isCandidate ? false : ((try? Observation.sample())?.tun == true)
+        guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain, !hasExternalTun else {
+          throw Problem("检测到活跃 VPN 隧道；为不干扰第三方软件，请改用「仅本地入口」")
+        }
+        let snap = PriorNetworkSnapshot.classify(
+          services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+          vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
+        if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
+          throw Problem("原系统代理存在 PAC、多协议冲突或无法核实，未覆盖；可改用「仅开启本地入口」")
+        }
+        if !RuntimeEnv.isCandidate, let port = snap.claimedPort {
+          guard bindings.values.contains(where: { $0.port == port }) else {
+            throw Problem("原系统代理端口 :\(port) 未绑定到上游模式，未覆盖")
+          }
+        }
+        claimedSystemProxyPort = RuntimeEnv.isCandidate ? nil : snap.claimedPort
+        takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
+        handoff = PreviousVPN.none
+      } else {
+        takeoverContext = nil
+        claimedSystemProxyPort = nil
+      }
+      try start()
+      return
+    }
+    guard denied.isEmpty else { throw Problem("存在被阻断的线路，未改变当前网络") }
+    let missing = groups.indices.prefix(3).filter { profile.pins[$0] == nil }.map { labels[$0] }
+    if !startLocal && !missing.isEmpty {
+      throw Problem("尚未为" + missing.joined(separator: "、") + "选择固定节点")
+    }
+    _ = try profile.independent.validate(nodes)
+    if !startLocal {
+      let routes = currentRoutes()
+      let vpn = try currentVPNInventory()
+      let services = try store.readEnabledServices().map {
+        try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
+      }
+      let hasExternalTun = RuntimeEnv.isCandidate ? false : ((try? Observation.sample())?.tun == true)
+      guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain, !hasExternalTun else {
+        throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
+      }
+      let snap = PriorNetworkSnapshot.classify(
+        services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+        vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
+      if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
+        throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
+      }
+      if !RuntimeEnv.isCandidate, let port = snap.claimedPort {
+        guard upstreams.contains(where: { $0.port == port && $0.usable }) else {
+          throw Problem("已有其他系统代理端口 :\(port)，未覆盖；可改用「仅开启本地入口」")
+        }
+      }
+      claimedSystemProxyPort = RuntimeEnv.isCandidate ? nil : snap.claimedPort
+      takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
+      if !RuntimeEnv.isCandidate && !isolatedTestMode {
+        for pin in profile.pins.prefix(3).compactMap({ $0 }) {
+          guard let host = nodes[pin.name]?["server"] as? String, !host.hasPrefix("127."),
+            !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host.lowercased())
+          else { throw Problem("私有订阅模式需要可独立使用的远程节点；本机端口请切换至「上游端口模式」") }
+        }
+      }
+      handoff = PreviousVPN.none
+    } else {
+      takeoverContext = nil
+      claimedSystemProxyPort = nil
+    }
+    try start()
+  }
   func resumeStart() {
     guard startRequested, !installing else { return }
     if ContinuousClock.now >= startDeadline {
       failStart("网络尚未就绪，已保留当前设置")
       return
     }
-    guard !scanning, !scanningDomestic, !switching, !externalChecking, path != nil else { return }
+    guard !scanning, !scanningDomestic, !switching, !externalChecking,
+      (isolatedTestMode && testSkipEnvCheck) || path != nil
+    else { return }
     startRequested = false
     startPhase = "validating"
     do {
-      let store = RuntimeEnv.defaultSystemProxyStore
-      if isPortMode {
-        let bindings = try validatedUpstreamBindings()
-        guard !bindings.isEmpty else { throw Problem("请先选择一个可用的本机上游代理端口") }
-        if !startLocal {
-          if RuntimeEnv.isCandidate {
-            let services = try store.readEnabledServices().map {
-              try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
-            }
-            let snap = PriorNetworkSnapshot.classify(
-              services: services, routes: ["en0"], vpnActive: false,
-              vpnUncertain: false, ownerLookup: currentOwner(of:))
-            claimedSystemProxyPort = nil
-            takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
-            handoff = PreviousVPN.none
-          } else {
-            let routes = VPNInventory.routes()
-            let vpn = try VPNInventory.read()
-            let services = try store.readEnabledServices().map {
-              try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
-            }
-            guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
-              (try? Observation.sample())?.tun != true
-            else {
-              throw Problem("检测到活跃 VPN 隧道；为不干扰第三方软件，请改用「仅本地入口」")
-            }
-            let snap = PriorNetworkSnapshot.classify(
-              services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
-              vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
-            if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
-              throw Problem("原系统代理存在 PAC、多协议冲突或无法核实，未覆盖；可改用「仅开启本地入口」")
-            }
-            if let port = snap.claimedPort {
-              guard bindings.values.contains(where: { $0.port == port }) else {
-                throw Problem("原系统代理端口 :\(port) 未绑定到上游模式，未覆盖")
-              }
-            }
-            claimedSystemProxyPort = snap.claimedPort
-            takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
-            handoff = PreviousVPN.none
-          }
-        } else {
-          takeoverContext = nil
-          claimedSystemProxyPort = nil
-        }
-        try start()
-        return
-      }
-      guard denied.isEmpty else { throw Problem("存在被阻断的线路，未改变当前网络") }
-      let missing = groups.indices.prefix(3).filter { profile.pins[$0] == nil }.map { labels[$0] }
-      if !startLocal && !missing.isEmpty {
-        throw Problem("尚未为" + missing.joined(separator: "、") + "选择固定节点")
-      }
-      _ = try profile.independent.validate(nodes)
-      if !startLocal {
-        if RuntimeEnv.isCandidate {
-          let services = try store.readEnabledServices().map {
-            try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
-          }
-          let snap = PriorNetworkSnapshot.classify(
-            services: services, routes: ["en0"], vpnActive: false,
-            vpnUncertain: false, ownerLookup: currentOwner(of:))
-          claimedSystemProxyPort = nil
-          takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
-          handoff = PreviousVPN.none
-        } else {
-          let routes = VPNInventory.routes()
-          let vpn = try VPNInventory.read()
-          let services = try store.readEnabledServices().map {
-            try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
-          }
-          guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain,
-            (try? Observation.sample())?.tun != true
-          else {
-            throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
-          }
-          let snap = PriorNetworkSnapshot.classify(
-            services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
-            vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
-          if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
-            throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
-          }
-          if let port = snap.claimedPort {
-            guard upstreams.contains(where: { $0.port == port && $0.usable }) else {
-              throw Problem("已有其他系统代理端口 :\(port)，未覆盖；可改用「仅开启本地入口」")
-            }
-          }
-          claimedSystemProxyPort = snap.claimedPort
-          takeoverContext = TakeoverContext(snapshot: snap, capturedAt: Date())
-          for pin in profile.pins.prefix(3).compactMap({ $0 }) {
-            guard let host = nodes[pin.name]?["server"] as? String, !host.hasPrefix("127."),
-              !["localhost", "::1", "[::1]", "0.0.0.0"].contains(host.lowercased())
-            else { throw Problem("私有订阅模式需要可独立使用的远程节点；本机端口请切换至「上游端口模式」") }
-          }
-          handoff = PreviousVPN.none
-        }
-      } else {
-        takeoverContext = nil
-        claimedSystemProxyPort = nil
-      }
-      try start()
+      try resumeStartThrowing()
     } catch {
       handoff = nil
       claimedSystemProxyPort = nil

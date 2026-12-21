@@ -121,6 +121,7 @@ enum Market {
 }
 
 struct Subscription {
+  let idOverride: String?
   let file: URL
   let vendor: String
   let title: String
@@ -129,11 +130,19 @@ struct Subscription {
   let quotaText: String
   let expireText: String
   let quotaExhausted: Bool
+  let isSavedVault: Bool
+  let kind: String
+  let maskedHint: String
+  let lastRefreshError: String
 
   init(
+    idOverride: String? = nil,
     file: URL, vendor: String, title: String, active: Bool, nodes: [String: Node],
-    quotaText: String = "", expireText: String = "", quotaExhausted: Bool = false
+    quotaText: String = "", expireText: String = "", quotaExhausted: Bool = false,
+    isSavedVault: Bool = false, kind: String = "discovered",
+    maskedHint: String = "", lastRefreshError: String = ""
   ) {
+    self.idOverride = idOverride
     self.file = file
     self.vendor = vendor
     self.title = title
@@ -142,9 +151,13 @@ struct Subscription {
     self.quotaText = quotaText
     self.expireText = expireText
     self.quotaExhausted = quotaExhausted
+    self.isSavedVault = isSavedVault
+    self.kind = kind
+    self.maskedHint = maskedHint
+    self.lastRefreshError = lastRefreshError
   }
 
-  var id: String { Self.digest(Data(file.path.utf8)) }
+  var id: String { idOverride ?? Self.digest(Data(file.path.utf8)) }
   static func digest(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }

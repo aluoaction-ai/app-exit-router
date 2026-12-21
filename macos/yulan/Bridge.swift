@@ -45,7 +45,12 @@ extension Session {
     }
     let occupiedMap = occupiedDetail()
     let occupied = Set(occupiedMap.keys)
-    let portBindings = (try? currentUpstreamBindings()) ?? [:]
+    var portBindings = [Int: UpstreamSpec]()
+    var upstreamBindingError = ""
+    if isPortMode {
+      do { portBindings = try currentUpstreamBindings() }
+      catch { upstreamBindingError = (error as? Problem)?.errorDescription ?? "上游端口绑定异常" }
+    }
     let portCounts = Dictionary(grouping: portBindings.values.map(\.port), by: { $0 }).mapValues(\.count)
     let expiredNow = engine.relay.expiredLines((0..<3).filter { enabled.contains(groups[$0]) }).union(expiredGroups)
     let lines: [Node] = groups.indices.prefix(3).map { i in
@@ -119,9 +124,13 @@ extension Session {
         "count": $0.nodes.count,
         "quota_text": $0.quotaText, "expire_text": $0.expireText,
         "quota_exhausted": $0.quotaExhausted,
+        "saved_vault": $0.isSavedVault,
+        "kind": $0.kind,
+        "masked_hint": $0.maskedHint,
+        "last_refresh_error": $0.lastRefreshError,
       ]
     }
-    let sysProxyForController: Node? = snapshot ? mockSysProxy : (RuntimeEnv.isCandidate ? SimulatedSystemProxyStore.shared.dynamicProxy() : (cachedSysProxy ?? (SCDynamicStoreCopyProxies(nil) as? Node)))
+    let sysProxyForController: Node? = snapshot ? mockSysProxy : (RuntimeEnv.isCandidate ? SimulatedSystemProxyStore.shared.dynamicProxy() : (cachedSysProxy ?? activeProxyStore.dynamicProxy()))
     var controller = UpstreamDiscovery.controllerStatus(
       owned: takeover.pending && plan != nil,
       localActive: plan != nil && !takeover.pending,
@@ -159,7 +168,7 @@ extension Session {
         }
         return "浏览器保护线路不可用（已拒绝改选）"
       }
-      if isPortMode, let p = profile.primaryUpstreamPort,
+      if isPortMode, let p = portBindings[2]?.port ?? profile.primaryUpstreamPort,
         let hit = upstreams.first(where: { $0.port == p && $0.usable })
       {
         return "\(hit.vendor) :\(p) (\(hit.scheme.uppercased()))"
@@ -201,9 +210,25 @@ extension Session {
       "pending_corrupt_msg": pendingCorruptMessage ?? "",
       "auto_reconnect_pending": autoReconnectPending,
       "auto_reconnect_attempt": autoReconnectAttempt,
+      "auto_reconnect_phase": autoReconnectPhase,
+      "auto_reconnect_exhausted": autoReconnectExhausted,
+      "auto_reconnect_can_retry": reconnect.canManualRetry,
       "auto_reconnect_reason": autoReconnectReason,
+      "upstream_binding_error": upstreamBindingError,
       "build_mode": RuntimeEnv.buildMode.rawValue,
       "update_proxy_hint": updateProxyHint,
+      "update_notification": autoUpdater.notificationText,
+      "update_downloaded_version": autoUpdater.downloadedVersion ?? "",
+      "core_info": {
+        let info = snapshot
+          ? CoreDiagnosticInfo(path: effectiveCorePath, exists: true, arm64: true, signed: true, version: "Mihomo arm64", summary: "已核验可信内核（arm64）")
+          : inspectCore(effectiveCorePath)
+        return [
+          "path": info.path, "exists": info.exists, "arm64": info.arm64,
+          "signed": info.signed, "version": info.version, "summary": info.summary,
+        ] as Node
+      }(),
+      "keychain_health": lastStartupHealth?.keychainStatus ?? "ok",
       "audit_events": audit.snapshot(limit: 40),
       "subscriptions": subscriptions, "source_ids": sourceIDs, "source_issues": sourceIssue,
       "scanning": scanning, "app_scan": scanningDomestic,
@@ -240,6 +265,12 @@ extension Session {
         "dual_vpn_channels": profile.dual == true, "theme": profile.theme,
         "auto_start": Resident.registered,
         "preview_updates": MacUpdate.isPreviewBuild,
+        "auto_update_enabled": profile.autoUpdateEnabled ?? true,
+        "auto_update_mode": profile.autoUpdateMode ?? AutoUpdateMode.autoInstall.rawValue,
+        "skipped_update_version": profile.skippedUpdateVersion ?? "",
+        "last_update_check_at": profile.lastUpdateCheckAt ?? 0,
+        "last_update_check_result": profile.lastUpdateCheckResult ?? "尚未检查",
+        "last_update_check_version": profile.lastUpdateCheckVersion ?? "",
       ]
         as Node,
       "logs": events.joined(separator: "\n"), "connections": engine.relay.count,
@@ -307,7 +338,8 @@ extension Session {
             "/api/route-lines", "/api/select", "/api/domestic/set", "/api/channels/promote",
             "/api/settings/set", "/api/draft/cancel", "/api/clear-pin", "/api/mode/set",
             "/api/upstreams/bind", "/api/upstreams/scan", "/api/tun", "/api/external/recover",
-            "/api/group/recover",
+            "/api/group/recover", "/api/reconnect/retry", "/api/update/skip", "/api/update/clear-skip",
+            "/api/subscriptions/rename", "/api/subscriptions/delete", "/api/subscriptions/set-primary",
           ].contains(parts.path))
     else { throw Problem("只读预览") }
     if q("slot") == "2" && profile.dual != true { throw Problem("请先在设置中开启双通道") }
@@ -395,6 +427,10 @@ extension Session {
       log("已取消国家更改，保留原固定节点与基准")
       return ok
     case "/api/legacy/restore":
+      // B01: Candidate mode strictly forbids legacy receipt restoration & production system proxy writes.
+      if RuntimeEnv.isCandidate || !RuntimeEnv.allowSystemProxyWrite {
+        throw Problem("候选隔离模式禁止历史收据恢复与真实系统代理写入")
+      }
       guard takeover.pending, takeover.isLegacyPending else {
         throw Problem("当前没有待处理的旧版接管收据")
       }
@@ -439,6 +475,88 @@ extension Session {
         log("已撤销并清理更新事务，保留当前版本")
         return ok
       }
+    case "/api/reconnect/retry":
+      try retryReconnectNow()
+      return ok
+    case "/api/update/skip":
+      let ver = (body["version"] ?? q("version")).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !ver.isEmpty, MacUpdate.parseVersion(ver) != nil else { throw Problem("版本号无效") }
+      var next = profile
+      next.skippedUpdateVersion = ver
+      try persist(next)
+      autoUpdater.clearNotification()
+      log("已跳过版本 v\(ver)（更高正式版本发布时仍会自动提示）")
+      return ok
+    case "/api/update/clear-skip":
+      var next = profile
+      next.skippedUpdateVersion = nil
+      try persist(next)
+      log("已清除跳过的版本标记")
+      return ok
+    case "/api/subscriptions/rename":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再重命名订阅") }
+      guard let id = body["id"], !id.isEmpty, let title = body["title"], !title.trimmingCharacters(in: .whitespaces).isEmpty else {
+        throw Problem("请提供订阅标识与新名称")
+      }
+      let updatedMeta = try vault.rename(id: id, newTitle: title)
+      reloadMergedSources()
+      log("已重命名订阅为「\(updatedMeta.title)」")
+      return ok
+    case "/api/subscriptions/delete":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再删除订阅") }
+      guard let id = body["id"], !id.isEmpty else { throw Problem("缺少订阅标识") }
+      try vault.remove(id: id)
+      var next = profile
+      for slot in 0..<2 where sourceIDs[slot] == id {
+        sourceIDs[slot] = ""
+        sourceURLs[slot] = nil
+        catalogs[slot] = [:]
+        next.sources?.removeValue(forKey: String(slot))
+      }
+      try persist(next)
+      reloadMergedSources()
+      log("已从订阅库移除（未改动任何第三方 VPN 磁盘文件）")
+      return ok
+    case "/api/subscriptions/set-primary":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再设置默认主订阅") }
+      guard let id = body["id"], !id.isEmpty else { throw Problem("缺少订阅标识") }
+      if sources.first(where: { $0.id == id })?.isSavedVault == true {
+        _ = try vault.setDefaultPrimary(id: id)
+      }
+      guard let item = sources.first(where: { $0.id == id }) else { throw Problem("找不到该订阅") }
+      var next = profile
+      var refs = next.sources ?? [:]
+      refs["0"] = item.id
+      if refs["1"] == item.id { refs.removeValue(forKey: "1") }
+      next.sources = refs
+      try persist(next)
+      reloadMergedSources()
+      load(item, 0)
+      log("已将「\(item.title)」设为默认主订阅（未改动已固定节点）")
+      return ok
+    case "/api/subscriptions/save-local":
+      guard plan == nil, !starting else { throw Problem("请先停止代理再导入订阅") }
+      let slot = (body["slot"] == "2" || q("slot") == "2") ? 1 : 0
+      let panel = NSOpenPanel()
+      panel.message = "选择可信的 Clash YAML / JSON 文件保存到多订阅库"
+      guard panel.runModal() == .OK, let selected = panel.url else { return ["ok": true, "cancelled": true] }
+      let imported = try readNodes(selected, strict: true)
+      let title = (body["title"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        ? selected.deletingPathExtension().lastPathComponent
+        : (body["title"] ?? "")
+      let rec = try vault.addLocalFile(title: title, vendor: "本地 Clash 订阅", fileURL: selected, importedNodes: imported)
+      let sub = rec.asSubscription(fallbackDir: directory)
+      reloadMergedSources()
+      if slot == 0 || profile.dual == true {
+        var next = profile
+        var refs = next.sources ?? [:]
+        refs[String(slot)] = sub.id
+        next.sources = refs
+        try persist(next)
+        load(sub, slot)
+      }
+      log("已保存本地订阅「\(sub.title)」（\(sub.nodes.count) 个节点），重启后自动恢复")
+      return ["ok": true, "id": sub.id]
     case "/api/group/recover":
       guard let id = body["id"] ?? (q("id").isEmpty ? nil : q("id")),
         let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("未知分组") }
@@ -627,6 +745,32 @@ extension Session {
           try Resident.disable()
         }
         log("登录守护设置已保存 · 下次登录生效")
+      } else if ["0", "1"].contains(q("auto_update_enabled")) || ["0", "1"].contains(body["auto_update_enabled"] ?? "") {
+        let raw = body["auto_update_enabled"] ?? q("auto_update_enabled")
+        var next = profile
+        next.autoUpdateEnabled = (raw == "1")
+        try persist(next)
+        autoUpdater.applySettingsChanged()
+        log(next.autoUpdateEnabled == true ? "已开启 GitHub 自动检查更新" : "已关闭自动检查更新（仍可随时手动检查）")
+      } else if let modeVal = body["auto_update_mode"] ?? (q("auto_update_mode").isEmpty ? nil : q("auto_update_mode")),
+        AutoUpdateMode(rawValue: modeVal) != nil
+      {
+        var next = profile
+        next.autoUpdateMode = modeVal
+        try persist(next)
+        log("自动更新策略已更新为：\(AutoUpdateMode(rawValue: modeVal)!.display)")
+      } else if q("choose_core") == "1" || body["choose_core"] == "1" {
+        guard !snapshot, plan == nil, !starting else { throw Problem("请先停止代理再更改独立内核路径") }
+        let panel = NSOpenPanel()
+        panel.message = "选择可信的 arm64 Mihomo 内核可执行文件（如 verge-mihomo）"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let chosen = panel.url else { return ["ok": true, "cancelled": true] }
+        try verifyCore(chosen.path)
+        var next = profile
+        next.customCorePath = chosen.path
+        try persist(next)
+        log("已核验并保存可信独立内核路径")
       } else {
         throw Problem("此平台未支持")
       }
@@ -708,6 +852,16 @@ extension Session {
       guard item.id != sourceIDs[1 - slot] || profile.dual != true else {
         throw Problem("两个通道不能重复选择同一订阅")
       }
+      if let item = sources.first(where: { $0.id == q("id") }), item.isSavedVault {
+        var refs = next.sources ?? [:]
+        refs[String(slot)] = item.id
+        next.sources = refs
+        try persist(next)
+        trials = trials.filter { !$0.key.hasPrefix("\(slot+1) · ") }
+        load(item, slot)
+        log("已切换至已保存订阅「\(item.title)」· 未改动已固定节点")
+        return ok
+      }
       let imported = try readNodes(item.file, strict: true)
       let usable = Subscription.usable(imported)
       guard !usable.isEmpty,
@@ -761,24 +915,65 @@ extension Session {
       return ok
     case "/api/import", "/api/discover", "/api/sources/refresh":
       let i = q("slot") == "2" ? 1 : 0
+      if parts.path == "/api/sources/refresh" {
+        let targetID = body["id"] ?? (q("id").isEmpty ? sourceIDs[i] : q("id"))
+        if !targetID.isEmpty, let item = sources.first(where: { $0.id == targetID }), item.isSavedVault {
+          guard item.kind == "local_file" else {
+            throw Problem("在线订阅请通过主界面刷新按钮触发代理刷新")
+          }
+          do {
+            let imported = try readNodes(item.file, strict: true)
+            let updated = try vault.recordRefreshSuccess(id: item.id, importedNodes: imported)
+            reloadMergedSources()
+            if sourceIDs[i] == item.id {
+              load(updated.asSubscription(fallbackDir: directory), i)
+            }
+            log("已刷新本地订阅「\(updated.meta.title)」（\(updated.nodes.count) 个节点），已固定节点未更改")
+            return ok
+          } catch {
+            let msg = (error as? Problem)?.errorDescription ?? "刷新失败"
+            try? vault.recordRefreshFailure(id: item.id, message: msg)
+            reloadMergedSources()
+            throw Problem("刷新失败（\(msg)），已保留上一份有效配置")
+          }
+        }
+        if !sourceIDs[i].isEmpty {
+          scanSources()
+          return ok
+        }
+        guard let previous = sourceURLs[i] else { throw Problem("请先选择本地文件") }
+        let imported = try readNodes(previous, strict: true)
+        try applyCatalog(imported, i, previous)
+        return ok
+      }
       let url: URL
       if parts.path == "/api/discover" {
         guard let selected = try LocalSource.choose(i) else { return ok }
         url = selected
-      } else if parts.path == "/api/sources/refresh" {
-        guard let previous = sourceURLs[i] else { throw Problem("请先选择本地文件") }
-        url = previous
       } else {
         let panel = NSOpenPanel()
-        panel.message = "仅选择可信的 Clash YAML 或 JSON，凭据仅用于本次会话"
+        panel.message = "仅选择可信的 Clash YAML 或 JSON，将安全保存至多订阅库"
         guard panel.runModal() == .OK, let selected = panel.url else { return ok }
         url = selected
       }
-      if parts.path == "/api/sources/refresh" && !sourceIDs[i].isEmpty {
-        scanSources()
+      let imported = try readNodes(url, strict: true)
+      if parts.path == "/api/import" {
+        let rec = try vault.addLocalFile(
+          title: url.deletingPathExtension().lastPathComponent,
+          vendor: "本地 Clash 订阅",
+          fileURL: url,
+          importedNodes: imported)
+        let sub = rec.asSubscription(fallbackDir: directory)
+        var next = profile
+        var refs = next.sources ?? [:]
+        refs[String(i)] = sub.id
+        next.sources = refs
+        try persist(next)
+        reloadMergedSources()
+        load(sub, i)
+        log("已导入并保存本地订阅「\(sub.title)」（\(sub.nodes.count) 个节点），重启后自动恢复")
         return ok
       }
-      let imported = try readNodes(url, strict: true)
       try applyCatalog(imported, i, url)
       return ok
     case "/api/select":
@@ -919,7 +1114,7 @@ extension Session {
         }
       default: throw Problem("未知操作")
       }
-    default: throw Problem("当前 Mac 预览版不支持此操作")
+    default: throw Problem("当前 macOS 版不支持此操作")
     }
     do {
       try persist(next)
@@ -936,16 +1131,33 @@ extension Session {
 }
 
 extension Session {
+  func mergedSourcesList(discovered: [Subscription]) -> [Subscription] {
+    let vaultRecords = vault.loadAll().records
+    let saved = vaultRecords.map { $0.asSubscription(fallbackDir: directory) }
+    var merged = saved
+    let savedIDs = Set(saved.map(\.id))
+    for item in discovered where !savedIDs.contains(item.id) {
+      merged.append(item)
+    }
+    return merged
+  }
+  func reloadMergedSources() {
+    let existingDiscovered = sources.filter { !$0.isSavedVault }
+    let merged = mergedSourcesList(discovered: existingDiscovered)
+    restoreSources(merged)
+  }
   func scanSources() {
     guard !snapshot, !scanning, plan == nil else { return }
     scanning = true
+    let isCand = RuntimeEnv.isCandidate
     DispatchQueue.global(qos: .utility).async {
-      let list = Subscription.scan()
+      let discovered = isCand ? [] : Subscription.scan()
       DispatchQueue.main.async {
         self.scanning = false
         guard self.plan == nil else { return }
-        self.restoreSources(list)
-        self.log(list.isEmpty ? "未发现可用订阅 · 可手动导入 YAML 或 HTTPS" : "已识别 \(list.count) 份订阅 · 当前分流未变")
+        let merged = self.mergedSourcesList(discovered: discovered)
+        self.restoreSources(merged)
+        self.log(merged.isEmpty ? "未发现可用订阅 · 可手动导入 YAML 或 HTTPS" : "已加载 \(merged.count) 份订阅 · 当前分流未变")
       }
     }
   }

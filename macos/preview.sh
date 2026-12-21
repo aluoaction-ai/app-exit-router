@@ -2,11 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.6-preview.5"
+version="1.10.6"
 short="1.10.6"
-build=11023
-build_mode="preview"
-app="out/RouterPreview17.app"
+build=11024
+build_mode="release"
+app="out/release_1106/IPExitStabilizer.app"
 app_name="IP出口稳定器"
 bundle_id="${MAC_BUNDLE_ID:-io.github.aluoaction-ai.router-preview}"
 cand_data_dir=""
@@ -34,7 +34,7 @@ if [[ "${1:-}" == "--candidate" ]]; then
   [[ "$cand_data_dir" != "io.github.aluoaction-ai.router-preview" && "$cand_data_dir" == *candidate* ]] || { echo "Invalid candidate data dir"; exit 2; }
   [[ "$cand_port" =~ ^[0-9]+$ && "$cand_port" -ge 1024 && "$cand_port" -le 65535 && "$cand_port" -ne 17891 && "$cand_port" -ne 7890 && "$cand_port" -ne 7897 ]] || { echo "Invalid candidate port"; exit 2; }
 elif [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
-  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -gt 11023 ]] || exit 2
+  [[ "$MAC_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${MAC_BUILD:-}" =~ ^[0-9]+$ && "$MAC_BUILD" -ge 11024 ]] || exit 2
   build_mode="release"
   version="$MAC_RELEASE_VERSION"
   short="$version"
@@ -43,6 +43,8 @@ elif [[ -n "${MAC_RELEASE_VERSION:-}" ]]; then
   zip_name="IPExitStabilizer-macOS-arm64-v$version.zip"
   [[ ! -e "$app" ]] || exit 3
 fi
+
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out/router.iconset
 swiftc -import-objc-header Owner.h Relay.swift Handshake.swift -swift-version 5 -O -target arm64-apple-macos13.0 Router.swift yulan/*.swift -o "$app/Contents/MacOS/IPExitStabilizer"
 icon=../assets/app.png
@@ -57,6 +59,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$bundle_id</string>
 <key>CFBundleName</key><string>$app_name</string>
+<key>CFBundleDisplayName</key><string>$app_name</string>
 <key>CFBundleExecutable</key><string>IPExitStabilizer</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>router</string>
@@ -97,22 +100,25 @@ cp yulan/adapter.js "$resources/"
   File.write(ARGV.first,page)
 ' "$resources/index.html"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force -s - "$app"
-codesign --verify --strict "$app"
+codesign --force --deep -s - "$app"
+codesign --verify --deep --strict "$app"
 rm -rf out/stage_zip
-mkdir -p out/stage_zip "$(dirname "out/$zip_name")"
+mkdir -p out/stage_zip
 if [[ "$build_mode" == "candidate" ]]; then
   zip_out="out/candidate/$zip_name"
   mkdir -p out/candidate
   ditto "$app" "out/stage_zip/IPExitStabilizer.app"
-  rm -f "$zip_out"
+  rm -f "$zip_out" "$zip_out.sha256"
   ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
   rm -rf out/stage_zip
-  shasum -a 256 "$zip_out"
+  (cd "$(dirname "$zip_out")" && shasum -a 256 "$(basename "$zip_out")" > "$(basename "$zip_out").sha256")
+  cat "$zip_out.sha256"
 else
+  zip_out="out/$zip_name"
   ditto "$app" "out/stage_zip/IPExitStabilizer.app"
-  rm -f "out/$zip_name"
-  ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "out/$zip_name"
+  rm -f "$zip_out" "$zip_out.sha256"
+  ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
   rm -rf out/stage_zip
-  shasum -a 256 "out/$zip_name"
+  (cd "$(dirname "$zip_out")" && shasum -a 256 "$(basename "$zip_out")" > "$(basename "$zip_out").sha256")
+  cat "$zip_out.sha256"
 fi

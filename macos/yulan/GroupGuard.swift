@@ -2,20 +2,26 @@ import Foundation
 
 func systemRoutesMatch(_ device: String) -> Bool {
   for ip in ["1.1.1.1", "200.1.1.1"] {
-    let task = Process()
-    let pipe = Pipe()
-    task.executableURL = URL(fileURLWithPath: "/sbin/route")
-    task.arguments = ["-n", "get", ip.contains(":") ? "-inet6" : "-inet", ip]
-    task.standardOutput = pipe
-    task.standardError = FileHandle.nullDevice
-    do { try task.run() } catch { return false }
-    let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    task.waitUntilExit()
-    guard task.terminationStatus == 0,
-      out.split(separator: "\n").contains(where: {
+    let matched = autoreleasepool { () -> Bool in
+      let task = Process()
+      let pipe = Pipe()
+      defer {
+        try? pipe.fileHandleForReading.close()
+        try? pipe.fileHandleForWriting.close()
+      }
+      task.executableURL = URL(fileURLWithPath: "/sbin/route")
+      task.arguments = ["-n", "get", ip.contains(":") ? "-inet6" : "-inet", ip]
+      task.standardOutput = pipe
+      task.standardError = FileHandle.nullDevice
+      do { try task.run() } catch { return false }
+      try? pipe.fileHandleForWriting.close()
+      let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      task.waitUntilExit()
+      return task.terminationStatus == 0 && out.split(separator: "\n").contains(where: {
         $0.trimmingCharacters(in: .whitespaces) == "interface: " + device
       })
-    else { return false }
+    }
+    guard matched else { return false }
   }
   return true
 }

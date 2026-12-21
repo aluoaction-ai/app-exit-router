@@ -68,6 +68,15 @@ struct Profile: Codable {
   var upstreamPorts: [String: Int]? // group id -> loopback port override
   var manualPorts: [ManualPort]?
   var upstreamBaseline: [String: ExitPair]?
+  // 1.10.6 formal release settings (all optional for full backward compatibility).
+  var autoUpdateEnabled: Bool?
+  var autoUpdateMode: String?          // "notify_only" | "auto_download" | "auto_install"
+  var skippedUpdateVersion: String?
+  var lastUpdateCheckAt: Int?
+  var lastUpdateCheckResult: String?
+  var lastUpdateCheckVersion: String?
+  var customCorePath: String?
+  var lastMigratedVersion: String?
   // Keep the fourth legacy binding on disk for rollback and Clash monitoring only.
   var independent: Profile {
     var copy = self
@@ -148,6 +157,12 @@ private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws ->
     let p = Process()
     let output = Pipe()
     let input = Pipe()
+    defer {
+      try? output.fileHandleForReading.close()
+      try? output.fileHandleForWriting.close()
+      try? input.fileHandleForReading.close()
+      try? input.fileHandleForWriting.close()
+    }
     p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
     p.environment = ["PATH": "/usr/bin:/bin"]
     // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
@@ -159,6 +174,8 @@ private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws ->
     p.standardOutput = output
     p.standardError = FileHandle.nullDevice
     try p.run()
+    try? output.fileHandleForWriting.close()
+    try? input.fileHandleForReading.close()
     try input.fileHandleForWriting.write(
       contentsOf: Data("proxy-user = \"router:\(plan.password)\"\n".utf8))
     try input.fileHandleForWriting.close()

@@ -46,6 +46,11 @@ enum AuditAction: String {
   case updateInstall = "update_install"
   case updateRollback = "update_rollback"
   case updateActivated = "update_activated"
+  case updateAutoCheck = "update_auto_check"
+  case updateAutoDownload = "update_auto_download"
+  case reconnectScheduled = "reconnect_scheduled"
+  case reconnectSucceeded = "reconnect_succeeded"
+  case reconnectExhausted = "reconnect_exhausted"
   case leaseExpired = "lease_expired"
 }
 

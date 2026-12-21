@@ -190,6 +190,13 @@ enum UpstreamDiscovery {
 
   // Only reads safe integer port keys and tun.enable boolean. Never reads URLs, proxies, or secrets.
   static func readSafeConfigPorts(_ file: URL) -> (proxyPorts: [Int], controllerPorts: Set<Int>, tunEnabled: Bool) {
+    if RuntimeEnv.isCandidate && !isolatedTestMode {
+      let candRoot = RuntimeEnv.dataDirectoryURL.resolvingSymlinksInPath().path
+      let resolvedFile = file.resolvingSymlinksInPath().path
+      if !resolvedFile.hasPrefix(candRoot + "/") {
+        return ([], [], false)
+      }
+    }
     guard file.resolvingSymlinksInPath().path == file.path,
       let attrs = try? fm.attributesOfItem(atPath: file.path),
       let size = (attrs[.size] as? NSNumber)?.intValue, size <= 2_097_152,
@@ -545,8 +552,10 @@ enum UpstreamDiscovery {
     return cap
   }
 
-  static func currentSystemProxyPorts() -> (ports: Set<Int>, hasPAC: Bool, enabled: Bool) {
-    guard let s = SCDynamicStoreCopyProxies(nil) as? Node else { return ([], false, false) }
+  static func currentSystemProxyPorts(
+    store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore
+  ) -> (ports: Set<Int>, hasPAC: Bool, enabled: Bool) {
+    guard let s = store.dynamicProxy() else { return ([], false, false) }
     let pac = (s["ProxyAutoConfigEnable"] as? Int == 1) || (s["ProxyAutoDiscoveryEnable"] as? Int == 1)
     var ports = Set<Int>()
     var enabled = false
@@ -563,6 +572,7 @@ enum UpstreamDiscovery {
   }
 
   static func runningVPNApps() -> [(vendor: String, bundleID: String, running: Bool)] {
+    if RuntimeEnv.isCandidate { return [] }
     let known = [
       ("Clash Verge Rev", "io.github.clash-verge-rev.clash-verge-rev"),
       ("阡陌星云", "com.qianmoltd.qianmo"),
@@ -590,7 +600,7 @@ enum UpstreamDiscovery {
   static func discover(
     manual: [ManualPort] = [],
     selfPorts: Set<Int> = [previewPort],
-    root: URL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"),
+    root: URL? = nil,
     vpnInventory: VPNInventory? = nil,
     routes: Set<String>? = nil,
     probeLoopback: Bool = true
@@ -598,6 +608,8 @@ enum UpstreamDiscovery {
     var entries = [UpstreamEntry]()
     var seenPorts = Set<Int>()
     var knownControllers = reservedControlPorts
+    let allowThirdPartyScan = !(RuntimeEnv.isCandidate && root == nil)
+    let effectiveRoot = root ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
     let sysProxy = probeLoopback ? currentSystemProxyPorts() : (ports: Set<Int>(), hasPAC: false, enabled: false)
 
     let vendorConfigs: [(vendor: String, folder: String, file: String, defaultPorts: [Int])] = [
@@ -609,27 +621,31 @@ enum UpstreamDiscovery {
       ("ClashX Pro", "com.west2online.ClashXPro", "config.yaml", [7890]),
     ]
 
-    let installedApps = probeLoopback ? runningVPNApps() : []
+    let installedApps = (probeLoopback && allowThirdPartyScan) ? runningVPNApps() : []
     var vendorsWithUsablePort = Set<String>()
 
-    // Only collect candidate ports + known controller ports; never attribute vendor solely by port number.
-    var candidatePorts = Set<Int>([7890, 7897, 7898, 7899, 10808, 10809, 2080, 6152, 6153])
+    // B01: In candidate mode, NEVER scan third-party configs or probe well-known production proxy ports.
+    var candidatePorts = allowThirdPartyScan
+      ? Set<Int>([7890, 7897, 7898, 7899, 10808, 10809, 2080, 6152, 6153])
+      : Set<Int>()
     var configHintVendorByPort = [Int: String]()
-    for spec in vendorConfigs {
-      let cfgFile = root.appendingPathComponent(spec.folder).appendingPathComponent(spec.file)
-      let exists = fm.fileExists(atPath: cfgFile.path)
-      let appInfo = installedApps.first { $0.vendor == spec.vendor }
-      guard exists || appInfo != nil else { continue }
-      let parsed = readSafeConfigPorts(cfgFile)
-      knownControllers.formUnion(parsed.controllerPorts)
-      for p in parsed.proxyPorts {
-        candidatePorts.insert(p)
-        if configHintVendorByPort[p] == nil {
-          configHintVendorByPort[p] = spec.vendor
+    if allowThirdPartyScan {
+      for spec in vendorConfigs {
+        let cfgFile = effectiveRoot.appendingPathComponent(spec.folder).appendingPathComponent(spec.file)
+        let exists = fm.fileExists(atPath: cfgFile.path)
+        let appInfo = installedApps.first { $0.vendor == spec.vendor }
+        guard exists || appInfo != nil else { continue }
+        let parsed = readSafeConfigPorts(cfgFile)
+        knownControllers.formUnion(parsed.controllerPorts)
+        for p in parsed.proxyPorts {
+          candidatePorts.insert(p)
+          if configHintVendorByPort[p] == nil {
+            configHintVendorByPort[p] = spec.vendor
+          }
         }
-      }
-      if appInfo?.running == true || exists {
-        candidatePorts.formUnion(spec.defaultPorts)
+        if appInfo?.running == true || exists {
+          candidatePorts.formUnion(spec.defaultPorts)
+        }
       }
     }
 
@@ -726,7 +742,7 @@ enum UpstreamDiscovery {
         ))
     }
 
-    let inv = vpnInventory ?? (probeLoopback ? try? VPNInventory.read() : nil)
+    let inv = vpnInventory ?? ((probeLoopback && allowThirdPartyScan) ? try? VPNInventory.read() : nil)
     if let inv {
       for id in inv.active.sorted(by: { $0.uuidString < $1.uuidString }) {
         let title = inv.services[id] ?? "系统 VPN"
@@ -764,7 +780,7 @@ enum UpstreamDiscovery {
     recovery: Bool,
     clashObservation: Observation?,
     upstreams: [UpstreamEntry],
-    sysProxySettings: Node? = SCDynamicStoreCopyProxies(nil) as? Node,
+    sysProxySettings: Node? = RuntimeEnv.defaultSystemProxyStore.dynamicProxy(),
     vpnInventory: VPNInventory? = nil,
     routes: Set<String>? = nil
   ) -> NetworkControllerStatus {

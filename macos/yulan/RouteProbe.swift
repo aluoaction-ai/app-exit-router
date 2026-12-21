@@ -20,6 +20,12 @@ enum RouteProbe {
     let task = Process()
     let input = Pipe()
     let output = Pipe()
+    defer {
+      try? input.fileHandleForReading.close()
+      try? input.fileHandleForWriting.close()
+      try? output.fileHandleForReading.close()
+      try? output.fileHandleForWriting.close()
+    }
     guard let base = Bundle.main.resourceURL else { throw Problem("缺少检测组件") }
     let file = base.appendingPathComponent("probes/" + fixtures[i])
     task.executableURL = file
@@ -29,6 +35,8 @@ enum RouteProbe {
     task.standardError = FileHandle.nullDevice
     task.environment = ["PATH": "/usr/bin:/bin"]
     try task.run()
+    try? input.fileHandleForReading.close()
+    try? output.fileHandleForWriting.close()
     defer { if task.isRunning { task.terminate() } }
     let first = output.fileHandleForReading.availableData
     guard

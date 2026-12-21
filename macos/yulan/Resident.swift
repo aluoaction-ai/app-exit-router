@@ -12,17 +12,24 @@ enum Resident {
     return info["Label"] as? String == label
   }
   static func output(_ path: String, _ args: [String]) throws -> String {
-    let p = Process()
-    let pipe = Pipe()
-    p.executableURL = URL(fileURLWithPath: path)
-    p.arguments = args
-    p.standardOutput = pipe
-    p.standardError = pipe
-    try p.run()
-    let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    p.waitUntilExit()
-    guard p.terminationStatus == 0 else { throw Problem("本机校验未通过") }
-    return text
+    try autoreleasepool {
+      let p = Process()
+      let pipe = Pipe()
+      defer {
+        try? pipe.fileHandleForReading.close()
+        try? pipe.fileHandleForWriting.close()
+      }
+      p.executableURL = URL(fileURLWithPath: path)
+      p.arguments = args
+      p.standardOutput = pipe
+      p.standardError = pipe
+      try p.run()
+      try? pipe.fileHandleForWriting.close()
+      let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      p.waitUntilExit()
+      guard p.terminationStatus == 0 else { throw Problem("本机校验未通过") }
+      return text
+    }
   }
   // launchd starts this job as the current user. Never run from a substituted external volume.
   static let launcher = #"""
@@ -52,7 +59,43 @@ enum Resident {
   static func register(_ candidate: URL) throws {
     try register(candidate, to: target)
   }
+  enum PlistDiskStatus {
+    case absent
+    case readable(data: Data, appPath: String?)
+    case unreadableOrUnsafe(String)
+  }
+  static func plistStatus(at destination: URL = target) -> PlistDiskStatus {
+    var lst = stat()
+    if lstat(destination.path, &lst) != 0 {
+      return errno == ENOENT ? .absent : .unreadableOrUnsafe("无法读取守护配置属性")
+    }
+    guard (lst.st_mode & S_IFMT) == S_IFREG, lst.st_uid == getuid(), lst.st_nlink == 1 else {
+      return .unreadableOrUnsafe("守护配置不是安全的普通文件或存在链接")
+    }
+    guard let data = readRegisteredData(at: destination) else {
+      return .unreadableOrUnsafe("守护配置无法安全读取")
+    }
+    let appPath: String? = {
+      guard let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? Node,
+        info["Label"] as? String == label,
+        let args = info["ProgramArguments"] as? [String], args.count >= 5
+      else { return nil }
+      return args[4]
+    }()
+    return .readable(data: data, appPath: appPath)
+  }
+  static func cdHash(of app: URL) -> String? {
+    guard let info = try? output("/usr/bin/codesign", ["-dv", "--verbose=4", app.path]),
+      let line = info.split(separator: "\n").first(where: { $0.hasPrefix("CDHash=") })
+    else { return nil }
+    let hash = String(line.dropFirst(7))
+    guard hash.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil else { return nil }
+    return hash
+  }
   static func writePlistAtomically(_ data: Data, to destination: URL = target) throws {
+    if RuntimeEnv.isCandidate && RuntimeEnv.isProductionPath(destination) {
+      throw Problem("候选隔离模式禁止写入生产 LaunchAgent")
+    }
     let dir = destination.deletingLastPathComponent()
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     let tmp = dir.appendingPathComponent(".\(label).\(UUID().uuidString).tmp")
@@ -69,12 +112,18 @@ enum Resident {
         offset += n
       }
     }
-    if ok { ok = (fsync(fd) == 0) }
+    if ok { ok = (fchmod(fd, 0o600) == 0 && fsync(fd) == 0) }
     close(fd)
     guard ok else { throw Problem("登录守护配置写入不完整") }
     if rename(tmp.path, destination.path) != 0 {
       throw Problem("无法更新登录守护配置")
     }
+    // B04: sync parent directory so atomic rename is durable before post-write verification.
+    let dfd = open(dir.path, O_RDONLY | O_DIRECTORY)
+    guard dfd >= 0 else { throw Problem("登录守护目录无法同步") }
+    let synced = (fsync(dfd) == 0)
+    close(dfd)
+    guard synced else { throw Problem("登录守护目录同步失败") }
   }
   static func readRegisteredData(at destination: URL = target) -> Data? {
     let fd = open(destination.path, O_RDONLY | O_NOFOLLOW)
@@ -182,6 +231,8 @@ final class CoreWatch {
   deinit { timer.cancel() }
   static func gone(_ pid: pid_t) -> Bool { pid > 1 && kill(pid, 0) != 0 && errno == ESRCH }
   private func check() {
+    // B01: Candidate builds MUST NEVER probe the production Clash unix socket.
+    if RuntimeEnv.isCandidate { return }
     if Self.gone(pid) {
       pid = 0
       DispatchQueue.main.async { [weak self] in self?.onExit?() }

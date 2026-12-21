@@ -4,6 +4,7 @@ import Foundation
 // Single source of truth for preview / candidate / release isolation boundaries.
 // In "candidate" mode, ANY missing or colliding isolation setting fails closed —
 // never silently falling back to production paths, ports, LaunchAgent, or live system proxy.
+// B01: Candidate identity baked into Info.plist or Bundle ID is IMMUTABLE and cannot be downgraded via env vars.
 enum BuildMode: String {
   case preview = "preview"
   case candidate = "candidate"
@@ -12,29 +13,50 @@ enum BuildMode: String {
 
 enum RuntimeEnv {
   static let productionBundleID = "io.github.aluoaction-ai.router-preview"
+  static let legacyProductionBundleIDs: Set<String> = [
+    "io.github.aluoaction-ai.router-preview",
+    "io.github.aluoaction-ai.ip-exit-router",
+    "io.github.aluoaction-ai.router",
+  ]
   static let productionDataDirName = "io.github.aluoaction-ai.router-preview"
   static let productionListenPort = 17891
+  static let candidateDefaultListenPort = 27891
   static let productionGuardLabel = "io.github.aluoaction-ai.router-preview.guard"
   static let productionInstallDirs = ["/Applications", "/Volumes/MacData/03_Apps/Applications"]
 
   static var info: [String: Any] { Bundle.main.infoDictionary ?? [:] }
 
+  // Bundle-baked candidate identity can NEVER be downgraded by ROUTER_BUILD_MODE or any environment variable.
+  static var isBundledCandidate: Bool {
+    if (info["RouterBuildMode"] as? String) == BuildMode.candidate.rawValue {
+      return true
+    }
+    if let bid = Bundle.main.bundleIdentifier, bid.lowercased().contains("candidate") {
+      return true
+    }
+    return false
+  }
+
   static var buildMode: BuildMode {
+    if isBundledCandidate {
+      return .candidate
+    }
+    // Non-candidate CLI / test harnesses may opt INTO candidate mode via env var, never downgrade out of it.
     if let envMode = ProcessInfo.processInfo.environment["ROUTER_BUILD_MODE"],
-      let parsed = BuildMode(rawValue: envMode)
+      envMode == BuildMode.candidate.rawValue
     {
-      return parsed
+      return .candidate
     }
     if let raw = info["RouterBuildMode"] as? String, let parsed = BuildMode(rawValue: raw) {
       return parsed
     }
-    return .preview
+    return .release
   }
 
   static var isCandidate: Bool { buildMode == .candidate }
 
   static var bundleID: String {
-    Bundle.main.bundleIdentifier ?? productionBundleID
+    Bundle.main.bundleIdentifier ?? (isCandidate ? "io.github.aluoaction-ai.router-candidate" : productionBundleID)
   }
 
   static var dataDirectoryURL: URL {
@@ -111,19 +133,36 @@ enum RuntimeEnv {
     return LiveSystemProxyStore()
   }
 
+  // Unified environment route & VPN readers so candidate builds NEVER query live production routes/VPNs.
+  static func currentRoutes() -> Set<String> {
+    if isCandidate { return ["en0"] }
+    return VPNInventory.routes()
+  }
+
+  static func currentVPNInventory() throws -> VPNInventory {
+    if isCandidate { return VPNInventory() }
+    return try VPNInventory.read()
+  }
+
   static func isProductionPath(_ url: URL) -> Bool {
     let resolved = url.resolvingSymlinksInPath().path
+    let raw = url.path
     let prodData = fm.homeDirectoryForCurrentUser
       .appendingPathComponent("Library/Application Support/" + productionDataDirName)
+      .resolvingSymlinksInPath().path
+    let launchAgentsDir = fm.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/LaunchAgents")
       .resolvingSymlinksInPath().path
     let prodAgent = fm.homeDirectoryForCurrentUser
       .appendingPathComponent("Library/LaunchAgents/" + productionGuardLabel + ".plist")
       .resolvingSymlinksInPath().path
-    if resolved == prodData || resolved.hasPrefix(prodData + "/") { return true }
-    if resolved == prodAgent { return true }
-    for dir in productionInstallDirs {
-      let d = URL(fileURLWithPath: dir).resolvingSymlinksInPath().path
-      if resolved == d || resolved.hasPrefix(d + "/") { return true }
+    for p in [resolved, raw] {
+      if p == prodData || p.hasPrefix(prodData + "/") { return true }
+      if p == prodAgent || p == launchAgentsDir || p.hasPrefix(launchAgentsDir + "/") { return true }
+      for dir in productionInstallDirs {
+        let d = URL(fileURLWithPath: dir).resolvingSymlinksInPath().path
+        if p == d || p.hasPrefix(d + "/") { return true }
+      }
     }
     return false
   }
@@ -140,14 +179,14 @@ enum RuntimeEnv {
     allowProdSources: Bool = allowProductionSources
   ) throws {
     guard !bundleIdentifier.isEmpty,
-      bundleIdentifier != productionBundleID,
-      bundleIdentifier.contains("candidate")
+      !legacyProductionBundleIDs.contains(bundleIdentifier),
+      bundleIdentifier.lowercased().contains("candidate")
     else {
       throw Problem("候选隔离校验失败：Bundle ID 缺失或与生产版本重合")
     }
     guard (1024...65535).contains(port),
       port != productionListenPort,
-      ![7890, 7897, 7898, 7899, 9090, 9097].contains(port)
+      ![7890, 7897, 7898, 7899, 9090, 9097, 19091, 19092].contains(port)
     else {
       throw Problem("候选隔离校验失败：监听端口缺失、非法或与生产/常见代理端口冲突")
     }
@@ -158,6 +197,7 @@ enum RuntimeEnv {
       throw Problem("候选隔离校验失败：数据目录缺失或与生产目录重合")
     }
     guard guardLabel != productionGuardLabel,
+      guardLabel.lowercased().contains("candidate"),
       !isProductionPath(guardTarget)
     else {
       throw Problem("候选隔离校验失败：守护配置与生产 LaunchAgent 重合")
@@ -182,6 +222,22 @@ final class SimulatedSystemProxyStore: ProxySystemStore {
     "candidate-sim-en0": ("en0", ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0])
   ]
   private var dyn: Node = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
+
+  func reset(to dict: Node = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]) {
+    lock.lock()
+    defer { lock.unlock() }
+    services = ["candidate-sim-en0": ("en0", dict)]
+    dyn = dict
+  }
+
+  func simulateExternalProxyChange(_ dict: Node) {
+    lock.lock()
+    defer { lock.unlock() }
+    for (k, v) in services {
+      services[k] = (v.bsd, dict)
+    }
+    dyn = dict
+  }
 
   func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)] {
     lock.lock()
