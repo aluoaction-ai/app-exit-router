@@ -5,21 +5,46 @@ import Foundation
 struct Address: Codable, Equatable {
   let ip, country, region, asn: String
   init(_ data: Data, family: Int32) throws {
-    guard let d = try JSONSerialization.jsonObject(with: data) as? Node,
-      let ip = d["ip"] as? String, let country = d["country"] as? String,
-      let region = d["region"] as? String, !region.isEmpty,
-      let org = d["org"] as? String, let asn = org.split(separator: " ").first,
-      asn.hasPrefix("AS"), Int(asn.dropFirst(2)) != nil,
-      country.range(of: "^[A-Z]{2}$", options: .regularExpression) != nil, region.count <= 96,
-      !region.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-      !ip.contains("\0")
+    guard let d = try JSONSerialization.jsonObject(with: data) as? Node else {
+      throw Problem("出口信息格式无效")
+    }
+    if let ok = d["success"] as? Bool, !ok {
+      throw Problem("出口查询接口返回失败")
+    }
+    guard let ip = d["ip"] as? String, !ip.contains("\0") else {
+      throw Problem("出口信息缺少地址")
+    }
+    // Support ipinfo.io (`country`), api.ip.sb / get.geojs.io / ipwho.is (`country_code`).
+    let countryCandidates = [d["country_code"] as? String, d["country"] as? String].compactMap { $0 }
+    guard let country = countryCandidates.first(where: {
+      $0.range(of: "^[A-Z]{2}$", options: .regularExpression) != nil
+    }) else { throw Problem("出口信息缺少国家代码") }
+    let rawRegion = [d["region"] as? String, d["region_name"] as? String, d["city"] as? String]
+      .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .first(where: { !$0.isEmpty }) ?? ""
+    guard !rawRegion.isEmpty, rawRegion.count <= 96,
+      !rawRegion.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     else { throw Problem("出口信息不完整") }
+    func normalizeASN(_ value: Any?) -> String? {
+      if let n = value as? Int, n > 0 { return "AS\(n)" }
+      if let n = value as? NSNumber, n.intValue > 0, !(value is Bool) { return "AS\(n.intValue)" }
+      if let s = value as? String {
+        let first = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").first.map(String.init) ?? ""
+        if first.hasPrefix("AS"), Int(first.dropFirst(2)) != nil { return first }
+        if Int(first) != nil && !first.isEmpty { return "AS\(first)" }
+      }
+      return nil
+    }
+    let conn = d["connection"] as? Node
+    guard let asn = normalizeASN(d["org"]) ?? normalizeASN(d["asn"]) ?? normalizeASN(conn?["asn"]) else {
+      throw Problem("出口信息缺少 ASN")
+    }
     var bytes = in6_addr()
     guard inet_pton(family, ip, &bytes) == 1 else { throw Problem("地址族不匹配") }
     self.ip = ip
     self.country = country
-    self.region = region
-    self.asn = String(asn)
+    self.region = rawRegion
+    self.asn = asn
   }
   var display: String { "\(ip) · \(country) \(region) · \(asn)" }
 }
@@ -27,7 +52,9 @@ struct ExitPair: Codable, Equatable {
   let v4: Address
   let v6: Address?  // read legacy profiles without using IPv6 for routing or comparisons
   init(v4: Address, v6: Address? = nil) { self.v4 = v4; self.v6 = v6 }
-  static func == (a: ExitPair, b: ExitPair) -> Bool { a.v4 == b.v4 }
+  static func == (a: ExitPair, b: ExitPair) -> Bool {
+    a.v4.ip == b.v4.ip && a.v4.country == b.v4.country && a.v4.asn == b.v4.asn
+  }
   var display: String { v4.display }
 }
 
@@ -152,8 +179,35 @@ func probeSingleLine(_ plan: Plan, _ i: Int, override: Plan? = nil, retryTranspo
   guard effective.ports.indices.contains(i) else { throw Problem("缺少线路端口") }
   return try probeLine(effective, i, retryTransport)
 }
+private final class ProbeEndpointRegistry {
+  static let shared = ProbeEndpointRegistry()
+  // All HTTPS IPv4+Country+Region+ASN providers queried strictly through the pinned node line (zero direct fallback).
+  private let endpoints = [
+    "https://api.ip.sb/geoip",
+    "https://get.geojs.io/v1/ip/geo.json",
+    "https://ipwho.is/",
+    "https://ipinfo.io/json",
+  ]
+  private let lock = NSLock()
+  private var cooldownUntil = [String: Date]()
+
+  func orderedEndpoints(now: Date = Date()) -> [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    let healthy = endpoints.filter { (cooldownUntil[$0] ?? .distantPast) <= now }
+    let cooling = endpoints.filter { (cooldownUntil[$0] ?? .distantPast) > now }
+    return healthy + cooling
+  }
+
+  func markRateLimited(_ url: String, seconds: TimeInterval = 600) {
+    lock.lock()
+    cooldownUntil[url] = Date().addingTimeInterval(seconds)
+    lock.unlock()
+  }
+}
+
 private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws -> ExitPair {
-  func fetch(_ host: String, _ family: Int32, attempts:Int) throws -> Address {
+  func fetchOnce(_ urlString: String, _ family: Int32) throws -> (address: Address?, exitCode: Int32) {
     let p = Process()
     let output = Pipe()
     let input = Pipe()
@@ -168,7 +222,7 @@ private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws ->
     // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
     p.arguments = [
       "-q", "-4", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
-      "http://127.0.0.1:\(plan.ports[i])", "--config", "-", "https://" + host + "/json",
+      "http://127.0.0.1:\(plan.ports[i])", "--config", "-", urlString,
     ]
     p.standardInput = input
     p.standardOutput = output
@@ -182,19 +236,32 @@ private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws ->
     let data = output.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     guard p.terminationStatus == 0 else {
-      if attempts>0 && [7,22,28,35,52,55,56].contains(p.terminationStatus) {
-        Thread.sleep(forTimeInterval:attempts==2 ? 1 : 3)
-        return try fetch(host,family,attempts:attempts-1)
-      }
-      throw Problem(
-        labels[i] + " IPv4"
-          + " 无法连接，已保留固定节点（网络代码 \(p.terminationStatus)）")
+      return (nil, p.terminationStatus)
     }
-    let addr = try Address(data, family: family)
-    return addr
+    return (try? Address(data, family: family), 0)
+  }
+
+  func fetchAcrossProviders(_ family: Int32, attempts: Int) throws -> Address {
+    var lastCode: Int32 = 0
+    for url in ProbeEndpointRegistry.shared.orderedEndpoints() {
+      let res = try fetchOnce(url, family)
+      if let addr = res.address { return addr }
+      lastCode = res.exitCode
+      if res.exitCode == 22 {
+        // HTTP 429/403 from a shared exit IP -> cool down this probe endpoint and immediately try next provider on the SAME pinned line!
+        ProbeEndpointRegistry.shared.markRateLimited(url)
+      }
+    }
+    if attempts > 0 && [7, 22, 28, 35, 52, 55, 56].contains(lastCode) {
+      Thread.sleep(forTimeInterval: attempts == 2 ? 1 : 3)
+      return try fetchAcrossProviders(family, attempts: attempts - 1)
+    }
+    throw Problem(
+      labels[i] + " IPv4"
+        + " 无法连接，已保留固定节点（网络代码 \(lastCode)）")
   }
   return try ExitPair(
-    v4: fetch("ipinfo.io", AF_INET,attempts:retryTransport ? 2 : 0))
+    v4: fetchAcrossProviders(AF_INET, attempts: retryTransport ? 2 : 0))
 }
 
 func parsePeer(_ data: Data, _ ids: Set<String>) throws -> [String: ExitPair] {

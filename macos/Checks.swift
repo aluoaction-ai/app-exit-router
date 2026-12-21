@@ -2591,6 +2591,21 @@ int main(int argc, char **argv) {
             precondition(rs.sourceIDs[0] == scanned[0].id && !rs.catalogs[0].isEmpty, "restoreSources failed to match legacy config.yaml via aliasIDs")
             print("[DedupeAlias1106] PASS legacy config.yaml ID transparently restored via deduped profile aliasIDs")
         }
+        // --- H. Multi-provider HTTPS IPv4 Address parsing (api.ip.sb, get.geojs.io, ipwho.is, ipinfo.io) ---
+        do {
+            let aIpInfo = try Address(JSONSerialization.data(withJSONObject: ["ip": "198.51.100.10", "country": "JP", "region": "Tokyo", "org": "AS209554 ExampleNet"]), family: AF_INET)
+            let aIpSB = try Address(JSONSerialization.data(withJSONObject: ["ip": "198.51.100.10", "country": "Japan", "country_code": "JP", "city": "Tokyo", "asn": 209554]), family: AF_INET)
+            let aGeoJS = try Address(JSONSerialization.data(withJSONObject: ["ip": "198.51.100.10", "country": "Japan", "country_code": "JP", "region": "Tokyo Prefecture", "asn": 209554]), family: AF_INET)
+            let aIpWho = try Address(JSONSerialization.data(withJSONObject: ["success": true, "ip": "198.51.100.10", "country": "Japan", "country_code": "JP", "region": "Tokyo", "connection": ["asn": 209554]]), family: AF_INET)
+            precondition(aIpInfo.country == "JP" && aIpSB.country == "JP" && aGeoJS.country == "JP" && aIpWho.country == "JP")
+            precondition(aIpInfo.asn == "AS209554" && aIpSB.asn == "AS209554" && aGeoJS.asn == "AS209554" && aIpWho.asn == "AS209554")
+            precondition(ExitPair(v4: aIpInfo) == ExitPair(v4: aIpSB) && ExitPair(v4: aIpInfo) == ExitPair(v4: aGeoJS) && ExitPair(v4: aIpInfo) == ExitPair(v4: aIpWho))
+            let badWho = try JSONSerialization.data(withJSONObject: ["success": false, "ip": "198.51.100.10", "country_code": "JP", "region": "Tokyo", "connection": ["asn": 209554]])
+            precondition((try? Address(badWho, family: AF_INET)) == nil)
+            let badNoASN = try JSONSerialization.data(withJSONObject: ["ip": "198.51.100.10", "country_code": "JP", "region": "Tokyo"])
+            precondition((try? Address(badNoASN, family: AF_INET)) == nil)
+            print("[MultiProbe1106] PASS multi-provider IPv4+Country+ASN parsing & cross-provider ExitPair stability")
+        }
         print("[Release1106] ALL ISOLATED SUITES PASSED")
     }
 }
