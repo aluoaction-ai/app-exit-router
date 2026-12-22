@@ -151,7 +151,12 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         session.scanUpstreams()
         session.savedOnce = session.claimSavedOnce()
         session.scanDomestic(approvedOnly: true)
-        if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
+        if Array(CommandLine.arguments.dropFirst()) == ["--exclusive-once"] {
+          DispatchQueue.main.async {
+            do { try self.session.requestExclusive() }
+            catch { self.session.failStart(error.localizedDescription) }
+          }
+        } else if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
           session.beginJapanOnce()
         }
       } else {
@@ -1362,7 +1367,7 @@ if RuntimeEnv.isCandidate && !snapshot {
   }
   let forbiddenProdCLI = [
     "--check-pins", "--check-saved-pins", "--check-apps", "--check-sources",
-    "--register-login", "--enroll", "--routes", "--audit",
+    "--exclusive-once", "--register-login", "--enroll", "--routes", "--audit",
   ]
   if forbiddenProdCLI.contains(where: CommandLine.arguments.contains) {
     fputs("FAIL candidate isolation blocks production CLI flags\n", stderr)
@@ -1374,10 +1379,10 @@ if CommandLine.arguments.contains("--check-pins") || CommandLine.arguments.conta
   do {
     let test = Session(observe: false)
     test.profile = try test.decode(test.file)
-    test.restoreSources(Subscription.scan())
+    test.restoreSources(test.mergedSourcesList(discovered: Subscription.scan()))
     test.localApps = DomesticApp.scan([])
-    test.observation = try Observation.sample()
     let saved = CommandLine.arguments.contains("--check-saved-pins")
+    if !saved { test.observation = try Observation.sample() }
     if !saved { try test.useCurrentJapan() }
     if saved && test.profile.dual == true && !test.catalogs[1].isEmpty {
       let swapped = try test.promotedSources()
@@ -1389,12 +1394,14 @@ if CommandLine.arguments.contains("--check-pins") || CommandLine.arguments.conta
         restored.profile.expected == test.profile.expected else { throw Problem("主备预演不一致") }
       print("PASS primary swap on detected subscriptions, no changes saved")
     }
-    let view = try Observation.sample()
-    guard view.capable, view.warning == nil, view.seal == test.profile.ruleSeal,
-      test.enabled.count == 3, test.pending.isEmpty, !test.takeover.pending
+    if !saved {
+      let view = try Observation.sample()
+      guard view.capable, view.warning == nil, view.seal == test.profile.ruleSeal else { throw Problem("Clash 策略未就绪") }
+    }
+    guard test.enabled.count == 3, test.pending.isEmpty, !test.takeover.pending
     else { throw Problem("环境或固定节点未就绪") }
     try verifyCore(previewCore)
-    let candidate = try test.candidatePlan(prepare: true)
+    let candidate = try test.candidatePlan(prepare: !saved)
 
     try test.engine.start(previewCore, candidate, previewPort, guarded: true)
     defer { test.engine.stop() }

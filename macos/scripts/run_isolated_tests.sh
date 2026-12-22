@@ -40,8 +40,8 @@ if [[ -x "$ROOT/out/candidate/RouterCandidate.app/Contents/MacOS/IPExitStabilize
   fi
   echo "PASS candidate isolation & env-downgrade immunity & prod-CLI blocking"
 fi
-if [[ -x "$ROOT/out/release_1108/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" ]]; then
-  if "$ROOT/out/release_1108/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" --verify-candidate-isolation >/dev/null 2>&1; then
+if [[ -x "$ROOT/out/release_1109/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" ]]; then
+  if "$ROOT/out/release_1109/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" --verify-candidate-isolation >/dev/null 2>&1; then
     echo "FAIL: release bundle passed --verify-candidate-isolation"; exit 1
   fi
   echo "PASS release bundle rejects --verify-candidate-isolation (expected exit 78)"

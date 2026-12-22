@@ -577,6 +577,10 @@ extension Session {
       if value == "1" && !countryDraft.isEmpty {
         throw Problem("存在未完成的国家更改草稿，请先选定同国节点或点击「取消更改」")
       }
+      if value == "1" && body["mode"] == "exclusive" {
+        try requestExclusive()
+        return ok
+      }
       if value == "1" && body["mode"] == "japan" {
         guard !starting, plan == nil, !scanning, !damaged, !takeover.pending, denied.isEmpty,
           let now = try? Observation.sample(), now.capable, now.warning == nil,

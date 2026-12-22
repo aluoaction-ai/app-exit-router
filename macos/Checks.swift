@@ -71,6 +71,15 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         let sid=UUID()
         let inventory=VPNInventory.parse("* (Connected)   \(sid.uuidString) VPN (com.example.test) \"Demo\" [VPN]")
         precondition(inventory.services[sid]=="Demo" && inventory.active==[sid])
+        let mesh = VPNInventory.parse("* (Connected)   \(sid.uuidString) VPN (io.tailscale.ipn.macsys) \"Test\" [VPN]")
+        precondition(mesh.active == [sid] && mesh.blocking(["en0","no-v6"]).isEmpty)
+        precondition(mesh.blocking(["utun4"]) == [sid] && inventory.blocking(["en0"]) == [sid])
+        let retired: Node = ["HTTPEnable":1, "HTTPProxy":"127.0.0.1", "HTTPPort":7890, "ExceptionsList":["example.invalid"]]
+        let released = try Exclusive.stoppedSettings(retired, port:7890)
+        precondition(ProxyReceipt.available(released) && released["ExceptionsList"] as? [String] == ["example.invalid"])
+        precondition((try? Exclusive.stoppedSettings(retired, port:7897)) == nil)
+        precondition((try? Exclusive.stoppedSettings(["ProxyAutoConfigEnable":1], port:nil)) == nil)
+        precondition((try? Exclusive.stoppedSettings(["HTTPEnable":1,"HTTPProxy":"example.invalid","HTTPPort":7890], port:7890)) == nil)
         let detected=try inventory.target(seal:nil,routes:["utun4"])
         precondition(detected == .system(sid))
         precondition((try? inventory.target(seal:"seal",routes:["utun4"])) == nil)
@@ -1673,7 +1682,7 @@ int main(int argc, char **argv) {
         // Ad-hoc sign the test bundle so we verify REAL codesign + REAL arm64 lipo validation!
         _ = try Resident.output("/usr/bin/codesign", ["--force", "--deep", "-s", "-", appBundle.path])
         let goodZipURL = dir.appendingPathComponent("IPExitStabilizer-macOS-arm64-v1.10.6.zip")
-        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--keepParent", appBundle.path, goodZipURL.path])
+        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", appBundle.path, goodZipURL.path])
         let goodZip = try Data(contentsOf: goodZipURL)
         let goodSHA = SHA256.hash(data: goodZip).map { String(format: "%02x", $0) }.joined()
         let goodSig = try updPriv.signature(for: Data((goodZipURL.lastPathComponent + "\n").utf8) + goodZip)
@@ -1682,7 +1691,7 @@ int main(int argc, char **argv) {
         try fm.createDirectory(at: badSymStage, withIntermediateDirectories: true)
         try fm.createSymbolicLink(at: badSymStage.appendingPathComponent("evil_link"), withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
         let badSymZip = dir.appendingPathComponent("bad_sym.zip")
-        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--keepParent", badSymStage.path, badSymZip.path])
+        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", badSymStage.path, badSymZip.path])
         precondition((try? MacUpdate.validateZipEntries(zipPath: badSymZip)) == nil)
         try MacUpdate.validateZipEntries(zipPath: goodZipURL)
         func makeMacRel(tag: String, ver: String, pre: Bool, size: Int, digest: String, includeSig: Bool = true) -> Node {
@@ -2025,6 +2034,20 @@ int main(int argc, char **argv) {
         let simTK = Takeover(receipt: simTKFile)
         let simServices = try simStore.readEnabledServices().map { try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict) }
         let simSnap = PriorNetworkSnapshot.classify(services: simServices, routes: ["en0"], vpnActive: false, vpnUncertain: false, ownerLookup: { _ in verifiedA })
+        simStore.reset(to: retired)
+        func exclusiveSnapshot(_ dict: Node) throws -> PriorNetworkSnapshot {
+            let service = try NetworkServiceSnapshot.capture(serviceID:"candidate-sim-en0", bsdName:"en0", dict:dict)
+            return PriorNetworkSnapshot.classify(services:[service],routes:["en0"],vpnActive:false,vpnUncertain:false,ownerLookup:{ _ in verifiedA },txID:simSnap.txID)
+        }
+        let oldProxy = try exclusiveSnapshot(retired), cleanProxy = try exclusiveSnapshot(released)
+        precondition((try? simTK.install(.none, snapshot:cleanProxy, retired:oldProxy, store:simStore, routesProvider:{ ["en0"] }, isListeningFn:{ _ in true })) == nil)
+        precondition(!simTK.pending && simStore.dynamicProxy()?["HTTPPort"] as? Int == 7890)
+        try simTK.install(.none, snapshot:cleanProxy, retired:oldProxy, store:simStore, routesProvider:{ ["en0"] }, isListeningFn:{ _ in false })
+        precondition(ProxyReceipt.owns(simStore.dynamicProxy() ?? [:]))
+        try simTK.restore(store:simStore)
+        precondition(!simTK.pending && ProxyReceipt.available(simStore.dynamicProxy() ?? [:]))
+        print("PASS exclusive handoff rejects rebound port, commits once and restores OFF")
+        simStore.reset()
         // B02: Takeover.install verifies against SimulatedSystemProxyStore (NOT real SCDynamicStore)!
         try simTK.install(PreviousVPN.none, claimedPort: nil, snapshot: simSnap, store: simStore, routesProvider: { ["en0"] })
         precondition(simTK.pending && ProxyReceipt.owns(simStore.dynamicProxy() ?? [:]))
@@ -2306,7 +2329,7 @@ int main(int argc, char **argv) {
         try PropertyListSerialization.data(fromPropertyList: infoPlist, format: .xml, options: 0).write(to: x86Stage.appendingPathComponent("Contents/Info.plist"))
         _ = try Resident.output("/usr/bin/codesign", ["--force", "--deep", "-s", "-", x86Stage.path])
         let x86ZipURL = dir.appendingPathComponent("x86.zip")
-        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--keepParent", x86Stage.path, x86ZipURL.path])
+        _ = try Resident.output("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", x86Stage.path, x86ZipURL.path])
         let x86ZipData = try Data(contentsOf: x86ZipURL)
         let x86StateDir = dir.appendingPathComponent("x86_state")
         let x86Parent = dir.appendingPathComponent("x86_parent")
@@ -2690,6 +2713,6 @@ int main(int argc, char **argv) {
             precondition(qStore.dynamicProxy()?["HTTPPort"] as? Int == 7890)
             print("[QuitReceipt1108] PASS refuses dismiss while 17891 active, safely clears stale receipt after external :7890 takeover without touching :7890")
         }
-        print("[Release1108] ALL ISOLATED SUITES PASSED")
+        print("[Release1109] ALL ISOLATED SUITES PASSED")
     }
 }

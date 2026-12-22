@@ -52,6 +52,7 @@ with zipfile.ZipFile(zp, "r") as zf:
         stripped = name.rstrip("/")
         parts = stripped.split("/")
         assert all(p not in ("", ".", "..") for p in parts), f"bad segment: {name}"
+        assert not any(p.startswith("._") for p in parts), "AppleDouble metadata breaks updater manifest"
         mode = info.external_attr >> 16
         ft = stat.S_IFMT(mode)
         assert ft in (0, stat.S_IFREG, stat.S_IFDIR), f"symlink/special: {name}"

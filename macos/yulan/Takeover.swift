@@ -8,6 +8,10 @@ struct VPNInventory: Equatable {
   var services = [UUID: String]()
   var active = Set<UUID>()
   var uncertain = false
+  var tailscale = Set<UUID>()
+  func blocking(_ routes: Set<String>) -> Set<UUID> {
+    Self.physical(routes) ? active.subtracting(tailscale) : active
+  }
   static func parse(_ text: String) -> VPNInventory {
     var result = VPNInventory()
     let pattern = #"\(([A-Za-z ]+)\)\s+([0-9a-fA-F-]{36})\s+"#
@@ -27,6 +31,10 @@ struct VPNInventory: Equatable {
       result.services[id] = parts.count >= 3 ? String(parts[1].prefix(60)) : "系统 VPN"
       if line[range].hasPrefix("(Connected)") {
         result.active.insert(id)
+        let provider = line[range.upperBound...].split(separator: "\"").first ?? ""
+        if provider.trimmingCharacters(in: .whitespaces) == "VPN (io.tailscale.ipn.macsys)" {
+          result.tailscale.insert(id)
+        }
       } else if !line[range].hasPrefix("(Disconnected)") {
         result.uncertain = true
       }
@@ -900,6 +908,7 @@ struct ProxyReceipt: Codable {
     restore: ProxyReceipt? = nil,
     claimedPort: Int? = nil,
     snapshot: PriorNetworkSnapshot? = nil,
+    retired: PriorNetworkSnapshot? = nil,
     store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore,
     ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
     isListeningFn: @escaping (Int) -> Bool = listening,
@@ -952,9 +961,19 @@ struct ProxyReceipt: Codable {
     let services = try store.readEnabledServices()
     guard !services.isEmpty else { throw invalid }
     for svc in services {
-      let next = try pointingHere(svc.dict, vergePort: previousPort)
+      var baseline = svc.dict
+      if let retired {
+        guard let old = retired.services.first(where: { $0.serviceID == svc.id }),
+          let expected = snapshot?.services.first(where: { $0.serviceID == svc.id }),
+          snapshot?.kind == "off", snapshot?.txID == retired.txID, claimedPort == nil,
+          services.count == retired.services.count else { throw invalid }
+        baseline = try Exclusive.stoppedSettings(svc.dict, port: old.enabledEndpoints.first?.port)
+        guard try NetworkServiceSnapshot.capture(serviceID: svc.id, bsdName: svc.bsdName, dict: baseline) == expected
+        else { throw invalid }
+      }
+      let next = try pointingHere(baseline, vergePort: previousPort)
       saved[svc.id] = try PropertyListSerialization.data(
-        fromPropertyList: svc.dict.filter { keys.contains($0.key) }, format: .binary, options: 0)
+        fromPropertyList: baseline.filter { keys.contains($0.key) }, format: .binary, options: 0)
       expectedBefore[svc.id] = svc.dict
       updates[svc.id] = next
     }
@@ -984,6 +1003,7 @@ struct ProxyReceipt: Codable {
     try writeExclusively(receipt, to: file)
     var didCommit = false
     func installOwnerCheck() throws {
+      if let port = retired?.claimedPort, isListeningFn(port) { throw Problem("原代理端口重新上线，已取消") }
       guard let port = claimedPort, let snapOwner = snapshot?.claimedOwner else { return }
       guard isListeningFn(port) else {
         throw Problem("等待授权期间原代理端口 :\(port) 已断开，未提交接管")
@@ -998,7 +1018,7 @@ struct ProxyReceipt: Codable {
       try store.applyTransactional(
         updates: updates,
         expectedBefore: expectedBefore,
-        ownerCheck: claimedPort != nil ? installOwnerCheck : nil,
+        ownerCheck: claimedPort != nil || retired != nil ? installOwnerCheck : nil,
         isCancelled: isCancelled,
         onPhase: { ph in
           try updatePhase(at: file, matchingTxID: txID, phase: ph, committed: ph == .partialOrUncertain || ph == .applied)
@@ -1037,6 +1057,7 @@ struct Takeover {
     _ previous: PreviousVPN,
     claimedPort: Int? = nil,
     snapshot: PriorNetworkSnapshot? = nil,
+    retired: PriorNetworkSnapshot? = nil,
     store: ProxySystemStore = RuntimeEnv.defaultSystemProxyStore,
     routesProvider: @escaping () -> Set<String> = RuntimeEnv.currentRoutes,
     ownerLookup: @escaping (Int) -> PortOwner = UpstreamDiscovery.owner(of:),
@@ -1060,7 +1081,7 @@ struct Takeover {
       claim: {
         try ProxyReceipt.apply(
           file: receipt, previous: PreviousVPN.none,
-          claimedPort: claimedPort, snapshot: mySnap, store: store,
+          claimedPort: claimedPort, snapshot: mySnap, retired: retired, store: store,
           ownerLookup: ownerLookup, isListeningFn: isListeningFn, isCancelled: isCancelled)
         if isCancelled?() == true { throw Problem("等待系统代理生效期间操作已取消") }
         try Self.waitForProxy(store: store)
@@ -1227,7 +1248,7 @@ struct Takeover {
 
 extension Session {
   var takeover: Takeover { Takeover(receipt: directory.appendingPathComponent("handoff.json")) }
-  func setEnabled(_ enable: Bool, localOnly: Bool = false) throws {
+  func setEnabled(_ enable: Bool, localOnly: Bool = false, exclusive: Bool = false) throws {
     if installing { throw Problem("正在应用网络设置") }
     if !enable {
       startRequested = false
@@ -1243,6 +1264,7 @@ extension Session {
     cancelAutoReconnect()
     startError = nil
     startRequested = true
+    exclusiveRequested = exclusive && !localOnly && !isPortMode && !RuntimeEnv.isCandidate && !isolatedTestMode
     startLocal = localOnly
     startPhase = "waiting_env"
     startDeadline = ContinuousClock.now.advanced(by: .seconds(100))
@@ -1300,17 +1322,20 @@ extension Session {
         try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
       }
       let hasExternalTun = RuntimeEnv.isCandidate ? false : ((try? Observation.sample())?.tun == true)
-      guard VPNInventory.physical(routes), vpn.active.isEmpty, !vpn.uncertain, !hasExternalTun else {
+      guard VPNInventory.physical(routes), vpn.blocking(routes).isEmpty, !vpn.uncertain,
+        !hasExternalTun || exclusiveRequested else {
         throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
       }
       let snap = PriorNetworkSnapshot.classify(
-        services: services, routes: routes, vpnActive: !vpn.active.isEmpty,
+        services: services, routes: routes, vpnActive: !vpn.blocking(routes).isEmpty,
         vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
       if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
         throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
       }
       if !RuntimeEnv.isCandidate, let port = snap.claimedPort {
-        guard upstreams.contains(where: { $0.port == port && $0.usable }) else {
+        if exclusiveRequested {
+          guard (1024...65535).contains(port), port != previewPort else { throw Problem("原端口不适合独占接管") }
+        } else if !upstreams.contains(where: { $0.port == port && $0.usable }) {
           throw Problem("已有其他系统代理端口 :\(port)，未覆盖；可改用「仅开启本地入口」")
         }
       }
@@ -1351,6 +1376,7 @@ extension Session {
     }
   }
   func failStart(_ text: String) {
+    exclusiveRequested = false
     startRequested = false
     startPhase = "idle"
     startError = text

@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p out
-swiftc -target arm64-apple-macos13.0 -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift yulan/RuntimeEnv.swift yulan/AuditLog.swift yulan/Upstream.swift yulan/Resident.swift yulan/Vault.swift yulan/Reconnect.swift yulan/AutoUpdater.swift yulan/MacUpdate.swift yulan/Bridge.swift yulan/Protection.swift yulan/GroupGuard.swift yulan/Discovery.swift yulan/RouteProbe.swift yulan/Online.swift yulan/Observe.swift yulan/Session.swift yulan/Manual.swift yulan/Takeover.swift yulan/Domestic.swift Checks.swift -o out/Quark
+swiftc -target arm64-apple-macos13.0 -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift yulan/RuntimeEnv.swift yulan/AuditLog.swift yulan/Upstream.swift yulan/Resident.swift yulan/Vault.swift yulan/Reconnect.swift yulan/AutoUpdater.swift yulan/MacUpdate.swift yulan/Bridge.swift yulan/Protection.swift yulan/GroupGuard.swift yulan/Discovery.swift yulan/RouteProbe.swift yulan/Online.swift yulan/Observe.swift yulan/Session.swift yulan/Manual.swift yulan/Exclusive.swift yulan/Takeover.swift yulan/Domestic.swift Checks.swift -o out/Quark
 /usr/bin/ruby -rsocket -e '
 servers=[36782,36783,36785].map{|port| TCPServer.new("127.0.0.1",port)}
 servers.each_with_index.map{|server,i| Thread.new {

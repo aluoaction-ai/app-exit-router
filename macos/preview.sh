@@ -2,11 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.8"
-short="1.10.8"
-build=11030
+version="1.10.9"
+short="1.10.9"
+build=11031
 build_mode="release"
-app="out/release_1108/IPExitStabilizer.app"
+app="out/release_1109/IPExitStabilizer.app"
 app_name="IP出口稳定器"
 bundle_id="${MAC_BUNDLE_ID:-io.github.aluoaction-ai.router-preview}"
 cand_data_dir=""
@@ -85,6 +85,7 @@ for probe in Codex Gemini Quark ExitProbeOther; do
   cp out/routeprobe "$resources/probes/$probe"
 done
 cp yulan/adapter.js "$resources/"
+if [[ "$build_mode" == release ]]; then cp scripts/exclusive_takeover.sh "$resources/"; fi
 /usr/bin/ruby --disable-gems -rbase64 -e '
   page = File.read("../src/ui/index.html")
   raise "review changed shared UI" unless page.include?("\nrefresh();\nloadProcesses(false);")
@@ -109,7 +110,7 @@ if [[ "$build_mode" == "candidate" ]]; then
   mkdir -p out/candidate
   ditto "$app" "out/stage_zip/IPExitStabilizer.app"
   rm -f "$zip_out" "$zip_out.sha256"
-  ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
+  ditto -c -k --norsrc --noextattr --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
   rm -rf out/stage_zip
   (cd "$(dirname "$zip_out")" && shasum -a 256 "$(basename "$zip_out")" > "$(basename "$zip_out").sha256")
   cat "$zip_out.sha256"
@@ -117,7 +118,7 @@ else
   zip_out="out/$zip_name"
   ditto "$app" "out/stage_zip/IPExitStabilizer.app"
   rm -f "$zip_out" "$zip_out.sha256"
-  ditto -c -k --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
+  ditto -c -k --norsrc --noextattr --keepParent "out/stage_zip/IPExitStabilizer.app" "$zip_out"
   rm -rf out/stage_zip
   (cd "$(dirname "$zip_out")" && shasum -a 256 "$(basename "$zip_out")" > "$(basename "$zip_out").sha256")
   cat "$zip_out.sha256"

@@ -28,9 +28,11 @@ function installMacAdapter() {
     // Never offer to turn off a third-party VPN's TUN.
     closeTun.hidden=true;
     closeTun.disabled=true;
+    exclusiveBtn.hidden=d.operating_mode==='port'||!!d.active||!!d.recovery||d.build_mode==='candidate';
+    exclusiveBtn.disabled=!!progress||!!d.scanning;
     tunLabel.textContent=d.recovery?'待恢复':
       ctrl.kind==='conflict'?ctrl.label:
-      conflict?((d.clash_tun&&!d.owned?'Clash TUN 接管':ctrl.label)+' · 不会自动改动第三方 VPN，可改用「仅开启本地入口」'):
+      conflict?((d.clash_tun&&!d.owned?'Clash TUN 接管':ctrl.label)+' · 可仅开启本地入口，订阅模式也可确认后独占接管'):
       d.operating_mode==='port'?'上游端口模式 · 不改第三方 VPN':
       d.owned&&!d.starting?'稳定器已接管系统代理':'';
     localOnlyBtn.hidden=!conflict||!!d.active||!!d.recovery;
@@ -767,7 +769,11 @@ function installMacAdapter() {
   localOnlyBtn.className='btn btn-sm';
   localOnlyBtn.hidden=true;
   tunBar.className='mac-tun-bar';
-  tunBar.replaceChildren(tunLabel,localOnlyBtn,closeTun);
+  const exclusiveBtn=button('停止其他代理并接管',()=>toggleProxy('exclusive'));
+  exclusiveBtn.id='macExclusive';
+  exclusiveBtn.className='btn btn-sm';
+  exclusiveBtn.title='先核验固定节点，再经确认停止 Clash Verge 和阡陌星云后台服务';
+  tunBar.replaceChildren(tunLabel,exclusiveBtn,localOnlyBtn,closeTun);
   const directTab=el('seg-whitelist');
   directTab.addEventListener('click',()=>{
     if(latestStatus&&!latestStatus.app_scan&&(!latestStatus.active||!(latestStatus.local_apps||[]).length))action('domestic/scan');

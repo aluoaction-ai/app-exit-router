@@ -795,7 +795,7 @@ enum UpstreamDiscovery {
         detail: "遵循系统代理的 TCP 经 127.0.0.1:\(previewPort) 转发", externalConflict: false)
     }
     let hasTun = clashObservation?.tun == true
-    let activeSysVPN = !(vpnInventory?.active.isEmpty ?? true)
+    let activeSysVPN = !(vpnInventory?.blocking(routes ?? []).isEmpty ?? true)
     let utunRoute = routes?.contains(where: { $0.hasPrefix("utun") }) == true
     if hasTun {
       return NetworkControllerStatus(

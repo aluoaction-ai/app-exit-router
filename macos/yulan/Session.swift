@@ -815,6 +815,7 @@ final class Session {
     }
     catch { failStart((error as? Problem)?.errorDescription ?? "日本接管未完成") }
   }
+  var exclusiveRequested = false
   var startRequested = false, startLocal = false
   var starting: Bool { startRequested || (plan != nil && (!live || pendingFirst)) }
   var startDeadline = ContinuousClock.now
@@ -1098,6 +1099,7 @@ final class Session {
     errorCode: AuditErrorCode = .stopped,
     preserveReconnect: Bool = false
   ) {
+    exclusiveRequested = false
     // P0-05: cancel active update transfer FIRST before any blocking decision/restore.
     cancelActiveUpdate("入口已停止，已即时中止更新传输")
     let wasAttemptingReconnect = (reconnect.phase == .attempting)
@@ -2201,6 +2203,8 @@ final class Session {
         let opID = UUID()
         let startStamp = epoch
         let snapCopy = takeoverContext?.snapshot
+        let exclusive = exclusiveRequested && !isPortMode && !isolatedTestMode && !RuntimeEnv.isCandidate
+        exclusiveRequested = false
         let claimPort = claimedSystemProxyPort
         let storeRef = activeProxyStore
         let routesFn = currentRoutes
@@ -2214,18 +2218,23 @@ final class Session {
         let listenFn: (Int) -> Bool = isolatedTestMode && testListening != nil ? testListening! : listening
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
           let result = Result {
-            try Takeover(receipt: receiptCopy).install(
-              PreviousVPN.none,
-              claimedPort: claimPort,
-              snapshot: snapCopy,
-              store: storeRef,
-              routesProvider: routesFn,
-              ownerLookup: ownerFn,
-              isListeningFn: listenFn,
-              isCancelled: { [weak self] in
-                guard let self else { return true }
-                return DispatchQueue.main.sync { self.installOperationID != opID || self.epoch != startStamp }
-              })
+            let cancelled = { [weak self] () -> Bool in
+              guard let self else { return true }
+              return DispatchQueue.main.sync { self.installOperationID != opID || self.epoch != startStamp }
+            }
+            func install(_ effective: PriorNetworkSnapshot?) throws {
+              try Takeover(receipt: receiptCopy).install(
+                PreviousVPN.none, claimedPort: exclusive ? nil : claimPort,
+                snapshot: effective, retired: exclusive ? snapCopy : nil,
+                store: storeRef, routesProvider: routesFn, ownerLookup: ownerFn,
+                isListeningFn: listenFn, isCancelled: cancelled)
+            }
+            if exclusive {
+              guard let before = snapCopy else { throw Problem("缺少接管前网络快照") }
+              return try Exclusive.prepare(before, store: storeRef, cancelled: cancelled) { try install($0) } as PriorNetworkSnapshot?
+            }
+            try install(snapCopy)
+            return snapCopy
           }
           DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -2238,7 +2247,11 @@ final class Session {
             self.installOperationID = nil
             self.installDeadline = nil
             switch result {
-            case .success:
+            case .success(let effective):
+              if exclusive, let effective {
+                self.claimedSystemProxyPort = nil
+                self.takeoverContext = TakeoverContext(snapshot: effective, capturedAt: Date())
+              }
               self.invalidateExternal()
               self.observation = nil
               self.live = true
