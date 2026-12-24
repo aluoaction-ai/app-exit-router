@@ -1136,7 +1136,7 @@ struct Takeover {
     guard pending, let data = try? ProxyReceipt.loadValidated(from: receipt), !data.isLegacy else {
       return false
     }
-    if let dyn = store.dynamicProxy(), ProxyReceipt.touchesOurs(dyn) {
+    guard let dyn = store.dynamicProxy(), !ProxyReceipt.touchesOurs(dyn) else {
       return false
     }
     for id in data.originals.keys {
@@ -1158,6 +1158,34 @@ struct Takeover {
       throw Problem("当前系统代理仍指向 127.0.0.1:\(RuntimeEnv.listenPort)，请先恢复原网络再退出")
     }
     try ProxyReceipt.removeVerified(at: receipt, expectedTxID: data.txID)
+  }
+
+  // A competing client can replace just the active adapters while dormant en* still point here.
+  // Only return fully owned adapters to a proven OFF baseline. Preserve all foreign settings.
+  func releaseRemainingOwned(_ data: ProxyReceipt, store: ProxySystemStore) throws -> Bool {
+    guard !data.isLegacy, data.priorSnapshot?.kind == "off", data.claimedPort == nil,
+      let dynamic = store.dynamicProxy(), !ProxyReceipt.touchesOurs(dynamic) else { return false }
+    let services = try store.readEnabledServices()
+    guard Set(services.map { $0.id }) == Set(data.originals.keys) else { return false }
+    var expected = [String:Node](), updates = [String:Node]()
+    for service in services {
+      expected[service.id] = service.dict
+      guard ProxyReceipt.touchesOurs(service.dict) else { continue }
+      guard ProxyReceipt.owns(service.dict), let raw = data.originals[service.id],
+        let old = try PropertyListSerialization.propertyList(from:raw, format:nil) as? Node,
+        ProxyReceipt.available(old) else { return false }
+      updates[service.id] = try ProxyReceipt.restoring(service.dict, old)
+    }
+    guard !updates.isEmpty, updates.count < services.count else { return false }
+    var committed = false
+    try store.applyTransactional(updates: updates, expectedBefore: expected, ownerCheck: {
+      guard let dyn = store.dynamicProxy(), !ProxyReceipt.touchesOurs(dyn),
+        try ProxyReceipt.loadValidated(from: receipt).txID == data.txID
+      else { throw Problem("代理或收据已变化，保留现场") }
+    }, isCancelled:nil, onPhase: { _ in }, didCommit:&committed)
+    guard canSafelyDismissExternalReceipt(store:store) else { throw Problem("仍有网络服务引用稳定器，已保留记录") }
+    try ProxyReceipt.removeVerified(at:receipt, expectedTxID:data.txID)
+    return true
   }
 
   // All normal restores route through RecoveryDecisionEngine — never blind-overwrite unsafe/changed targets.
@@ -1186,6 +1214,7 @@ struct Takeover {
       guard let cur = store.readService(id: id) else { return false }
       return ProxyReceipt.owns(cur) || ProxyReceipt.available(cur)
     }
+    if reason == .userManualRestore, !allOwned, try releaseRemainingOwned(data, store:store) { return }
     let port = data.priorSnapshot?.claimedPort ?? data.claimedPort
     let nowOwner = port.map(ownerLookup)
     let alive = port.map(isListeningFn) ?? false

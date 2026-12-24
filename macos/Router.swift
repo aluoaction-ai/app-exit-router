@@ -134,7 +134,17 @@ func config(_ pins:[String], _ nodes:[String:Node], _ port:Int, _ upstream:Int, 
     }
     rules.append("MATCH,REJECT")
     let password=UUID().uuidString
-    let settings:Node = ["ipv6":false,"authentication":["router:"+password],"listeners":listeners,"allow-lan":false,"bind-address":"127.0.0.1","mode":"rule","log-level":"warning","find-process-mode":"off","profile":["store-selected":false],"proxies":proxies,"proxy-groups":lines,"rules":rules]
+    let dnsConfig: Node = [
+        "enable": true,
+        "ipv6": false,
+        "enhanced-mode": "redir-host",
+        "use-hosts": true,
+        "use-system-hosts": true,
+        "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+        "nameserver": ["223.5.5.5", "119.29.29.29", "https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"],
+        "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29", "https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"]
+    ]
+    let settings:Node = ["ipv6":false,"dns":dnsConfig,"authentication":["router:"+password],"listeners":listeners,"allow-lan":false,"bind-address":"127.0.0.1","mode":"rule","log-level":"warning","find-process-mode":"off","profile":["store-selected":false],"proxies":proxies,"proxy-groups":lines,"rules":rules]
     return Plan(bypass:bypass,data:try JSONSerialization.data(withJSONObject:settings,options:[.sortedKeys,.withoutEscapingSlashes]),names:names,ports:ports,password:password)
 }
 

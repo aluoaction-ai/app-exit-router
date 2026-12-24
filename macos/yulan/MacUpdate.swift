@@ -89,10 +89,10 @@ struct StartupHealthReport: Equatable {
 
 struct MacUpdate: Equatable {
   static var current: String {
-    Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.9"
+    Bundle.main.object(forInfoDictionaryKey: "RouterVersion") as? String ?? "1.10.10"
   }
   static var currentBuild: Int {
-    Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 11031
+    Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 11032
   }
   static var isPreviewBuild: Bool { current.contains("-preview.") }
   static let repo = "aluoaction-ai/app-exit-router"

@@ -10,13 +10,54 @@ enum Exclusive {
       (try? Resident.output("/bin/launchctl", ["print", "system/" + label])) == nil ? nil : key
     }.joined()
   }
+  static func psRowsUTF8() throws -> String {
+    let p = Process()
+    let pipe = Pipe()
+    defer {
+      try? pipe.fileHandleForReading.close()
+      try? pipe.fileHandleForWriting.close()
+    }
+    p.executableURL = URL(fileURLWithPath: "/bin/ps")
+    p.arguments = ["-axo", "uid=,comm="]
+    p.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8"]
+    p.standardOutput = pipe
+    p.standardError = pipe
+    try p.run()
+    try? pipe.fileHandleForWriting.close()
+    let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else { throw Problem("本机进程检查失败") }
+    return text
+  }
+  static func externalCoreJobs() -> String {
+    guard let rows = try? psRowsUTF8() else { return "" }
+    var hasV = false, hasQ = false
+    for line in rows.split(separator: "\n") {
+      let parts = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+      guard parts.count == 2, parts[0] == "0" else { continue }
+      if parts[1].hasSuffix("/verge-mihomo") { hasV = true }
+      if parts[1].hasSuffix("/QianmoCore") { hasQ = true }
+    }
+    return (hasV ? "v" : "") + (hasQ ? "q" : "")
+  }
   static func hasExternalCore() throws -> Bool {
-    let rows = try Resident.output("/bin/ps", ["-axo", "uid=,comm="])
+    let rows = try psRowsUTF8()
     return rows.split(separator: "\n").contains { line in
       let parts = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
       return parts.count == 2 && parts[0] == "0" &&
         (parts[1].hasSuffix("/verge-mihomo") || parts[1].hasSuffix("/QianmoCore"))
     }
+  }
+  static func hasStaleFakeIPDNS() -> Bool {
+    guard let raw = try? Resident.output("/usr/sbin/networksetup", ["-listallnetworkservices"]) else { return false }
+    let services = raw.split(separator: "\n").dropFirst().map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+    for svc in services where !svc.isEmpty && !svc.hasPrefix("*") {
+      guard let dnsRaw = try? Resident.output("/usr/sbin/networksetup", ["-getdnsservers", svc]) else { continue }
+      let lines = dnsRaw.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+      guard !lines.isEmpty, !lines.contains(where: { $0.contains("There aren") }) else { continue }
+      if lines.allSatisfy({ $0 == "198.18.0.1" || $0 == "198.18.0.2" }) { return true }
+    }
+    return false
   }
   static func run(_ action: String, _ jobs: String) throws {
     guard !jobs.isEmpty else { return }
@@ -40,19 +81,43 @@ enum Exclusive {
   static func prepare(_ before: PriorNetworkSnapshot, store: ProxySystemStore,
                       cancelled: @escaping () -> Bool, install: (PriorNetworkSnapshot) throws -> Void) throws -> PriorNetworkSnapshot {
     guard !RuntimeEnv.isCandidate, !snapshot, !cancelled() else { throw Problem("已取消独占接管") }
-    let jobs = runningJobs()
+    let activeJobs = runningJobs()
+    let orphanJobs = externalCoreJobs()
+    var jobs = ""
+    if activeJobs.contains("v") || orphanJobs.contains("v") { jobs.append("v") }
+    if activeJobs.contains("q") || orphanJobs.contains("q") { jobs.append("q") }
+    if jobs.isEmpty && hasStaleFakeIPDNS() { jobs = "q" }
     let apps = clients.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
     let reopen = apps.compactMap { $0.bundleURL }
     let port = before.claimedPort
     if let port, jobs.isEmpty, apps.isEmpty, listening(port) {
       throw Problem("未找到对应后台服务，未关闭未知代理")
     }
-    try run("--stop", jobs)
+    // Exit frontend VPN clients first so they cannot reactivate XPC helpers during bootout/disable.
+    for app in apps where !app.isTerminated { _ = app.terminate() }
+    for _ in 0..<30 {
+      if apps.allSatisfy({ $0.isTerminated }) || cancelled() { break }
+      usleep(100_000)
+    }
+    for app in apps where !app.isTerminated { _ = app.forceTerminate() }
+    for _ in 0..<20 {
+      if apps.allSatisfy({ $0.isTerminated }) || cancelled() { break }
+      usleep(100_000)
+    }
+    do {
+      try run("--stop", jobs)
+    } catch {
+      DispatchQueue.main.async { for url in reopen { NSWorkspace.shared.open(url) } }
+      throw error
+    }
     do {
       guard !cancelled() else { throw Problem("授权已超时") }
-      for app in apps where !app.isTerminated { _ = app.terminate() }
-      for _ in 0..<60 {
-        if apps.allSatisfy({ $0.isTerminated }) && port.map({ !listening($0) }) != false { break }
+      for _ in 0..<50 {
+        if apps.allSatisfy({ $0.isTerminated })
+          && port.map({ !listening($0) }) != false
+          && runningJobs().isEmpty
+          && ((try? !hasExternalCore()) == true)
+        { break }
         usleep(100_000)
       }
       guard apps.allSatisfy({ $0.isTerminated }), port.map({ !listening($0) }) != false,

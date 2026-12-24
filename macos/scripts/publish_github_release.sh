@@ -3,7 +3,7 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="aluoaction-ai/app-exit-router"
-VERSION="${1:-1.10.9}"
+VERSION="${1:-1.10.10}"
 TAG="macos-v${VERSION}"
 ZIP_PATH="$ROOT/out/IPExitStabilizer-macOS-arm64-v${VERSION}.zip"
 SHA_PATH="${ZIP_PATH}.sha256"

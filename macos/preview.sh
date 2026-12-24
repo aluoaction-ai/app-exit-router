@@ -2,11 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=13.0
-version="1.10.9"
-short="1.10.9"
-build=11031
+version="1.10.10"
+short="1.10.10"
+build=11032
 build_mode="release"
-app="out/release_1109/IPExitStabilizer.app"
+app="out/release_1110/IPExitStabilizer.app"
 app_name="IP出口稳定器"
 bundle_id="${MAC_BUNDLE_ID:-io.github.aluoaction-ai.router-preview}"
 cand_data_dir=""

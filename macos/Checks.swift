@@ -2713,6 +2713,57 @@ int main(int argc, char **argv) {
             precondition(qStore.dynamicProxy()?["HTTPPort"] as? Int == 7890)
             print("[QuitReceipt1108] PASS refuses dismiss while 17891 active, safely clears stale receipt after external :7890 takeover without touching :7890")
         }
-        print("[Release1109] ALL ISOLATED SUITES PASSED")
+        // --- L. 1.10.10 Router DNS Config & Multi-NIC releaseRemainingOwned ---
+        do {
+            let dnsNode: Node = ["type": "ss", "server": "1.2.3.4", "port": 443]
+            let dnsPlan = try config(["JP", "JP", "JP"], ["JP": dnsNode], 29123, 36782, "")
+            let parsed = try JSONSerialization.jsonObject(with: dnsPlan.data) as? Node
+            let dns = parsed?["dns"] as? Node
+            precondition(dns?["enable"] as? Bool == true)
+            precondition(dns?["ipv6"] as? Bool == false)
+            precondition(dns?["enhanced-mode"] as? String == "redir-host")
+            precondition((dns?["default-nameserver"] as? [String])?.contains("223.5.5.5") == true)
+            precondition((dns?["nameserver"] as? [String])?.contains("223.5.5.5") == true)
+
+            final class MultiNicProxyStore: ProxySystemStore {
+                var services: [String: (bsd: String, dict: Node)] = [
+                    "svc-en0": ("en0", ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]),
+                    "svc-en1": ("en1", ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]),
+                ]
+                var dyn: Node = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
+                func readEnabledServices() throws -> [(id: String, bsdName: String, dict: Node)] {
+                    services.map { ($0.key, $0.value.bsd, $0.value.dict) }
+                }
+                func readService(id: String) -> Node? { services[id]?.dict }
+                func dynamicProxy() -> Node? { dyn }
+                func apply(updates: [String: Node]) throws {
+                    for (k, v) in updates {
+                        guard let cur = services[k] else { throw Problem("missing") }
+                        services[k] = (cur.bsd, v)
+                    }
+                    if let primary = services["svc-en0"]?.dict { dyn = primary }
+                }
+            }
+            let mStore = MultiNicProxyStore()
+            let mFile = dir.appendingPathComponent("multi_handoff.json")
+            let mTK = Takeover(receipt: mFile)
+            let mSvcs = try mStore.readEnabledServices().map { try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict) }
+            let mSnap = PriorNetworkSnapshot.classify(services: mSvcs, routes: ["en0"], vpnActive: false, vpnUncertain: false, ownerLookup: { _ in verifiedA })
+            try mTK.install(PreviousVPN.none, claimedPort: nil, snapshot: mSnap, store: mStore, routesProvider: { ["en0"] })
+            precondition(ProxyReceipt.owns(mStore.readService(id: "svc-en0") ?? [:]) && ProxyReceipt.owns(mStore.readService(id: "svc-en1") ?? [:]))
+            let foreign: Node = [
+                "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890,
+                "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7890,
+                "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7890,
+            ]
+            mStore.services["svc-en0"] = ("en0", foreign)
+            mStore.dyn = foreign
+            try mTK.restore(reason: .userManualRestore, store: mStore)
+            precondition(!mTK.pending)
+            precondition(mStore.readService(id: "svc-en0")?["HTTPPort"] as? Int == 7890)
+            precondition(ProxyReceipt.available(mStore.readService(id: "svc-en1") ?? [:]))
+            print("[Release1110] PASS Router DNS config and multi-NIC releaseRemainingOwned")
+        }
+        print("[Release1110] ALL ISOLATED SUITES PASSED")
     }
 }
