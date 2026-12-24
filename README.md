@@ -1,11 +1,11 @@
 # IP出口稳定器 (`app-exit-router`)
 
-## v1.9.0 · 选择平台
+## v1.9.0 / macOS v1.10.10 · 选择平台
 
 | 版本 | 下载 | 主要功能 |
 | --- | --- | --- |
-| Windows x64 | [安装程序](https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IP.-Setup-v1.9.0.exe) | 内置 Mihomo、系统代理管理、订阅管理、可选 TUN。浏览器组新增夸克。 |
-| macOS Apple Silicon 预览版 | [ZIP](https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IPExitStabilizer-macOS-arm64-v1.9.0.zip) | 原生 Swift 桌面客户端，手动选线、四组分流、本机 HTTP / SOCKS5 入口。需自备 Mihomo。 |
+| Windows x64 (`v1.9.0`) | [安装程序](https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IP.-Setup-v1.9.0.exe) | 内置 Mihomo、系统代理管理、订阅管理、可选 TUN。浏览器组新增夸克。 |
+| macOS Apple Silicon (`v1.10.10`) | [ZIP](https://github.com/aluoaction-ai/app-exit-router/releases/download/macos-v1.10.10/IPExitStabilizer-macOS-arm64-v1.10.10.zip) · [Release](https://github.com/aluoaction-ai/app-exit-router/releases/tag/macos-v1.10.10) | 原生 Swift 客户端，三组固定节点、独立 IPv4 DNS、独占接管与残留 DNS 自愈、多网卡安全恢复与 Ed25519 签名更新（[开发报告](https://github.com/aluoaction-ai/app-exit-router/blob/macos-v1.10.10/macos/docs/DEVELOPMENT_1110.md)）。 |
 
 Mac 版使用临时签名，未获 Apple 公证。请先阅读 [Mac 安装、构建和使用说明](macos/README.md)。两个版本均需自备节点。手动固定节点不能保证上游公网地址不变。
 
