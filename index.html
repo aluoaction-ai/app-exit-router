@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IP出口稳定器（app-exit-router）— Windows 与 macOS 分应用代理</title>
-  <meta name="description" content="按应用手动固定代理节点。Windows x64 支持订阅管理与可选 TUN，Mac 预览版提供本机分流入口，需要外部 Mihomo。" />
-  <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.9.0" />
-  <meta property="og:description" content="按应用手动固定代理节点。Windows x64 支持订阅管理与可选 TUN，Mac 预览版提供本机分流入口，需要外部 Mihomo。" />
+  <meta name="description" content="按应用手动固定代理节点。Windows x64 支持订阅管理与可选 TUN；Mac Apple Silicon v1.10.10 支持独立 IPv4 DNS、独占接管、多网卡恢复与 Ed25519 签名更新。" />
+  <meta property="og:title" content="IP出口稳定器（app-exit-router）v1.9.0 / macOS v1.10.10" />
+  <meta property="og:description" content="按应用手动固定代理节点。Windows x64 支持订阅管理与可选 TUN；Mac Apple Silicon v1.10.10 支持独立 IPv4 DNS、独占接管、多网卡恢复与 Ed25519 签名更新。" />
   <meta property="og:image" content="https://aluoaction-ai.github.io/app-exit-router/app.png" />
   <meta property="og:type" content="website" />
   <link rel="icon" href="favicon.ico" />
@@ -796,22 +796,22 @@
     <section class="hero container">
       <div class="hero-badge">
         <span class="dot-ok"></span>
-        <span id="hero-badge-text">v1.9.0 · Windows x64 正式版 · Mac Apple Silicon 预览版</span>
+        <span id="hero-badge-text">v1.9.0 · Windows x64 正式版 · Mac Apple Silicon v1.10.10</span>
       </div>
       <h1>为不同应用<span class="grad-text">固定代理节点</span></h1>
-      <p class="hero-sub">给浏览器、ChatGPT 和 Gemini 分别选定出口。Windows 版内置 Mihomo，支持双通道订阅与可选 TUN。Mac 预览版使用独立本机入口，需自备 Mihomo 并手动设置客户端代理。</p>
+      <p class="hero-sub">给浏览器、ChatGPT 和 Gemini 分别选定出口。Windows 版内置 Mihomo，支持双通道订阅与可选 TUN。Mac v1.10.10 支持独立 IPv4 DNS、独占接管、多网卡恢复与 Ed25519 签名更新。</p>
       <div class="hero-cta">
         <a class="btn btn-primary btn-lg" id="hero-dl" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IP.-Setup-v1.9.0.exe">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span id="hero-dl-label">下载 Windows 安装包（v1.9.0 · 30.9 MB）</span>
         </a>
-        <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IPExitStabilizer-macOS-arm64-v1.9.0.zip">下载 Mac 预览版（Apple Silicon）</a>
+        <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/macos-v1.10.10/IPExitStabilizer-macOS-arm64-v1.10.10.zip">下载 Mac 版（v1.10.10 · Apple Silicon）</a>
         <a class="btn btn-lg" href="https://github.com/aluoaction-ai/app-exit-router/releases" target="_blank" rel="noopener">全部发行版</a>
       </div>
       <div class="hero-stats">
         <span>Windows · 夸克已加入浏览器组</span>
-        <span>Mac · macOS 13+，临时签名，未公证</span>
-        <a href="https://github.com/aluoaction-ai/app-exit-router/blob/v1.9.0/macos/README.md">Mac 使用指南 ↗</a>
+        <span>Mac v1.10.10 · macOS 13+，Ed25519 签名更新</span>
+        <a href="https://github.com/aluoaction-ai/app-exit-router/blob/macos-v1.10.10/macos/docs/DEVELOPMENT_1110.md" target="_blank" rel="noopener">Mac 1.10.10 开发报告 ↗</a>
       </div>
     </section>
 
@@ -1178,7 +1178,7 @@
       <div class="sec-head">
         <span class="sec-kicker">Official Releases</span>
         <h2>选择平台与校验安装包</h2>
-        <p>Windows 支持应用内检查更新。Mac 预览版需手动下载，暂未验证真实订阅和长期运行。</p>
+        <p>Windows 支持应用内检查更新；Mac v1.10.10 支持 Ed25519 签名验证与 GitHub 检查更新，并已通过实机独占接管验收。</p>
       </div>
 
       <div class="release-grid">
@@ -1192,13 +1192,13 @@
           <details><summary>Windows SHA-256</summary><code style="overflow-wrap:anywhere">d4905990066312f53e086340df67a2ed947bd1b032b8096532afc03c8c6ce193</code></details>
         </article>
         <article class="card card-highlight">
-          <h3 class="rel-title">Mac Apple Silicon · v1.9.0 预览版</h3>
+          <h3 class="rel-title">Mac Apple Silicon · v1.10.10 (Build 11032)</h3>
           <ul class="rel-bullets">
-            <li>四组手动选线，支持 HTTP 和 SOCKS5 本机入口。需另备 Mihomo，导入 YAML 依赖系统 Ruby。</li>
-            <li>不自动接管系统网络，不含 TUN、双通道和自动更新。应用未获 Apple 公证，系统可能阻止运行。</li>
+            <li>三组固定节点防漂移保护 + 内置独立 IPv4 DNS，免疫残留 Fake-IP DNS 故障。</li>
+            <li>支持独占接管与残留 DNS 自愈、多网卡安全恢复、Ed25519 签名校验与 GitHub 更新。</li>
           </ul>
-          <div class="dl-actions"><a class="btn btn-primary" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IPExitStabilizer-macOS-arm64-v1.9.0.zip">下载 Mac ZIP</a><a class="btn" href="https://github.com/aluoaction-ai/app-exit-router/blob/v1.9.0/macos/README.md">Mac 使用指南</a></div>
-          <details><summary>Mac SHA-256</summary><code style="overflow-wrap:anywhere">8c94ea3e6602e8208bc3d98c135aed431bd94b07d7510863e2594f49f2fc0364</code></details>
+          <div class="dl-actions"><a class="btn btn-primary" href="https://github.com/aluoaction-ai/app-exit-router/releases/download/macos-v1.10.10/IPExitStabilizer-macOS-arm64-v1.10.10.zip">下载 Mac ZIP</a><a class="btn" href="https://github.com/aluoaction-ai/app-exit-router/releases/tag/macos-v1.10.10" target="_blank" rel="noopener">Release / 签名</a><a class="btn" href="https://github.com/aluoaction-ai/app-exit-router/blob/macos-v1.10.10/macos/docs/DEVELOPMENT_1110.md" target="_blank" rel="noopener">开发报告</a></div>
+          <details><summary>Mac SHA-256</summary><code style="overflow-wrap:anywhere">703fd462bda62e098e8ac0f4ab7ea43ede00edf579bab3521bfef995e39b8858</code></details>
         </article>
         <!-- Recent History -->
         <article class="card">
@@ -1382,7 +1382,7 @@
           const heroLabel = document.getElementById('hero-dl-label');
           const navDl = document.getElementById('nav-dl');
           if (navVer) navVer.textContent = ver;
-          if (badge) badge.textContent = ver + ' · Windows x64 正式版 · Mac Apple Silicon 预览版';
+          if (badge) badge.textContent = ver + ' · Windows x64 正式版 · Mac Apple Silicon v1.10.10';
           if (heroDl) heroDl.href = exe.browser_download_url;
 
           if (heroLabel) heroLabel.textContent = '下载 Windows 安装包（' + ver + ' · ' + mb + ' MB）';
