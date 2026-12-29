@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 CORE=""
-for cand in "${ROUTER_CORE_PATH:-}" "/Volumes/MacData/03_Apps/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo" "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"; do
+for cand in "${ROUTER_CORE_PATH:-}" "$ROOT/embedded_core/verge-mihomo" "/Volumes/MacData/03_Apps/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo" "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"; do
   if [[ -n "$cand" && -x "$cand" ]]; then CORE="$cand"; break; fi
 done
 [[ -n "$CORE" ]] || { echo "FAIL: 未找到可用的 verge-mihomo 内核"; exit 1; }
@@ -40,8 +40,8 @@ if [[ -x "$ROOT/out/candidate/RouterCandidate.app/Contents/MacOS/IPExitStabilize
   fi
   echo "PASS candidate isolation & env-downgrade immunity & prod-CLI blocking"
 fi
-if [[ -x "$ROOT/out/release_1110/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" ]]; then
-  if "$ROOT/out/release_1110/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" --verify-candidate-isolation >/dev/null 2>&1; then
+if [[ -x "$ROOT/out/release_1116/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" ]]; then
+  if "$ROOT/out/release_1116/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer" --verify-candidate-isolation >/dev/null 2>&1; then
     echo "FAIL: release bundle passed --verify-candidate-isolation"; exit 1
   fi
   echo "PASS release bundle rejects --verify-candidate-isolation (expected exit 78)"

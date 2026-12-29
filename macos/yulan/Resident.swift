@@ -206,13 +206,53 @@ enum Resident {
     guard registeredAppPath(at: destination) == built.appPath else {
       throw Problem("登录守护写后校验失败")
     }
+    syncLaunchAgent(enabled: true, at: destination)
   }
   static func disable() throws {
     if RuntimeEnv.isCandidate || !RuntimeEnv.allowLaunchAgentMutation {
       throw Problem("候选隔离模式禁止修改登录守护")
     }
+    syncLaunchAgent(enabled: false, at: target)
     guard registered else { return }
     try fm.removeItem(at: target)
+  }
+  private static func runQuietLaunchctl(_ args: [String]) -> Int32 {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = args
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    do {
+      try p.run()
+      p.waitUntilExit()
+      return p.terminationStatus
+    } catch {
+      return -1
+    }
+  }
+  static func syncLaunchAgent(enabled: Bool, at destination: URL) {
+    guard !RuntimeEnv.isCandidate, RuntimeEnv.allowLaunchAgentMutation,
+      !snapshot, !isolatedTestMode,
+      destination.standardizedFileURL == target.standardizedFileURL
+    else { return }
+    let domain = "gui/\(getuid())"
+    let svc = "\(domain)/\(label)"
+    if enabled {
+      _ = runQuietLaunchctl(["enable", svc])
+      if !managed {
+        _ = runQuietLaunchctl(["bootout", svc])
+        if runQuietLaunchctl(["bootstrap", domain, destination.path]) != 0 {
+          _ = runQuietLaunchctl(["load", "-w", destination.path])
+        }
+      }
+    } else {
+      _ = runQuietLaunchctl(["disable", svc])
+      if !managed {
+        if runQuietLaunchctl(["bootout", svc]) != 0 {
+          _ = runQuietLaunchctl(["unload", "-w", destination.path])
+        }
+      }
+    }
   }
   static let desktopShortcutNames = ["IP 出口稳定器", "IP出口稳定器"]
   private static func isManagedAppShortcutName(_ baseName: String) -> Bool {

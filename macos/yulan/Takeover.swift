@@ -183,6 +183,21 @@ struct NetworkServiceSnapshot: Codable, Equatable {
     if socksEnabled { out.append(("socks5", socksHost, socksPort)) }
     return out
   }
+
+  static func == (lhs: NetworkServiceSnapshot, rhs: NetworkServiceSnapshot) -> Bool {
+    guard lhs.serviceID == rhs.serviceID,
+      lhs.bsdName == rhs.bsdName,
+      lhs.httpEnabled == rhs.httpEnabled, lhs.httpHost == rhs.httpHost, lhs.httpPort == rhs.httpPort,
+      lhs.httpsEnabled == rhs.httpsEnabled, lhs.httpsHost == rhs.httpsHost, lhs.httpsPort == rhs.httpsPort,
+      lhs.socksEnabled == rhs.socksEnabled, lhs.socksHost == rhs.socksHost, lhs.socksPort == rhs.socksPort,
+      lhs.hasPAC == rhs.hasPAC, lhs.hasWPAD == rhs.hasWPAD
+    else { return false }
+    if lhs.rawProtocolPlist == rhs.rawProtocolPlist { return true }
+    guard let ld = try? PropertyListSerialization.propertyList(from: lhs.rawProtocolPlist, format: nil) as? NSDictionary,
+      let rd = try? PropertyListSerialization.propertyList(from: rhs.rawProtocolPlist, format: nil) as? NSDictionary
+    else { return false }
+    return ld.isEqual(to: rd)
+  }
 }
 
 // Never stores stabilizer target/expected IPs as "prior exit".
@@ -266,7 +281,7 @@ enum RollbackPolicy {
     if let port = snap.claimedPort {
       _ = port
       guard isListening, let oldOwner = snap.claimedOwner, let nowOwner else { return false }
-      return oldOwner.isTrustworthyForAutoRollback && PortOwner.matches(old: oldOwner, now: nowOwner)
+      return (oldOwner.isTrustworthyForAutoRollback || oldOwner.verifiedVerge) && PortOwner.matches(old: oldOwner, now: nowOwner)
     }
     return snap.kind == "off"
   }
@@ -810,9 +825,10 @@ struct ProxyReceipt: Codable {
         dict[$0 + "Enable"] as? Int != 1 && dict[$0 + "User"] == nil && dict[$0 + "Password"] == nil
       }
   }
-  static func claimable(_ old: Node, vergePort: Int?) -> Bool {
+  static func claimable(_ old: Node, vergePort: Int?, allowSelfPort: Bool = false) -> Bool {
     let myPort = RuntimeEnv.listenPort
     if available(old) { return true }
+    if allowSelfPort && owns(old) { return true }
     guard let port = vergePort, port != myPort, Observation.compatible(old, port: port)
     else { return false }
     return schemes.allSatisfy { key in
@@ -820,8 +836,8 @@ struct ProxyReceipt: Codable {
       (old[key + "Enable"] as? Int != 1 || old[key + "Proxy"] as? String == "127.0.0.1")
     }
   }
-  static func pointingHere(_ old: Node, vergePort: Int? = nil) throws -> Node {
-    guard claimable(old, vergePort: vergePort) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
+  static func pointingHere(_ old: Node, vergePort: Int? = nil, allowSelfPort: Bool = false) throws -> Node {
+    guard claimable(old, vergePort: vergePort, allowSelfPort: allowSelfPort) else { throw Problem("已有系统代理或自动配置，请先核对。不会覆盖") }
     let myPort = RuntimeEnv.listenPort
     var next = old
     for key in schemes {
@@ -971,9 +987,14 @@ struct ProxyReceipt: Codable {
         guard try NetworkServiceSnapshot.capture(serviceID: svc.id, bsdName: svc.bsdName, dict: baseline) == expected
         else { throw invalid }
       }
-      let next = try pointingHere(baseline, vergePort: previousPort)
+      let allowSelf = !isolatedTestMode && !RuntimeEnv.isCandidate && retired == nil && claimedPort == nil
+      let next = try pointingHere(baseline, vergePort: previousPort, allowSelfPort: allowSelf)
+      var origDict = baseline.filter { keys.contains($0.key) }
+      if allowSelf && owns(svc.dict) {
+        for key in schemes { origDict[key + "Enable"] = 0 }
+      }
       saved[svc.id] = try PropertyListSerialization.data(
-        fromPropertyList: baseline.filter { keys.contains($0.key) }, format: .binary, options: 0)
+        fromPropertyList: origDict, format: .binary, options: 0)
       expectedBefore[svc.id] = svc.dict
       updates[svc.id] = next
     }
@@ -1076,6 +1097,44 @@ struct Takeover {
         txID: myTxID, capturedAtEpoch: s.capturedAtEpoch, kind: s.kind, services: s.services,
         claimedPort: s.claimedPort, claimedScheme: s.claimedScheme, claimedOwner: s.claimedOwner,
         measuredPriorExit: s.measuredPriorExit, activeTunnelDetected: s.activeTunnelDetected)
+    }
+    // Reboot fast-path: if macOS preferences already point all enabled adapters + dynamic proxy to 127.0.0.1:listenPort,
+    // record clean OFF originals and persist receipt without triggering interactive SecurityAgent prompts.
+    if !isolatedTestMode && !RuntimeEnv.isCandidate && retired == nil && claimedPort == nil,
+       let existingSvcs = try? store.readEnabledServices(), !existingSvcs.isEmpty,
+       store.dynamicProxy().map(ProxyReceipt.owns) == true,
+       existingSvcs.allSatisfy({ ProxyReceipt.owns($0.dict) }) {
+      var offOriginals = [String: Data]()
+      var offSnaps = [NetworkServiceSnapshot]()
+      for svc in existingSvcs {
+        var offDict = svc.dict.filter { ProxyReceipt.keys.contains($0.key) }
+        for key in ProxyReceipt.schemes { offDict[key + "Enable"] = 0 }
+        offOriginals[svc.id] = try PropertyListSerialization.data(fromPropertyList: offDict, format: .binary, options: 0)
+        offSnaps.append(try NetworkServiceSnapshot.capture(serviceID: svc.id, bsdName: svc.bsdName, dict: offDict))
+      }
+      let offPrior = PriorNetworkSnapshot.classify(
+        services: offSnaps, routes: routesProvider(), vpnActive: false, vpnUncertain: false,
+        ownerLookup: ownerLookup, txID: myTxID)
+      let receiptObj = ProxyReceipt(
+        prior: .none, originals: offOriginals, receiptVersion: 2, txID: myTxID,
+        ownerUID: Int(getuid()), bundleID: Bundle.main.bundleIdentifier,
+        createdAt: Int(Date().timeIntervalSince1970), claimedPort: nil,
+        priorOwnerStatus: nil, priorOwnerName: nil, priorOwnerPID: nil,
+        priorSnapshot: offPrior, txPhase: .applied, committed: true)
+      try Self.switchOver(
+        claim: { try ProxyReceipt.writeExclusively(receiptObj, to: receipt) },
+        disconnect: { },
+        verify: {
+          if let verifyFn { try verifyFn() }
+          else { try checkEnvironment(previewCore, verifySignature: false, owned: true, store: store, routesProvider: routesProvider) }
+        },
+        rollback: {
+          guard pending else { return }
+          if let onDisk = try? ProxyReceipt.loadValidated(from: receipt), onDisk.txID == myTxID {
+            try? ProxyReceipt.removeVerified(at: receipt, expectedTxID: myTxID)
+          }
+        })
+      return
     }
     try Self.switchOver(
       claim: {
@@ -1280,6 +1339,7 @@ extension Session {
   func setEnabled(_ enable: Bool, localOnly: Bool = false, exclusive: Bool = false) throws {
     if installing { throw Problem("正在应用网络设置") }
     if !enable {
+      cancelBootTakeover()
       startRequested = false
       startError = nil
       cancelAutoReconnect()
@@ -1345,9 +1405,11 @@ extension Session {
     }
     _ = try profile.independent.validate(nodes)
     if !startLocal {
+      // Only an explicitly confirmed exclusive handoff may stop another VPN.
       let routes = currentRoutes()
       let vpn = try currentVPNInventory()
-      let services = try store.readEnabledServices().map {
+      let rawServices = try store.readEnabledServices()
+      var services = try rawServices.map {
         try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict)
       }
       let hasExternalTun = RuntimeEnv.isCandidate ? false : ((try? Observation.sample())?.tun == true)
@@ -1355,11 +1417,24 @@ extension Session {
         !hasExternalTun || exclusiveRequested else {
         throw Problem("检测到第三方 VPN 隧道接管中；稳定器不会关闭其他 VPN，请切换至「上游端口模式」或「仅开启本地入口」")
       }
-      let snap = PriorNetworkSnapshot.classify(
+      var snap = PriorNetworkSnapshot.classify(
         services: services, routes: routes, vpnActive: !vpn.blocking(routes).isEmpty,
         vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
       if snap.kind == "pac" || snap.kind == "multi_protocol_split" || snap.kind == "unknown" {
         throw Problem("已有其他系统代理或 PAC，未覆盖；可改用「仅开启本地入口」")
+      }
+      // Handle leftover/dormant self-port (e.g., en4/en5/en6 still at :17891) without blocking main thread!
+      if !isolatedTestMode && !RuntimeEnv.isCandidate, snap.claimedPort == previewPort, !isPortListening(previewPort) {
+        services = try rawServices.map { svc in
+          var cleanDict = svc.dict
+          for key in ProxyReceipt.schemes where cleanDict[key + "Port"] as? Int == previewPort {
+            cleanDict[key + "Enable"] = 0
+          }
+          return try NetworkServiceSnapshot.capture(serviceID: svc.id, bsdName: svc.bsdName, dict: cleanDict)
+        }
+        snap = PriorNetworkSnapshot.classify(
+          services: services, routes: routes, vpnActive: !vpn.blocking(routes).isEmpty,
+          vpnUncertain: vpn.uncertain, ownerLookup: currentOwner(of:))
       }
       if !RuntimeEnv.isCandidate, let port = snap.claimedPort {
         if exclusiveRequested {
@@ -1405,6 +1480,7 @@ extension Session {
     }
   }
   func failStart(_ text: String) {
+    retryBootIfNeeded()
     exclusiveRequested = false
     startRequested = false
     startPhase = "idle"
@@ -1440,10 +1516,18 @@ extension Session {
     return target
   }
   func releaseNetwork(source: AuditSource = .menu) {
+    cancelBootTakeover()
     // P0-05: cancel active update transfer FIRST, before any blocking restore/authorization!
     cancelActiveUpdate("正在恢复原网络，已即时中止更新传输")
     cancelAutoReconnect()
     guard !installing else { return }
+    if let token = reclaimToken {
+      releaseAfterReclaim = source
+      token.cancel()
+      engine.relay.suspend()
+      log("正在取消代理恢复操作，完成后释放系统代理")
+      return
+    }
     let expectedTx = takeoverContext?.snapshot.txID
     handoff = nil
     claimedSystemProxyPort = nil

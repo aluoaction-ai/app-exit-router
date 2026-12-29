@@ -3,6 +3,47 @@ import Network
 
 // Serialize lifecycle changes, limit buffering to a single chunk per direction.
 // Per-line route versions ensure in-flight handshakes and expired leases never leak bytes.
+// Only count payload beyond a successful proxy handshake. A local CONNECT 200
+// or SOCKS success can precede a failed TLS handshake on the remote node.
+final class ReplyEvidence {
+    enum Kind { case connect, socks, http }
+    private let kind: Kind
+    private var prefix = Data()
+    private var accepted: Bool?
+    init(_ kind: Kind) { self.kind = kind }
+    func received(_ bytes: Data) -> Bool {
+        guard !bytes.isEmpty else { return false }
+        if let accepted { return accepted }
+        let cap = 16384
+        let total = prefix.count + bytes.count
+        prefix.append(bytes.prefix(cap - prefix.count))
+        let length: Int
+        if kind == .socks {
+            guard prefix.count >= 5 else { return false }
+            guard prefix.starts(with: [5,0,0]) else { accepted = false; return false }
+            switch prefix[3] {
+            case 1: length = 10
+            case 3: length = 7 + Int(prefix[4])
+            case 4: length = 22
+            default: accepted = false; return false
+            }
+        } else {
+            guard let end = prefix.range(of: Data([13,10,13,10])) else {
+                if prefix.count == cap { accepted = false; prefix = Data() }
+                return false
+            }
+            let line = String(decoding: prefix.prefix(while: { $0 != 13 }), as: UTF8.self).split(separator: " ")
+            guard line.count >= 2, line[0].hasPrefix("HTTP/"), let code = Int(line[1]),
+                  (200..<300).contains(code) else { accepted = false; prefix = Data(); return false }
+            length = end.upperBound
+        }
+        guard total >= length else { return false }
+        accepted = true
+        prefix = Data()
+        return total > length
+    }
+}
+
 final class Relay {
     private let queueKey = DispatchSpecificKey<Bool>()
     private let queue = DispatchQueue(label: "local.proxy.relay")
@@ -16,8 +57,26 @@ final class Relay {
     private var routes = [Int: (port: Int, secret: String)]()
     private var lines = [UUID: Int]()
     private var clientVersions = [UUID: UInt64]()
+    // Only bytes received from the pinned upstream count as recent traffic.
+    private var lastReply = [Int: ContinuousClock.Instant]()
+    func hasRecentReply(_ line: Int) -> Bool {
+        queue.sync { lastReply[line].map { ContinuousClock.now < $0.advanced(by: .seconds(30)) } ?? false }
+    }
     private var manualDirect = Set<Int>()
     private var blockedLines = Set<Int>()
+    // A system-proxy change invalidates the path, not the selected node.
+    // Keep the original deadline ticking while fresh probes run on the private listeners.
+    private var awaitingProof = Set<Int>()
+    func holdForProof(_ indices: Set<Int>) {
+        queue.sync {
+            guard active, !globallySuspended else { return }
+            awaitingProof.formUnion(indices)
+            for id in Array(clients.keys) where lines[id].map(indices.contains) ?? true { finish(id) }
+        }
+    }
+    func needsProof(_ line: Int) -> Bool { queue.sync { awaitingProof.contains(line) } }
+    var hasPendingProof: Bool { queue.sync { !awaitingProof.isEmpty } }
+
     private var lineDeadlines = [Int: ContinuousClock.Instant]()
     private var lineGenerations = [Int: UUID]()
     private var lastExpiredGen = [Int: UUID]()
@@ -53,6 +112,7 @@ final class Relay {
     }
 
     private func bumpVersionLocked(_ line: Int) {
+        lastReply[line] = nil
         lineRouteVersions[line] = (lineRouteVersions[line] ?? 0) &+ 1
     }
 
@@ -100,6 +160,7 @@ final class Relay {
         queue.sync {
             guard (0..<3).contains(line) else { return 0 }
             if value {
+                awaitingProof.remove(line)
                 blockedLines.insert(line)
                 manualDirect.remove(line)
                 lineDeadlines.removeValue(forKey: line)
@@ -134,6 +195,7 @@ final class Relay {
     }
 
     private func scheduleLineLeaseLocked(_ line: Int, seconds: Int) {
+        awaitingProof.remove(line)
         let next = ContinuousClock.now.advanced(by: .seconds(seconds))
         lineDeadlines[line] = next
         if let existing = deadline {
@@ -150,6 +212,7 @@ final class Relay {
             guard let self, self.listenerID == myListener, self.lineGenerations[line] == stamp else { return }
             self.lineDeadlines.removeValue(forKey: line)
             self.lineGenerations.removeValue(forKey: line)
+            self.awaitingProof.remove(line)
             self.lastExpiredGen[line] = stamp
             self.bumpVersionLocked(line)
             _ = self.dropLine(line)
@@ -185,7 +248,7 @@ final class Relay {
     }
 
     private func lineAllowedLocked(_ line: Int) -> Bool {
-        guard active, !globallySuspended, !blockedLines.contains(line) else { return false }
+        guard active, !globallySuspended, !blockedLines.contains(line), !awaitingProof.contains(line) else { return false }
         if manualDirect.contains(line) {
             return routes[3] != nil
         }
@@ -238,15 +301,34 @@ final class Relay {
     // Clear stalled connections ONLY — never changes node, lease, direct, block, or other lines.
     func clear(line: Int) -> Int { queue.sync { dropLine(line) } }
 
-    // Resolve queued clients only after the transaction. An error leaves old clients intact.
-    func replace(line: Int, with plan: Plan, commit: () throws -> Void) throws {
+    // A boot replacement must not open the gate before both startup checks finish.
+    func stageBeforeFirstLease(line: Int, with plan: Plan, commit: () throws -> Void) throws {
         try queue.sync {
-            guard active, (0..<3).contains(line), plan.ports.indices.contains(line),
-                  routes[line] != nil else { throw Problem("入口已关闭，未切换") }
+            guard active, perLineMode, !globallySuspended, lineDeadlines.isEmpty, !permitted,
+                  routes[line] != nil, plan.ports.indices.contains(line),
+                  manualDirect.isEmpty, blockedLines.isEmpty, awaitingProof.isEmpty
+            else { throw Problem("启动状态已改变") }
+            try commit()
+            routes[line] = (plan.ports[line], plan.password)
+            bumpVersionLocked(line)
+        }
+    }
+
+    // Resolve queued clients only after the transaction. An error leaves old clients intact.
+    func replace(line: Int, with plan: Plan, allowReverified: Bool = false, commit: () throws -> Void) throws {
+        try queue.sync {
+            guard active, !globallySuspended, perLineMode, (0..<3).contains(line),
+                  plan.ports.indices.contains(line), routes[line] != nil,
+                  !blockedLines.contains(line), !manualDirect.contains(line),
+                  allowReverified || (!awaitingProof.contains(line) && lineDeadlines[line].map { ContinuousClock.now < $0 } == true)
+            else { throw Problem("原线路已暂停或过期，未切换") }
+            // Commit the verified route and lease in the same queue turn.
+            // Other lines retain their connections, generations and deadlines.
             try commit()
             routes[line] = (plan.ports[line], plan.password)
             bumpVersionLocked(line)
             _ = dropLine(line)
+            scheduleLineLeaseLocked(line, seconds: 90)
         }
     }
 
@@ -258,7 +340,7 @@ final class Relay {
             if perLineMode {
                 let now = ContinuousClock.now
                 return lineDeadlines.contains {
-                    !blockedLines.contains($0.key) && !manualDirect.contains($0.key) && now < $0.value
+                    !awaitingProof.contains($0.key) && !blockedLines.contains($0.key) && !manualDirect.contains($0.key) && now < $0.value
                 }
             }
             return permitted
@@ -270,6 +352,7 @@ final class Relay {
     // Global suspend strictly outranks manualDirect, domestic exceptions, and all protected leases.
     private func closeGate() {
         globallySuspended = true
+        awaitingProof.removeAll()
         deadline = .now
         perLineMode = true
         manualDirect.removeAll()
@@ -288,7 +371,7 @@ final class Relay {
         cb?()
     }
 
-    func renew(for seconds: Int, initial: Bool) -> Bool {
+    func renew(for seconds: Int, initial: Bool, withholding: Set<Int> = []) -> Bool {
         queue.sync {
             guard active, seconds > 0, initial || (!globallySuspended && permitted) else { closeGate(); return false }
             let next = ContinuousClock.now.advanced(by: .seconds(seconds))
@@ -299,7 +382,7 @@ final class Relay {
                 lineDeadlines.removeAll()
                 lineGenerations.removeAll()
                 lastExpiredGen.removeAll()
-                for line in 0..<3 where routes[line] != nil && !blockedLines.contains(line) && !manualDirect.contains(line) {
+                for line in 0..<3 where routes[line] != nil && !withholding.contains(line) && !blockedLines.contains(line) && !manualDirect.contains(line) {
                     scheduleLineLeaseLocked(line, seconds: seconds)
                 }
             }
@@ -319,6 +402,15 @@ final class Relay {
 
     var ready: Bool { queue.sync { active } }
 
+    #if OFFLINE_GUARD_TESTS
+    // In-memory lease fixture. No listener, child process or connections.
+    func prepareOfflineLines() {
+        queue.sync {
+            active = true
+            for i in 0..<3 { routes[i] = (0, "") }
+        }
+    }
+    #endif
     func start(_ port: Int, _ names: [String: Int], _ targets: [Int], _ password: String, guarded: Bool = false, bypass: LocalBypass? = nil) throws {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
@@ -327,6 +419,7 @@ final class Relay {
         let done = DispatchSemaphore(value: 0)
         let myListener = UUID()
         queue.sync {
+            lastReply.removeAll()
             listenerID = myListener
             globallySuspended = false
             server = listener
@@ -337,6 +430,7 @@ final class Relay {
             lineGenerations.removeAll()
             manualDirect.removeAll()
             blockedLines.removeAll()
+            awaitingProof.removeAll()
             lineRouteVersions = [0: 1, 1: 1, 2: 1, 3: 1]
             deadline = guarded ? .now : nil
         }
@@ -410,7 +504,7 @@ final class Relay {
         }
     }
 
-    func begin(_ id: UUID, _ a: NWConnection, _ b: NWConnection, http: Bool = false, complete: Bool = false) {
+    func begin(_ id: UUID, _ a: NWConnection, _ b: NWConnection, http: Bool = false, complete: Bool = false, socks: Bool = false) {
         guard clients[id] != nil, let line = lines[id], let ver = clientVersions[id],
               active, lineRouteVersions[line] == ver, lineAllowedLocked(line)
         else { finish(id); return }
@@ -421,7 +515,7 @@ final class Relay {
         } else {
             pump(id, a, b, http)
         }
-        pump(id, b, a)
+        pump(id, b, a, reply: ReplyEvidence(socks ? .socks : (http ? .http : .connect)))
     }
 
     func finish(_ id: UUID) {
@@ -432,13 +526,14 @@ final class Relay {
         clients.removeValue(forKey: id)?.forEach { $0.cancel() }
     }
 
-    private func pump(_ id: UUID, _ a: NWConnection, _ b: NWConnection, _ http: Bool = false) {
+    private func pump(_ id: UUID, _ a: NWConnection, _ b: NWConnection, _ http: Bool = false, reply: ReplyEvidence? = nil) {
         a.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, end, error in
             guard let self, self.clients[id] != nil else { return }
             guard error == nil, end || data?.isEmpty == false,
                   let line = self.lines[id], let ver = self.clientVersions[id],
                   self.active, self.lineRouteVersions[line] == ver, self.lineAllowedLocked(line)
             else { self.finish(id); return }
+            if let data, reply?.received(data) == true { self.lastReply[line] = .now }
             if end && http {
                 if let data = data, !data.isEmpty {
                     b.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] err in
@@ -459,7 +554,7 @@ final class Relay {
                 else if end {
                     if !self.ended.insert(id).inserted { self.finish(id) }
                     else { self.queue.asyncAfter(deadline: .now() + 60) { [weak self] in self?.finish(id) } }
-                } else { self.pump(id, a, b, http) }
+                } else { self.pump(id, a, b, http, reply: reply) }
             })
         }
     }
@@ -480,6 +575,7 @@ final class Relay {
             routes.removeAll()
             manualDirect.removeAll()
             blockedLines.removeAll()
+            awaitingProof.removeAll()
             for id in Array(clients.keys) { finish(id) }
             return onSuspend
         }

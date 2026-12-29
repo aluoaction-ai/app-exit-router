@@ -6,57 +6,77 @@ struct LocalSource {
   let file: URL
 
   static func discover(
-    in root: URL? = nil
+    in root: URL? = nil, dotConfig: URL? = nil
   ) -> [LocalSource] {
     if root == nil && (RuntimeEnv.isCandidate || !RuntimeEnv.allowProductionSources) {
       return []
     }
-    let effectiveRoot = root ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-    let vendors = [
+    let vendorsAppSupport = [
       ("Clash Verge Rev", "io.github.clash-verge-rev.clash-verge-rev"),
       ("阡陌星云", "com.qianmoltd.qianmo"),
       ("FlClash", "com.follow.clash"),
       ("Mihomo Party", "mihomo-party"), ("Clash Party", "clash-party"),
+      ("Clash Nyanpasu", "clash-nyanpasu"), ("Sparkle", "sparkle"),
       ("Clash Mi", "com.github.clashmi"), ("ClashX", "com.west2online.ClashX"),
       ("ClashX Pro", "com.west2online.ClashXPro"),
     ]
+    let vendorsDotConfig = [
+      ("ClashX", "clash"),
+      ("Clash Verge Rev", "io.github.clash-verge-rev.clash-verge-rev"),
+      ("Clash Verge Rev", "clash-verge"),
+      ("Mihomo Party", "mihomo-party"),
+      ("Clash Nyanpasu", "clash-nyanpasu"),
+      ("Sparkle", "sparkle"),
+      ("FlClash", "flclash"),
+    ]
+    let home = fm.homeDirectoryForCurrentUser
+    // With a supplied fixture root never fall through to the user's home.
+    var searchRoots = [(root ?? home.appendingPathComponent("Library/Application Support"), vendorsAppSupport)]
+    if let config = dotConfig ?? (root == nil ? home.appendingPathComponent(".config") : nil) {
+      searchRoots.append((config, vendorsDotConfig))
+    }
     var found = [LocalSource]()
-    for (name, folder) in vendors {
-      let base = effectiveRoot.appendingPathComponent(folder)
-      guard base.resolvingSymlinksInPath().path == base.path,
-        let files = fm.enumerator(
-          at: base,
-          includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-          options: [.skipsHiddenFiles, .skipsPackageDescendants])
-      else { continue }
-      var index = 0
-      for case let url as URL in files {
-        if files.level > 4
-          || ["logs", "ruleset", "cache", "webview"].contains(url.lastPathComponent.lowercased())
-        {
-          files.skipDescendants()
-          continue
+    var seenPaths = Set<String>()
+    for (rootDir, vendors) in searchRoots {
+      for (name, folder) in vendors {
+        let base = rootDir.appendingPathComponent(folder)
+        guard base.resolvingSymlinksInPath().path == base.path,
+          let files = fm.enumerator(
+            at: base,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        else { continue }
+        var index = 0
+        for case let url as URL in files {
+          if files.level > 4
+            || ["logs", "ruleset", "cache", "webview"].contains(url.lastPathComponent.lowercased())
+          {
+            files.skipDescendants()
+            continue
+          }
+          guard ["yaml", "yml", "json"].contains(url.pathExtension.lowercased()),
+            !["verge.yaml", "profiles.yaml", "clash-verge-check.yaml", "dns_config.yaml"].contains(
+              url.lastPathComponent),
+            let info = try? url.resourceValues(forKeys: [
+              .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+            ]),
+            info.isSymbolicLink == false, info.isRegularFile == true,
+            (info.fileSize ?? 0) <= 8_388_608,
+            url.resolvingSymlinksInPath().path.hasPrefix(base.path + "/"),
+            !seenPaths.contains(url.path),
+            let handle = try? FileHandle(forReadingFrom: url)
+          else { continue }
+          defer { try? handle.close() }
+          guard let bytes = try? handle.read(upToCount: 65536),
+            String(decoding: bytes, as: UTF8.self).range(
+              of: "(?m)(?:^proxies|\"proxies\"):[ \\t]*", options: .regularExpression) != nil
+          else { continue }
+          seenPaths.insert(url.path)
+          index += 1
+          let title = url.lastPathComponent == "clash-verge.yaml" ? "当前生成配置" : "本地候选 \(index)"
+          found.append(LocalSource(label: "\(name) · \(title)", file: url))
+          if index >= 32 { break }
         }
-        guard ["yaml", "yml", "json"].contains(url.pathExtension.lowercased()),
-          !["verge.yaml", "profiles.yaml", "clash-verge-check.yaml", "dns_config.yaml"].contains(
-            url.lastPathComponent),
-          let info = try? url.resourceValues(forKeys: [
-            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
-          ]),
-          info.isSymbolicLink == false, info.isRegularFile == true,
-          (info.fileSize ?? 0) <= 8_388_608,
-          url.resolvingSymlinksInPath().path.hasPrefix(base.path + "/"),
-          let handle = try? FileHandle(forReadingFrom: url)
-        else { continue }
-        defer { try? handle.close() }
-        guard let bytes = try? handle.read(upToCount: 65536),
-          String(decoding: bytes, as: UTF8.self).range(
-            of: "(?m)(?:^proxies|\"proxies\"):[ \\t]*", options: .regularExpression) != nil
-        else { continue }
-        index += 1
-        let title = url.lastPathComponent == "clash-verge.yaml" ? "当前生成配置" : "本地候选 \(index)"
-        found.append(LocalSource(label: "\(name) · \(title)", file: url))
-        if index >= 32 { break }
       }
     }
     return found
@@ -183,8 +203,9 @@ struct Subscription {
     var expiry = ""
     var exhausted = false
     if total > 0 {
-      let used = max(0, upload) + max(0, download)
-      let pct = min(100, Int((Double(used) / Double(total)) * 100.0))
+      let (sum, overflow) = max(0, upload).addingReportingOverflow(max(0, download))
+      let used = overflow ? Int64.max : sum
+      let pct = used >= total ? 100 : Int((Double(used) / Double(total)) * 100.0)
       quota = "已用 \(formatBytes(used)) / \(formatBytes(total)) (\(pct)%)"
       if used >= total { exhausted = true }
     }
@@ -220,18 +241,23 @@ struct Subscription {
       else { return nil }
       let path = base.appendingPathComponent("profiles").appendingPathComponent(name)
       guard path.resolvingSymlinksInPath().path == path.path else { return nil }
-      let title = row[1] as? String ?? ""
-      let safe = title.range(of: "^[\\p{L}\\p{N} _.-]{1,36}$", options: .regularExpression) != nil
+      let rawTitle = row[1] as? String ?? ""
+      let trimmedTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+      let safe = !trimmedTitle.isEmpty && trimmedTitle.count <= 48
+        && !trimmedTitle.contains("://")
+        && !trimmedTitle.unicodeScalars.contains(where: {
+          CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+        })
       let ul = (row.count > 3 ? (row[3] as? NSNumber)?.int64Value : nil) ?? 0
       let dl = (row.count > 4 ? (row[4] as? NSNumber)?.int64Value : nil) ?? 0
       let tot = (row.count > 5 ? (row[5] as? NSNumber)?.int64Value : nil) ?? 0
       let exp = (row.count > 6 ? (row[6] as? NSNumber)?.int64Value : nil) ?? 0
       let q = quotaSummary(upload: ul, download: dl, total: tot, expire: exp)
-      return (path, safe ? title : "本地订阅", row[2] as? Bool == true, q.quota, q.expiry, q.exhausted)
+      return (path, safe ? trimmedTitle : "本地订阅", row[2] as? Bool == true, q.quota, q.expiry, q.exhausted)
     }
   }
   static func scan(
-    in root: URL? = nil
+    in root: URL? = nil, dotConfig: URL? = nil
   ) -> [Subscription] {
     if root == nil && (RuntimeEnv.isCandidate || !RuntimeEnv.allowProductionSources) {
       return []
@@ -271,7 +297,7 @@ struct Subscription {
           quota: item.quota, expiry: item.expiry, exhausted: item.exhausted)
     }
     // Prefer profile source YAMLs before generated config.yaml files.
-    let locals = LocalSource.discover(in: effectiveRoot).sorted { a, b in
+    let locals = LocalSource.discover(in: root, dotConfig: dotConfig).sorted { a, b in
       let aProf = a.file.path.contains("/profiles/")
       let bProf = b.file.path.contains("/profiles/")
       if aProf != bProf { return aProf && !bProf }

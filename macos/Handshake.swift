@@ -23,7 +23,7 @@ extension Relay {
         }
         func start() {
             guard stillValid() else { fail(); return }
-            self.begin(id, a, b)
+            self.begin(id, a, b, socks: true)
         }
         func http(_ prefix: Data, _ complete: Bool = false) {
             guard stillValid(), prefix.count <= 65536 else { fail(); return }

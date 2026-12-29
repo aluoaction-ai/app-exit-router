@@ -379,16 +379,13 @@ func request(_ port:Int,half:Bool=false) throws -> String {
         precondition(!ProxyReceipt.claimable(originalProxy,vergePort:8888))
         var pac=originalProxy;pac["ProxyAutoConfigEnable"]=1
         precondition(!ProxyReceipt.claimable(pac,vergePort:7897))
-        precondition(CountryGate.occupied(["/tmp/Codex","/tmp/Antigravity Helper","/tmp/Safari"],[:]) == [0,1,2])
-        precondition(CountryGate.occupied(["/tmp/Custom"],["Custom":groups[1]]) == [1])
-        precondition(CountryGate.occupied(["/tmp/Unrelated"],[:]).isEmpty)
         let manifest=try JSONSerialization.jsonObject(with:independent.data) as! Node
         precondition(manifest["ipv6"] as? Bool == false)
         precondition((manifest["rules"] as! [String]).first=="IP-CIDR6,::/0,REJECT,no-resolve")
         precondition((manifest["proxies"] as! [Node]).allSatisfy{$0["ip-version"] as? String=="ipv4"})
         let v6Node:Node=["type":"http","server":"2001:db8::1","port":36782]
         precondition((try? config(["v6",blocked,blocked],["v6":v6Node],p,36782,""))==nil)
-        print("PASS IPv4 only, country gate, strict Clash port claim, PAC refusal and proxy restore")
+        print("PASS IPv4 only, strict Clash port claim, PAC refusal and proxy restore")
         let left=try config(["JP","JP","JP"],nodes,p,36782,"")
         let right=try config([blocked,blocked,"US"],nodes,p,36782,"")
         let replacement=Engine()
@@ -837,9 +834,6 @@ int main(int argc, char **argv) {
         precondition(UpstreamDiscovery.attributedVendor(owner:PortOwner(status:"privileged_or_unknown",name:"",pid:0)) == nil)
         print("PASS strict upstream classification (HTTP/SOCKS5/plain/404/407/controlAPI/self), owner transitions, vendor attribution")
 
-        // 5. Idle country draft editing while occupied + atomic commit + active occupancy error names
-        let occMap=CountryGate.occupiedMap(["/Applications/Codex.app/Contents/MacOS/Codex","/Volumes/MacData/03_Apps/Applications/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer","/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],[:])
-        precondition(occMap[0]?.contains("Codex")==true && occMap[2]?.contains("Google Chrome")==true && occMap[1]==nil)
         let draftSession=Session(observe:false)
         let jpNode:Node=["type":"http","server":"127.0.0.1","port":36782]
         let hkNode:Node=["type":"http","server":"127.0.0.1","port":36783]
@@ -893,6 +887,10 @@ int main(int argc, char **argv) {
         precondition(p01Sess.probeTimeouts[0] == 1 && p01Sess.probeWarnings[0]?.contains("未判为恢复") == true && p01Sess.blockedGroups.isEmpty)
         p01Sess.handleLiveGroupProbe(0, result: .success((usExit, nil)), expected: jpCountry)
         p01Sess.handleLiveGroupProbe(0, result: .success((usExit, nil)), expected: jpCountry)
+        // A missing confirmation holds the gate. Only a second positive mismatch latches a block.
+        precondition(p01Sess.engine.relay.needsProof(0) && p01Sess.driftCandidates[0] == usExit &&
+                     p01Sess.blockedGroups.isEmpty && !p01Sess.engine.relay.linePermitted(0))
+        p01Sess.handleLiveGroupProbe(0, result: .success((usExit, usExit)), expected: jpCountry)
         precondition(p01Sess.blockedGroups == [0] && !p01Sess.engine.relay.linePermitted(0))
         // First sample country bad, second back to JP but DIFFERENT IPv4: MUST block line 1!
         p01Sess.handleLiveGroupProbe(1, result: .success((usExit, jpCountryNewIP)), expected: jpCountry)
@@ -2171,7 +2169,7 @@ int main(int argc, char **argv) {
             clk.advance(by: 3); clk.advance(by: 8); clk.advance(by: 20)
             precondition(ran == [1, 2, 3] && rc.historyDelays == [3, 8, 20] && rc.phase == .idle)
         }
-        // 4) All 3 retries fail -> exhausted + manual retryNow works!
+        // 4) Subscription retries continue after the fast attempts until stopped.
         do {
             let clk = MockReconnectClock(); let rc = ReconnectController(clock: clk)
             let intent = makeTestIntent(); var ran = [Int]()
@@ -2181,9 +2179,12 @@ int main(int argc, char **argv) {
             }
             rc.triggerReconnect(intent: intent, trigger: .coreCrash, reason: "crash", isCandidate: false, currentFingerprint: "fp-1", executeAttempt: exec)
             clk.advance(by: 3); clk.advance(by: 8); clk.advance(by: 20)
-            precondition(ran == [1, 2, 3] && rc.phase == .exhausted && rc.canManualRetry)
-            try rc.retryNow(isCandidate: false, currentFingerprint: "fp-1") { _, _ in rc.onAttemptSucceeded() }
-            precondition(rc.phase == .idle)
+            precondition(ran == [1, 2, 3] && rc.phase == .waitingRetry && rc.historyDelays.last == 60)
+            clk.advance(by: 60)
+            precondition(ran == [1, 2, 3, 4])
+            rc.noteUserStop()
+            clk.advance(by: 120)
+            precondition(rc.phase == .idle && ran.count == 4)
         }
         // 5) Real Session: Core abnormal exit + real takeover receipt rebuild (Scenarios 5 & 13)!
         do {
@@ -2297,7 +2298,7 @@ int main(int argc, char **argv) {
             rcCand.triggerReconnect(intent: intent, trigger: .coreCrash, reason: "cand", isCandidate: true, currentFingerprint: "fp-A") { _, _ in ran += 1 }
             clk.advance(by: 30); precondition(ran == 0 && rcCand.phase == .idle)
         }
-        print("[Reconnect1106] PASS all 14 fixed-route auto-reconnect scenarios (1st/2nd/3rd/exhausted, core crash, takeover rebuild, willSleep->didWake, upstream-down->same/different owner, path debounce, config-edit, user-stop, post-drift suppression, candidate blocked)")
+        print("[Reconnect1106] PASS all 14 fixed-route auto-reconnect scenarios (1st/2nd/3rd/continued, core crash, takeover rebuild, willSleep->didWake, upstream-down->same/different owner, path debounce, config-edit, user-stop, post-drift suppression, candidate blocked)")
 
         // --- D. Section 7.4: Complete Update System Suite (B04, B05, x86_64 arch, .sha256, AutoUpdateCoordinator, Activation & Failed-Boot Rollback) ---
         final class MockUpdateClock: UpdateSchedulerClock {
@@ -2629,34 +2630,6 @@ int main(int argc, char **argv) {
             precondition((try? Address(badNoASN, family: AF_INET)) == nil)
             print("[MultiProbe1106] PASS multi-provider IPv4+Country+ASN parsing & cross-provider ExitPair stability")
         }
-        // --- I. 1.10.7 One-Click Quit Occupied Apps Safety Matcher (pure, zero signal side-effects) ---
-        do {
-            let myUID = getuid()
-            let fakeSelfPID: Int32 = 42424
-            let rows: [(pid: Int32, uid: uid_t, path: String)] = [
-                (1, 0, "/sbin/launchd"),
-                (fakeSelfPID, myUID, "/Volumes/MacData/03_Apps/Applications/IPExitStabilizer.app/Contents/MacOS/IPExitStabilizer"),
-                (500, myUID, "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"),
-                (501, myUID, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"),
-                (502, myUID + 1, "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
-                (601, myUID, "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
-                (602, myUID, "/usr/local/bin/codex"),
-                (603, myUID, "/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
-                (604, myUID, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-                (605, myUID, "/Applications/MyCustomApp.app/Contents/MacOS/MyCustomApp"),
-            ]
-            let customRules = ["mycustomapp": groups[0]]
-            let matched = CountryGate.matchingEntries(rows, rules: customRules, selfPID: fakeSelfPID, currentUID: myUID)
-            let g0PIDs = Set((matched[0] ?? []).map(\.pid))
-            let g1PIDs = Set((matched[1] ?? []).map(\.pid))
-            let g2PIDs = Set((matched[2] ?? []).map(\.pid))
-            precondition(g0PIDs == [601, 602, 605], "expected group 0 to match only user-owned ChatGPT, codex, and custom rule: \(g0PIDs)")
-            precondition(g1PIDs == [603], "expected group 1 to match only Antigravity: \(g1PIDs)")
-            precondition(g2PIDs == [604], "expected group 2 to match only Google Chrome: \(g2PIDs)")
-            let g0Names = Set((matched[0] ?? []).map(\.name))
-            precondition(g0Names.contains("ChatGPT") && g0Names.contains("codex") && g0Names.contains("MyCustomApp"))
-            print("[QuitOccupied1107] PASS group-scoped matching + selfPID/root/other-UID/system-process/mihomo exclusion")
-        }
         // --- J. 1.10.7 Domestic Direct Batch Multi-Select + Select-All + Live Edit While Active ---
         do {
             let domSess = Session(observe: false)
@@ -2764,6 +2737,107 @@ int main(int argc, char **argv) {
             precondition(ProxyReceipt.available(mStore.readService(id: "svc-en1") ?? [:]))
             print("[Release1110] PASS Router DNS config and multi-NIC releaseRemainingOwned")
         }
-        print("[Release1110] ALL ISOLATED SUITES PASSED")
+        // --- M. 1.10.11 Anti-Hijack Priority Self-Healing & Auto-Reclaim ---
+        do {
+            let ahStore = SimulatedSystemProxyStore(); ahStore.reset()
+            let ahFile = dir.appendingPathComponent("ah_handoff.json")
+            let ahTK = Takeover(receipt: ahFile)
+            let ahSvcs = try ahStore.readEnabledServices().map { try NetworkServiceSnapshot.capture(serviceID: $0.id, bsdName: $0.bsdName, dict: $0.dict) }
+            let ahSnap = PriorNetworkSnapshot.classify(services: ahSvcs, routes: ["en0"], vpnActive: false, vpnUncertain: false, ownerLookup: { _ in verifiedA })
+            try ahTK.install(PreviousVPN.none, claimedPort: nil, snapshot: ahSnap, store: ahStore, routesProvider: { ["en0"] })
+            precondition(ProxyReceipt.owns(ahStore.dynamicProxy() ?? [:]))
+
+            let ahSess = Session(observe: false)
+            ahSess.testProxyStore = ahStore
+            ahSess.testRoutesProvider = { ["en0"] }
+            ahSess.testSkipEnvCheck = false
+            ahSess.testAutoReclaimOnHijack = true
+            try fm.createDirectory(at: ahSess.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.copyItem(at: ahFile, to: ahSess.takeover.receipt)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: ahSess.takeover.receipt.path)
+            try ahSess.engine.start(core, upPlan, p, guarded: true)
+            ahSess.plan = upPlan; ahSess.live = true; ahSess.pendingFirst = false
+            precondition(ahSess.engine.relay.renew(for: 30, initial: true))
+
+            // Simulate competing VPN hijacking system proxy -> tick() self-heals and reclaims 127.0.0.1:p!
+            ahStore.simulateExternalProxyChange(["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890, "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 7890, "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 7890])
+            ahSess.tick()
+            precondition(ahSess.plan != nil && ahSess.takeover.pending)
+            precondition(ProxyReceipt.owns(ahStore.dynamicProxy() ?? [:]))
+            precondition(ahStore.dynamicProxy()?["HTTPPort"] as? Int == RuntimeEnv.listenPort)
+            ahSess.stop("test cleanup", source: .uiButton)
+            print("[Release1111] PASS Anti-hijack auto-reclaim keeps tunnel active and restores 127.0.0.1:\(RuntimeEnv.listenPort)")
+        }
+        // --- N. 1.10.12 Dual-channel flexibility, live slot switch, mergedSourcesList precedence, and libproc owns() ---
+        do {
+            let subDir = dir.appendingPathComponent("dc_1112")
+            let subAYAML = "proxies:\n  - {name: '日本 01', type: http, server: 127.0.0.1, port: 36782}\n  - {name: '香港 01', type: http, server: 127.0.0.1, port: 36783}\n"
+            let subBYAML = "proxies:\n  - {name: '日本 02', type: http, server: 127.0.0.1, port: 36783}\n  - {name: '新加坡 01', type: http, server: 127.0.0.1, port: 36785}\n"
+            let subCYAML = "proxies:\n  - {name: '日本 03', type: http, server: 127.0.0.1, port: 36782}\n"
+            try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+            let fileA = subDir.appendingPathComponent("a.yaml")
+            let fileB = subDir.appendingPathComponent("b.yaml")
+            let fileC = subDir.appendingPathComponent("c.yaml")
+            try Data(subAYAML.utf8).write(to: fileA)
+            try Data(subBYAML.utf8).write(to: fileB)
+            try Data(subCYAML.utf8).write(to: fileC)
+
+            let subA = Subscription(file: fileA, vendor: "Clash Verge Rev", title: "飞猫云", active: true, nodes: try readNodes(fileA))
+            let subB = Subscription(file: fileB, vendor: "FlClash", title: "备用线路 B", active: false, nodes: try readNodes(fileB))
+            let subC = Subscription(file: fileC, vendor: "Mihomo Party", title: "备用线路 C", active: false, nodes: try readNodes(fileC))
+
+            let sampleAddr = try Address(JSONSerialization.data(withJSONObject: ["ip": "198.51.100.44", "country": "JP", "region": "Tokyo", "org": "AS64512 Lab"]), family: AF_INET)
+            let sampleJP = ExitPair(v4: sampleAddr)
+
+            let dcSess = Session(observe: false)
+            dcSess.sources = [subA, subB, subC]
+            dcSess.load(subA, 0)
+            dcSess.profile.countries = [groups[0]: "JP"]
+            dcSess.profile.pins[0] = try Binding("1 · 日本 01", subA.nodes["日本 01"]!)
+            dcSess.plan = upPlan; dcSess.live = true; dcSess.pendingFirst = false
+            dcSess.measured = [groups[0]: sampleJP]
+
+            // 1) Enabling dual channel while active picks non-hardcoded distinct vendor (FlClash) and preserves measured!
+            _ = try dcSess.handle("/api/settings/set?dual_vpn_channels=1", [:])
+            precondition(dcSess.profile.dual == true)
+            precondition(dcSess.sourceIDs[1] == subB.id && !dcSess.catalogs[1].isEmpty)
+            precondition(dcSess.measured[groups[0]] == sampleJP)
+
+            // 2) Switching unpinned slot 2 while active succeeds without clearing measured; switching pinned slot 1 is refused!
+            _ = try dcSess.handle("/api/channels/switch?slot=2&id=" + subC.id, [:])
+            precondition(dcSess.sourceIDs[1] == subC.id && dcSess.measured[groups[0]] == sampleJP)
+            var pinnedSlotRefused = false
+            do {
+                _ = try dcSess.handle("/api/channels/switch?slot=1&id=" + subB.id, [:])
+            } catch {
+                pinnedSlotRefused = true
+            }
+            precondition(pinnedSlotRefused && dcSess.sourceIDs[0] == subA.id)
+
+            // 3) mergedSourcesList prefers live discovered subscription over saved_copy with same id
+            try fm.createDirectory(at: dcSess.vault.subsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let copyMeta = SavedSubscriptionMeta(
+                id: subA.id, title: "主力固定订阅", vendor: "独立订阅库", kind: "saved_copy",
+                localFilePath: nil, maskedHint: "vault_main.nodes.json", createdAt: 1, updatedAt: 1,
+                nodeCount: subA.nodes.count, isDefaultPrimary: true, lastRefreshError: nil,
+                quotaText: "", expireText: "", quotaExhausted: false)
+            try dcSess.vault.saveIndex([copyMeta])
+            let copyNodesData = try JSONSerialization.data(withJSONObject: subA.nodes, options: [.sortedKeys])
+            try SubscriptionVault.writeStrict0600(copyNodesData, to: dcSess.vault.nodesFile(for: subA.id), in: dcSess.vault.subsDir)
+            let merged = dcSess.mergedSourcesList(discovered: [subA])
+            precondition(merged.count == 1 && merged[0].vendor == "Clash Verge Rev" && merged[0].title == "飞猫云")
+
+            // 4) libproc owns(port, pid) verifies genuine listening child PID and rejects wrong PID / port
+            let ownEngine = Engine()
+            defer { ownEngine.stop() }
+            try ownEngine.start(core, upPlan, p, guarded: true)
+            let childPID = ownEngine.child!.processIdentifier
+            precondition(owns(upPlan.ports[0], childPID))
+            precondition(!owns(upPlan.ports[0], getpid()))
+            precondition(!owns(39995, childPID))
+            ownEngine.stop()
+            print("[Release1112] PASS dual-channel auto-pick, live unpinned slot switch, mergedSourcesList live-over-vault, and libproc owns()")
+        }
+        print("[Release1112] ALL ISOLATED SUITES PASSED")
     }
 }

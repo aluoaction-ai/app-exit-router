@@ -87,6 +87,12 @@ enum RuntimeEnv {
       }
       return -1
     }
+    if isolatedTestMode,
+      let envPort = ProcessInfo.processInfo.environment["ROUTER_TEST_PORT"],
+      let p = Int(envPort), (1024...65535).contains(p)
+    {
+      return p
+    }
     return productionListenPort
   }
 

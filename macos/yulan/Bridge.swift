@@ -20,7 +20,8 @@ extension Session {
   }
   func status() -> Node {
     let valid = !damaged && (try? profile.independent.validate(nodes)) != nil
-    let flowing = live && !pendingFirst && engine.relay.flowing
+    let ownershipOK = !ownershipLost && (!takeover.pending || snapshot || activeProxyStore.dynamicProxy().map(ProxyReceipt.owns) == true)
+    let flowing = live && !pendingFirst && ownershipOK && engine.relay.flowing
     var rules = profile.independent.rules
     for (i, list) in appNames.enumerated() {
       for name in list where !rules.keys.contains(where: { $0.lowercased() == name.lowercased() }) {
@@ -43,8 +44,6 @@ extension Session {
     for (key,trial) in trials where trial.until > .now {
       if let node = pool[key], (try? Binding(key,node)) == trial.binding { tested[key] = trial.result }
     }
-    let occupiedMap = occupiedDetail()
-    let occupied = Set(occupiedMap.keys)
     var portBindings = [Int: UpstreamSpec]()
     var upstreamBindingError = ""
     if isPortMode {
@@ -76,11 +75,12 @@ extension Session {
       let sharedCount = boundSpec.map { portCounts[$0.port] ?? 0 } ?? 0
       let followsUpstream = isPortMode && (sharedCount > 1 || boundSpec != nil)
       let portIndependent = isPortMode && boundSpec != nil && sharedCount == 1
-      let canCountry = plan == nil ? !starting : ((!occupied.contains(i) || draftCC != nil) && maySwitch)
       let isBlocked = blockedGroups.contains(i) || engine.relay.isBlocked(i)
       let isExpired = expiredNow.contains(i) && !isBlocked
+      let canSelect = canChooseNode(i)
+      let canCountry = plan == nil ? !starting && !isPortMode : canSelect
       let gState = groupState(i)
-      let verifiedFresh = flowing && !isBlocked && !isExpired && probeWarnings[i] == nil && driftCandidates[i] == nil && !directGroups.contains(i)
+      let verifiedFresh = flowing && gState == .protected && !isBlocked && !isExpired && probeWarnings[i] == nil && driftCandidates[i] == nil && !directGroups.contains(i)
       return [
         "id": id, "name": labels[i], "builtin": true,
         "group_state": gState.rawValue,
@@ -88,10 +88,9 @@ extension Session {
         "blocked_group": isBlocked,
         "lease_expired": isExpired,
         "blocked_reason": blockedReasons[i] ?? (isExpired ? "租约已过期并停止转发，请点击「恢复本组」重新核验" : ""),
-        "probe_warning": probeWarnings[i] ?? "",
+        "probe_warning": engine.relay.needsProof(i) ? (routeUnconfirmed ? "网络路径待核实，保留入口并暂停本组" : "已暂停，等待原线路复核") : (probeWarnings[i] ?? ""),
         "probe_timeouts": probeTimeouts[i] ?? 0,
         "last_verified_ts": Int(groupLastVerified[i]?.timeIntervalSince1970 ?? 0),
-        "occupied_procs": occupiedMap[i] ?? [],
         "tun_scoped": false,
         // Never show a historical country as currently verified when warning/timeout/expired/blocked.
         "measured_country": verifiedFresh ? (measured[id]?.v4.country ?? "") : "",
@@ -100,7 +99,10 @@ extension Session {
         "tun_hint": "已禁用修改第三方 VPN 的 TUN 开关",
         "can_country": canCountry,
         "pending_country": draftCC != nil, "draft_country": draftCC ?? "",
-        "can_switch": maySwitch && !isBlocked && !isPortMode, "can_clear": maySwitch,
+        "can_switch": canSelect, "can_clear": maySwitch,
+        "switch_target": manualTarget?.line == i ? (manualTarget?.name ?? "") : "",
+        "switch_id": manualTarget?.line == i ? (hotSwitchID?.uuidString ?? "") : "",
+        "switch_error": manualError?.line == i ? (manualError?.message ?? "") : "",
         "icon": ["gpt", "gemini", "browser", "custom"][i],
         "bound_apps": bound, "node": choices.contains(chosen) && !missing ? chosen : "",
         "options": choices, "country": country,
@@ -109,7 +111,7 @@ extension Session {
         "actual_country": external[id]?.v4.country ?? "",
         "clash_sample": external[id]?.display ?? "未核验",
         "clash_expected": profile.externalBaseline?[id]?.display ?? "未绑定",
-        "actual": info, "expected": locked, "ok": flowing && !isBlocked && (isPortMode ? boundSpec != nil : pin != nil),
+        "actual": verifiedFresh ? info : "尚未验证", "expected": locked, "ok": verifiedFresh && (isPortMode ? boundSpec != nil : pin != nil),
         "upstream_port": boundSpec?.port ?? 0,
         "upstream_scheme": boundSpec?.scheme ?? "",
         "upstream_label": boundEntry?.label ?? (boundSpec.map { "127.0.0.1:\($0.port)" } ?? ""),
@@ -122,6 +124,7 @@ extension Session {
       [
         "id": $0.id, "vendor": $0.vendor, "title": $0.title, "active": $0.active,
         "count": $0.nodes.count,
+        "node_names": $0.nodes.keys.sorted().map { ["name": $0, "country": Market.code($0) ?? ""] },
         "quota_text": $0.quotaText, "expire_text": $0.expireText,
         "quota_exhausted": $0.quotaExhausted,
         "saved_vault": $0.isSavedVault,
@@ -130,9 +133,9 @@ extension Session {
         "last_refresh_error": $0.lastRefreshError,
       ]
     }
-    let sysProxyForController: Node? = snapshot ? mockSysProxy : (RuntimeEnv.isCandidate ? SimulatedSystemProxyStore.shared.dynamicProxy() : (cachedSysProxy ?? activeProxyStore.dynamicProxy()))
+    let sysProxyForController: Node? = snapshot ? mockSysProxy : (RuntimeEnv.isCandidate ? SimulatedSystemProxyStore.shared.dynamicProxy() : activeProxyStore.dynamicProxy())
     var controller = UpstreamDiscovery.controllerStatus(
-      owned: takeover.pending && plan != nil,
+      owned: takeover.pending && plan != nil && ownershipOK,
       localActive: plan != nil && !takeover.pending,
       recovery: takeover.pending && plan == nil,
       clashObservation: observation,
@@ -193,6 +196,8 @@ extension Session {
     let effectiveUpdatePhase = runtimeUpdatePhase != .idle
       ? runtimeUpdatePhase.rawValue
       : (pendingCorruptMessage != nil ? "corrupt" : (pendingUpdate?.phase ?? "idle"))
+    let slot0Pinned = plan != nil && profile.pins.prefix(3).contains { $0?.name.hasPrefix("1 · ") == true }
+    let slot1Pinned = plan != nil && profile.pins.prefix(3).contains { $0?.name.hasPrefix("2 · ") == true }
     return [
       "operating_mode": isPortMode ? "port" : "subscription",
       "controller": controller.dict,
@@ -256,14 +261,19 @@ extension Session {
       "testing_country": testingCountry, "trial_results": tested,
       "hot_busy": hotBusy, "reason": reason, "busy": installing, "starting": starting, "start_error": startError ?? "",
       "recovery": takeover.pending && plan == nil,
-      "owned": takeover.pending && plan != nil,
+      "owned": takeover.pending && plan != nil && ownershipOK,
+      "ownership_lost": takeover.pending && plan != nil && !ownershipOK,
+      "awaiting_proof": engine.relay.hasPendingProof,
       "active": plan != nil, "paused": !flowing, "port_alive": engine.relay.ready, "valid": valid,
       "sources_loaded": sourceURLs.map { $0 != nil }, "counts": catalogs.map { $0.count },
+      "slot_pinned": [slot0Pinned, slot1Pinned],
       "route_lines": lines, "app_rules": rows, "running_processes": running,
       "all_nodes": nodes.keys.sorted(),
       "settings": [
         "dual_vpn_channels": profile.dual == true, "theme": profile.theme,
         "auto_start": Resident.registered,
+        "auto_takeover_on_launch": profile.autoTakeoverOnLaunch ?? true,
+        "anti_hijack_enabled": profile.antiHijackEnabled ?? true,
         "preview_updates": MacUpdate.isPreviewBuild,
         "auto_update_enabled": profile.autoUpdateEnabled ?? true,
         "auto_update_mode": profile.autoUpdateMode ?? AutoUpdateMode.autoInstall.rawValue,
@@ -338,7 +348,7 @@ extension Session {
             "/api/route-lines", "/api/select", "/api/domestic/set", "/api/domestic/batch", "/api/channels/promote",
             "/api/settings/set", "/api/draft/cancel", "/api/clear-pin", "/api/mode/set",
             "/api/upstreams/bind", "/api/upstreams/scan", "/api/tun", "/api/external/recover",
-            "/api/group/recover", "/api/group/quit-apps", "/api/reconnect/retry", "/api/update/skip", "/api/update/clear-skip",
+            "/api/group/recover", "/api/reconnect/retry", "/api/update/skip", "/api/update/clear-skip",
             "/api/subscriptions/rename", "/api/subscriptions/delete", "/api/subscriptions/set-primary",
           ].contains(parts.path))
     else { throw Problem("只读预览") }
@@ -566,7 +576,7 @@ extension Session {
         return ok
       }
       try recoverBlockedGroup(i)
-      return ok
+      return ["ok": true, "recovering": recoveringGroups.contains(i)]
     case "/api/test-country":
       guard let i = groups.prefix(3).firstIndex(of:q("id")), let slot = Int(q("slot")),
         slot == 1 || (slot == 2 && profile.dual == true) else { throw Problem("请选择通道") }
@@ -638,7 +648,7 @@ extension Session {
         guard
           ask(
             "保存并启用定期核验？",
-            "启动时复核两次，此后每五分钟通过 Clash 检查四个 IPv4 地址。超时告警。启用分组阻断时，确认 IP 改变将拒绝该组连接。退出后停止，下次启动自动恢复。")
+            "在可核验的 Clash TUN 下，每轮结束 30 秒后复查各组的 IPv4 出口。仅监控和告警，不修改 Clash。退出后停止，下次启动自动恢复。")
         else {
           return ok
         }
@@ -662,12 +672,25 @@ extension Session {
       guard live, !checking else { throw Problem("需先启动并完成首次验证") }
       verify()
       return ok
+    case "/api/channels/apply":
+      guard plan != nil else { throw Problem("代理状态已变化，请重选") }
+      try liveSourceChange(body)
+      return ok
+    case "/api/select/cancel":
+      guard let token = hotSwitchID, let target = manualTarget,
+            q("token") == token.uuidString, q("group") == groups[target.line] else {
+        throw Problem("切换已结束，请核对当前节点")
+      }
+      finishHotSwitch(id: token, spare: nil, error: Problem("已取消切换"))
+      return ok
     case "/api/channels/promote":
       guard !scanning, profile.dual == true, !catalogs[1].isEmpty else {
         throw Problem("请先打开双通道并载入第二条订阅")
       }
       let promoted = try promotedSources()
       try persist(promoted)
+      fallbackID = nil
+      manualError = nil
       // P2-01: clear stale trial results completely after primary/secondary swap.
       trials = [:]
       sourceURLs.swapAt(0,1)
@@ -688,16 +711,25 @@ extension Session {
         let oldDraft = countryDraft
         var next = profile
         next.dual = q("dual_vpn_channels") == "1"
-        if next.dual == true && catalogs[1].isEmpty && sourceIDs[1].isEmpty && next.sources?["1"] == nil,
-          let item = sources.first(where:{ $0.vendor == "阡陌星云" && $0.id != sourceIDs[0] }) {
-          var refs = next.sources ?? [:]
-          refs["1"] = item.id
-          next.sources = refs
-        }
         var clearDuplicateSlot1 = false
-        if next.dual == true && !sourceIDs[0].isEmpty && sourceIDs[0] == sourceIDs[1] {
-          next.sources?.removeValue(forKey: "1")
-          clearDuplicateSlot1 = true
+        if next.dual == true {
+          let existingSlot1ID = next.sources?["1"] ?? sourceIDs[1]
+          let slot0Item = sources.first(where: { $0.id == sourceIDs[0] || $0.aliasIDs.contains(sourceIDs[0]) })
+          let existingSlot1Valid = !existingSlot1ID.isEmpty && sources.contains(where: { item in
+            let matches = (item.id == existingSlot1ID || item.aliasIDs.contains(existingSlot1ID))
+            let sameAsSlot0 = !sourceIDs[0].isEmpty && (item.id == sourceIDs[0] || item.aliasIDs.contains(sourceIDs[0]) || (slot0Item?.aliasIDs.contains(item.id) == true))
+            return matches && !sameAsSlot0
+          })
+          if !existingSlot1Valid {
+            if let item = bestDistinctSubscription(excluding: sourceIDs[0], preferredOtherVendorThan: slot0Item?.vendor) {
+              var refs = next.sources ?? [:]
+              refs["1"] = item.id
+              next.sources = refs
+            } else if !sourceIDs[0].isEmpty && sourceIDs[0] == sourceIDs[1] {
+              next.sources?.removeValue(forKey: "1")
+              clearDuplicateSlot1 = true
+            }
+          }
         }
         var affectedLines = [Int]()
         if next.dual != true {
@@ -729,9 +761,14 @@ extension Session {
           sourceURLs[1] = nil
         }
         for i in affectedLines { countryDraft[i] = nil }
-        if next.dual == true, catalogs[1].isEmpty, let id = next.sources?["1"],
-          let spare = sources.first(where:{ $0.id == id }), plan == nil {
-          load(spare,1)
+        if next.dual == true {
+          let desiredID = next.sources?["1"] ?? sourceIDs[1]
+          if !desiredID.isEmpty,
+            let spare = sources.first(where: { $0.id == desiredID || $0.aliasIDs.contains(desiredID) }),
+            (catalogs[1].isEmpty || sourceIDs[1] != spare.id)
+          {
+            load(spare, 1)
+          }
         }
         audit.record(source: .uiButton, action: .dualToggle, fromState: auditState, toState: auditState)
         log(next.dual == true ? "双通道已开启 · 不自动切换" : "单通道已开启")
@@ -748,7 +785,21 @@ extension Session {
         } else {
           try Resident.disable()
         }
-        log("登录守护设置已保存 · 下次登录生效")
+        log("登录守护设置已保存并同步 launchd")
+      } else if ["0", "1"].contains(q("auto_takeover_on_launch")) || ["0", "1"].contains(body["auto_takeover_on_launch"] ?? "") {
+        let raw = body["auto_takeover_on_launch"] ?? q("auto_takeover_on_launch")
+        var next = profile
+        next.autoTakeoverOnLaunch = (raw == "1")
+        try persist(next)
+        if next.autoTakeoverOnLaunch == false { cancelBootTakeover() }
+        log(next.autoTakeoverOnLaunch == true ? "已开启开机/守护启动时自动接管" : "已关闭启动时自动接管")
+      } else if ["0", "1"].contains(q("anti_hijack_enabled")) || ["0", "1"].contains(body["anti_hijack_enabled"] ?? "") {
+        let raw = body["anti_hijack_enabled"] ?? q("anti_hijack_enabled")
+        var next = profile
+        next.antiHijackEnabled = (raw == "1")
+        try persist(next)
+        if next.antiHijackEnabled == false { reclaimToken?.cancel() }
+        log(next.antiHijackEnabled == true ? "已开启防抢网最高优先级（被修改自动夺回）" : "已关闭自动夺回系统代理")
       } else if ["0", "1"].contains(q("auto_update_enabled")) || ["0", "1"].contains(body["auto_update_enabled"] ?? "") {
         let raw = body["auto_update_enabled"] ?? q("auto_update_enabled")
         var next = profile
@@ -779,13 +830,6 @@ extension Session {
         throw Problem("此平台未支持")
       }
       return ok
-    case "/api/group/quit-apps":
-      let targetID = body["id"] ?? (q("id").isEmpty ? nil : q("id"))
-      guard let targetID, let idx = groups.prefix(3).firstIndex(of: targetID) else {
-        throw Problem("请选择要退出占用应用的分组")
-      }
-      let res = try quitOccupiedApps(groupIndex: idx)
-      return ["ok": true, "closed": res.closed, "cleared": res.remaining.isEmpty, "remaining": res.remaining]
     case "/api/domestic/scan":
       scanDomestic()
       return ok
@@ -880,6 +924,62 @@ extension Session {
       try liveChange(parts.path, params)
       return ok
     }
+    switch parts.path {
+    case "/api/channels/refresh":
+      guard !starting, !hotBusy, !installing, !switching else { throw Problem("请等待当前操作完成") }
+      scanSources()
+      return ok
+    case "/api/channels/switch":
+      guard !starting, !hotBusy, !installing, !switching else { throw Problem("请等待当前操作完成") }
+      let slot = q("slot") == "2" ? 1 : 0
+      let targetID = q("id")
+      guard !scanning, let item = sources.first(where: { $0.id == targetID || $0.aliasIDs.contains(targetID) }) else {
+        throw Problem("请刷新订阅后重选")
+      }
+      let otherID = sourceIDs[1 - slot]
+      let otherAliases = Set(sources.first(where: { $0.id == otherID || $0.aliasIDs.contains(otherID) })?.aliasIDs ?? [])
+      let isSameAsOther = !otherID.isEmpty && (item.id == otherID || item.aliasIDs.contains(otherID) || otherAliases.contains(item.id))
+      guard !isSameAsOther || profile.dual != true else {
+        throw Problem("两个通道不能重复选择同一订阅")
+      }
+      if plan != nil {
+        let prefix = "\(slot+1) · "
+        let slotPinned = profile.pins.prefix(3).contains { $0?.name.hasPrefix(prefix) == true }
+        if slotPinned {
+          let label = slot == 0 ? "主通道 1" : "备用通道 2"
+          let other = slot == 0 ? "备用通道 2" : "主通道 1"
+          throw Problem("\(label)正被当前线路使用，请先在下方将线路切到\(other)（或停止代理后再更换\(label)）")
+        }
+      }
+      if item.isSavedVault {
+        var next = profile
+        var refs = next.sources ?? [:]
+        refs[String(slot)] = item.id
+        next.sources = refs
+        try persist(next)
+        trials = trials.filter { !$0.key.hasPrefix("\(slot+1) · ") }
+        load(item, slot)
+        log("已切换至已保存订阅「\(item.title)」· 未改动已固定节点")
+        return ok
+      }
+      let imported = try readNodes(item.file, strict: true)
+      let usable = Subscription.usable(imported)
+      guard !usable.isEmpty,
+        try JSONSerialization.data(withJSONObject: usable, options: .sortedKeys)
+          == JSONSerialization.data(withJSONObject: item.nodes, options: .sortedKeys)
+      else { throw Problem("订阅已变化，请先刷新通道") }
+      var next = profile
+      var refs = next.sources ?? [:]
+      refs[String(slot)] = item.id
+      next.sources = refs
+      try persist(next)
+      trials = trials.filter { !$0.key.hasPrefix("\(slot+1) · ") }
+      load(item, slot)
+      log("已载入订阅「\(item.title)」· 现网节点未切换")
+      return ok
+    default:
+      break
+    }
     guard plan == nil, !starting else { throw Problem("请先停止本地入口再编辑") }
     startError = nil
     let oldMeasured = measured
@@ -899,7 +999,6 @@ extension Session {
         else {
           throw Problem("请先载入当前 Clash 订阅，并确认节点标签与实测地区一致")
         }
-        if let old = lock(j), old != cc { try requireClosed(j) }
         next.pins[j] = try Binding(name, raw)
         locks[groups[j]] = cc
       }
@@ -917,41 +1016,6 @@ extension Session {
       next.expected = external.filter { $0.key != groups[3] }
       try persist(next)
       log("已绑定三组预设与基准 · 现网仍由 Clash 接管")
-      return ok
-    case "/api/channels/refresh":
-      scanSources()
-      return ok
-    case "/api/channels/switch":
-      let slot = q("slot") == "2" ? 1 : 0
-      guard !scanning, let item = sources.first(where: { $0.id == q("id") }) else {
-        throw Problem("请刷新订阅后重选")
-      }
-      guard item.id != sourceIDs[1 - slot] || profile.dual != true else {
-        throw Problem("两个通道不能重复选择同一订阅")
-      }
-      if let item = sources.first(where: { $0.id == q("id") }), item.isSavedVault {
-        var refs = next.sources ?? [:]
-        refs[String(slot)] = item.id
-        next.sources = refs
-        try persist(next)
-        trials = trials.filter { !$0.key.hasPrefix("\(slot+1) · ") }
-        load(item, slot)
-        log("已切换至已保存订阅「\(item.title)」· 未改动已固定节点")
-        return ok
-      }
-      let imported = try readNodes(item.file, strict: true)
-      let usable = Subscription.usable(imported)
-      guard !usable.isEmpty,
-        try JSONSerialization.data(withJSONObject: usable, options: .sortedKeys)
-          == JSONSerialization.data(withJSONObject: item.nodes, options: .sortedKeys)
-      else { throw Problem("订阅已变化，请先刷新通道") }
-      var refs = next.sources ?? [:]
-      refs[String(slot)] = item.id
-      next.sources = refs
-      try persist(next)
-      trials = trials.filter { !$0.key.hasPrefix("\(slot+1) · ") }
-      load(item, slot)
-      log("已载入订阅 · 现网节点未切换")
       return ok
     case "/api/route-lines":
       guard body["action"] == "update", let id = body["id"],
@@ -1208,12 +1272,47 @@ extension Session {
 }
 
 extension Session {
+  func bestDistinctSubscription(excluding otherID: String, preferredOtherVendorThan vendor: String?) -> Subscription? {
+    let otherAliases = Set(sources.first(where: { $0.id == otherID || $0.aliasIDs.contains(otherID) })?.aliasIDs ?? [])
+    let candidates = sources.filter { item in
+      item.id != otherID
+        && (otherID.isEmpty || !item.aliasIDs.contains(otherID))
+        && !otherAliases.contains(item.id)
+    }
+    if let vendor, !vendor.isEmpty {
+      if let diffVendorHealthy = candidates.first(where: { $0.vendor != vendor && !$0.quotaExhausted }) {
+        return diffVendorHealthy
+      }
+    }
+    if let anyHealthy = candidates.first(where: { !$0.quotaExhausted }) {
+      return anyHealthy
+    }
+    if let vendor, !vendor.isEmpty, let diffVendor = candidates.first(where: { $0.vendor != vendor }) {
+      return diffVendor
+    }
+    return candidates.first
+  }
   func mergedSourcesList(discovered: [Subscription]) -> [Subscription] {
     let vaultRecords = vault.loadAll().records
     let saved = vaultRecords.map { $0.asSubscription(fallbackDir: directory) }
-    var merged = saved
-    let savedIDs = Set(saved.map(\.id))
-    for item in discovered where !savedIDs.contains(item.id) {
+    var merged = [Subscription]()
+    var matchedDiscoveredIDs = Set<String>()
+    for sv in saved {
+      if sv.kind == "saved_copy",
+        let live = discovered.first(where: { $0.id == sv.id || $0.aliasIDs.contains(sv.id) })
+      {
+        var upgraded = live
+        for alt in [sv.id] + sv.aliasIDs where upgraded.id != alt && !upgraded.aliasIDs.contains(alt) {
+          upgraded.aliasIDs.append(alt)
+        }
+        merged.append(upgraded)
+        matchedDiscoveredIDs.insert(live.id)
+      } else {
+        merged.append(sv)
+      }
+    }
+    let alreadyIDs = Set(merged.flatMap { [$0.id] + $0.aliasIDs })
+    for item in discovered where !matchedDiscoveredIDs.contains(item.id) && !alreadyIDs.contains(item.id) {
       merged.append(item)
     }
     return merged
@@ -1224,17 +1323,16 @@ extension Session {
     restoreSources(merged)
   }
   func scanSources() {
-    guard !snapshot, !scanning, plan == nil else { return }
+    guard !snapshot, !scanning else { return }
     scanning = true
     let isCand = RuntimeEnv.isCandidate
     DispatchQueue.global(qos: .utility).async {
       let discovered = isCand ? [] : Subscription.scan()
       DispatchQueue.main.async {
         self.scanning = false
-        guard self.plan == nil else { return }
         let merged = self.mergedSourcesList(discovered: discovered)
         self.restoreSources(merged)
-        self.log(merged.isEmpty ? "未发现可用订阅 · 可手动导入 YAML 或 HTTPS" : "已加载 \(merged.count) 份订阅 · 当前分流未变")
+        self.log(merged.isEmpty ? "未发现可用订阅 · 可跟随已运行的 VPN 端口，或导入已有订阅" : "已加载 \(merged.count) 份订阅 · 当前分流未变")
       }
     }
   }
@@ -1256,15 +1354,32 @@ extension Session {
     sources = list
     for i in 0..<2 {
       if sourceURLs[i] != nil && sourceIDs[i].isEmpty { continue }
+      if plan != nil {
+        let slotPrefix = "\(i+1) · "
+        let slotPinned = profile.pins.prefix(3).contains { $0?.name.hasPrefix(slotPrefix) == true }
+        if slotPinned && !sourceIDs[i].isEmpty && !catalogs[i].isEmpty {
+          continue
+        }
+      }
       let wanted = profile.sources?[String(i)] ?? (sourceIDs[i].isEmpty ? nil : sourceIDs[i])
-      let selected: Subscription?
+      var selected: Subscription?
       if let wanted {
         selected = list.first { $0.id == wanted || $0.aliasIDs.contains(wanted) }
       } else {
         selected = Self.restoredSource(list, slot: i, profile: profile)
       }
+      if i == 1 && profile.dual == true {
+        let slot0ID = sourceIDs[0]
+        let slot0Item = list.first(where: { $0.id == slot0ID || $0.aliasIDs.contains(slot0ID) })
+        let duplicatesSlot0 = selected.map { s in
+          !slot0ID.isEmpty && (s.id == slot0ID || s.aliasIDs.contains(slot0ID) || (slot0Item?.aliasIDs.contains(s.id) == true))
+        } ?? false
+        if selected == nil || duplicatesSlot0 {
+          selected = bestDistinctSubscription(excluding: slot0ID, preferredOtherVendorThan: slot0Item?.vendor)
+        }
+      }
       guard let item = selected else {
-        if wanted != nil {
+        if wanted != nil && plan == nil {
           sourceIssue[i] = wanted == "manual" ? "请重新导入手动来源" : "原订阅不可用，请重选"
           catalogs[i] = [:]
           sourceURLs[i] = nil
@@ -1281,7 +1396,9 @@ extension Session {
     sourceIssue[i] = ""
     catalogs[i] = Dictionary(
       uniqueKeysWithValues: item.nodes.map { ("\(i+1) · " + $0.key, $0.value) })
-    measured = [:]
+    if plan == nil {
+      measured = [:]
+    }
   }
   func lock(_ i: Int) -> String? {
     let id = groups[i]

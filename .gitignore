@@ -19,3 +19,6 @@ profiles/
 *.mmdb
 *.dat
 cache.db
+
+# Local third-party Mihomo core binary (bundled cleanly at build time)
+macos/embedded_core/

@@ -3,7 +3,7 @@ import Foundation
 
 // Only an explicit, foreground subscription-mode request can reach the privileged step.
 enum Exclusive {
-  static let clients = ["io.github.clash-verge-rev.clash-verge-rev", "com.qianmoltd.qianmo"]
+  static let clients = ["io.github.clash-verge-rev.clash-verge-rev", "com.qianmoltd.qianmo", "com.follow.clash"]
   static let labels = ["io.github.clash-verge-rev.clash-verge-rev.service", "com.qianmoltd.qianmo.Helper"]
   static func runningJobs() -> String {
     zip(labels, ["v","q"]).compactMap { label, key in
@@ -67,6 +67,32 @@ enum Exclusive {
     do {
       _ = try Resident.output("/bin/bash", [script, action, jobs])
     } catch { throw Problem("后台服务操作未完成，请核对管理员授权和服务状态") }
+  }
+  static func clearDeadForeignProxy(store: ProxySystemStore, deadPort: Int) -> Bool {
+    guard !isolatedTestMode, !RuntimeEnv.isCandidate, !snapshot else { return false }
+    guard let services = try? store.readEnabledServices(), !services.isEmpty else { return false }
+    var updates = [String: Node]()
+    var expected = [String: Node]()
+    for svc in services {
+      expected[svc.id] = svc.dict
+      var next = svc.dict
+      var changed = false
+      for key in ProxyReceipt.schemes {
+        if next[key + "Enable"] as? Int == 1 && (next[key + "Port"] as? Int) == deadPort {
+          next[key + "Enable"] = 0
+          changed = true
+        }
+      }
+      if changed { updates[svc.id] = next }
+    }
+    guard !updates.isEmpty else { return false }
+    var didCommit = false
+    do {
+      try store.applyTransactional(updates: updates, expectedBefore: expected, ownerCheck: nil, isCancelled: nil, onPhase: { _ in }, didCommit: &didCommit)
+      return true
+    } catch {
+      return false
+    }
   }
   static func stoppedSettings(_ original: Node, port: Int?) throws -> Node {
     guard ProxyReceipt.claimable(original, vergePort: port) else {
@@ -156,7 +182,7 @@ extension Session {
       !starting, !installing, plan == nil, !takeover.pending, !damaged, countryDraft.isEmpty
     else { throw Problem("请先恢复原网络、完成节点选择并使用订阅模式") }
     guard confirmPrompt("停止其他代理并接管？",
-      "固定节点预检通过后，将退出 Clash Verge 和阡陌星云，临时卸载这两个后台服务，并关闭已释放的本机代理。可能短暂直连。关闭稳定器后系统代理保持关闭，恢复旧服务可重启 Mac 或使用恢复脚本。不会退出其他 VPN。")
+      "固定节点预检通过后，将退出 Clash Verge 和阡陌星云，停用这两个后台服务，并关闭已释放的本机代理。可能短暂直连。关闭稳定器后系统代理保持关闭，恢复旧服务需使用恢复脚本。不会退出其他 VPN。")
     else { return }
     try setEnabled(true, exclusive: true)
   }

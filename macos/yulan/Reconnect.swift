@@ -297,7 +297,7 @@ final class ReconnectController {
   ) {
     cancelScheduledWork?()
     cancelScheduledWork = nil
-    if attempt >= Self.maxAttempts {
+    if attempt >= Self.maxAttempts && intent.operatingMode != "subscription" {
       phase = .exhausted
       nextRetryAt = nil
       lastError = reason
@@ -305,12 +305,13 @@ final class ReconnectController {
       return
     }
     let nextAttempt = attempt + 1
-    let delay = Self.backoffSchedule[min(nextAttempt - 1, Self.backoffSchedule.count - 1)]
+    let delay = nextAttempt > Self.maxAttempts ? 60 : Self.backoffSchedule[nextAttempt - 1]
     attempt = nextAttempt
     historyDelays.append(delay)
+    if historyDelays.count > 64 { historyDelays.removeFirst() }
     phase = .waitingRetry
     nextRetryAt = clock.now.addingTimeInterval(delay)
-    statusText = "正在自动重连原固定线路（\(trigger.label) · 第 \(nextAttempt)/\(Self.maxAttempts) 次，\(Int(delay)) 秒后尝试）"
+    statusText = "正在自动重连原固定线路（\(trigger.label) · 第 \(nextAttempt) 次，\(Int(delay)) 秒后尝试）"
     cancelScheduledWork = clock.schedule(after: delay) { [weak self] in
       guard let self, self.phase == .waitingRetry, let currentIntent = self.frozenIntent,
         currentIntent.profileFingerprint == intent.profileFingerprint,
@@ -320,7 +321,7 @@ final class ReconnectController {
       self.nextRetryAt = nil
       self.phase = .attempting
       self.totalAttemptsRun += 1
-      self.statusText = "正在重新核验并恢复原固定线路（第 \(nextAttempt)/\(Self.maxAttempts) 次）…"
+      self.statusText = "正在重新核验并恢复原固定线路（第 \(nextAttempt) 次）…"
       executeAttempt(currentIntent, nextAttempt)
     }
   }

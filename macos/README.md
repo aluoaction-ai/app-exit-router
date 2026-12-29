@@ -2,6 +2,22 @@
 
 适用 Apple Silicon，部署目标为 macOS 13 及以上。实测环境为 macOS 27.3 arm64 和 Mihomo 1.19.25。应用使用 Swift、AppKit 和 Network.framework，独立入口采用三组固定节点。未单列的应用跟随浏览器，旧版第四组仅用于兼容配置和监控现有 Clash 策略。
 
+## 1.10.16 安装与使用
+
+从 [macOS 发布页](https://github.com/aluoaction-ai/app-exit-router/releases/tag/macos-v1.10.16) 下载 arm64 ZIP 并核对摘要。升级前先保存工作，关闭代理并退出旧版本，保留旧版供回退。解压后将应用移至「应用程序」，确认来源和系统提示后再启动。应用未经 Apple 公证。包内已有独立的 Mihomo 内核，无需另行下载。订阅与节点需自行提供。
+
+在「01」选择来源和订阅，在「02」核对每组国家与固定节点，确认后接管。运行时可直接在上方任选一行，选择应用组与同国节点，点击「立即应用」。**自动恢复限当前订阅与国家，可能改变公网 IP。** 自动恢复和手动切换都可能导致该组进行中的请求需要重试。
+
+[版本记录和第三方许可](docs/CHANGELOG_1116.md) · [开发报告和回滚](../docs/DEV_REPORT.md)
+
+## 从源码构建
+
+在 macos 目录准备受信任的 arm64 verge-mihomo，放在 embedded_core/verge-mihomo 并保留原签名。构建脚本也可使用受支持安装位置下的 Clash Verge 内核。运行 bash preview.sh，生成 out/release_1116/IPExitStabilizer.app 和 out/IPExitStabilizer-macOS-arm64-v1.10.16.zip。本地构建不会生成维护者更新签名。
+
+## 历史版本资料
+
+下方安装、内核依赖和固定出口行为仅适用于对应旧版。当前版本请以上文为准。
+
 ## macOS 1.10.5-preview.2
 
 - 三组线路的节点框、「测同国」和「清卡顿」排在同一行。窄窗口保留文字，收起按钮图标。待启动时可在节点标题右侧清除预设。

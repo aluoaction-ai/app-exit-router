@@ -215,13 +215,13 @@ final class Engine {
                 return p
             }
             let check = try run(true)
-            for _ in 0..<100 where check.isRunning {usleep(50_000)}
+            for _ in 0..<250 where check.isRunning {usleep(20_000)}
             if check.isRunning {check.terminate(); throw Problem("内核验证超时。")}
             guard check.terminationStatus == 0 else {throw Problem("Mihomo 配置验证失败，请检查节点或内核版本。")}
             let p = try run(false)
             child = p
             try watch(p,file)
-            for _ in 0..<100 {
+            for _ in 0..<250 {
                 if !p.isRunning {break}
                 if plan.ports.allSatisfy({listening($0) && owns($0,p.processIdentifier)}) {
                     try fm.removeItem(at:file)
@@ -229,7 +229,7 @@ final class Engine {
                     try relay.start(port,plan.names,plan.ports,plan.password,guarded:guarded,bypass:plan.bypass)
                     return
                 }
-                usleep(50_000)
+                usleep(20_000)
             }
             throw Problem("内核未成功监听，请检查端口和内核权限。")
         } catch {stop(); throw error}
@@ -237,6 +237,8 @@ final class Engine {
     deinit {stop()}
 }
 func owns(_ port:Int,_ pid:Int32)->Bool {
+    let fast = pidOwnsListeningPort(pid, Int32(port))
+    if fast >= 0 { return fast != 0 }
     let p = Process()
     p.executableURL = URL(fileURLWithPath:"/usr/sbin/lsof")
     p.arguments = ["-nP","-a","-p",String(pid),"-iTCP:\(port)","-sTCP:LISTEN"]

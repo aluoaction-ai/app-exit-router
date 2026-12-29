@@ -22,6 +22,9 @@ enum AuditAction: String {
   case stop = "stop"
   case rollback = "rollback"
   case release = "release"
+  case lineFailover = "line_failover"
+  case fallbackSkipped = "fallback_skipped"
+  case manualSwitch = "manual_switch"
   case groupBlock = "group_block"
   case groupRecover = "group_recover"
   case probeTimeout = "probe_timeout"
@@ -148,6 +151,7 @@ final class AuditLog {
     toState: AuditState,
     rollbackEligible: Bool = false,
     errorCode: AuditErrorCode = .none,
+    triggerCode: AuditErrorCode? = nil,
     sampleAgeSec: Int? = nil,
     sameBaseline: Bool? = nil,
     lineIndex: Int? = nil,
@@ -166,6 +170,7 @@ final class AuditLog {
         "rollback_eligible": rollbackEligible,
         "error_code": errorCode.rawValue,
       ]
+      if let triggerCode { entry["trigger_code"] = triggerCode.rawValue }
       if let sampleAgeSec { entry["sample_age_sec"] = max(0, sampleAgeSec) }
       if let sameBaseline { entry["same_baseline"] = sameBaseline }
       if let lineIndex, (0..<3).contains(lineIndex) { entry["line_index"] = lineIndex }

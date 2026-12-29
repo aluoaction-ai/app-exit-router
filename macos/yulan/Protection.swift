@@ -104,6 +104,8 @@ struct Profile: Codable {
   var lastUpdateCheckVersion: String?
   var customCorePath: String?
   var lastMigratedVersion: String?
+  var autoTakeoverOnLaunch: Bool?
+  var antiHijackEnabled: Bool?
   // Keep the fourth legacy binding on disk for rollback and Clash monitoring only.
   var independent: Profile {
     var copy = self
@@ -179,10 +181,40 @@ func probeSingleLine(_ plan: Plan, _ i: Int, override: Plan? = nil, retryTranspo
   guard effective.ports.indices.contains(i) else { throw Problem("缺少线路端口") }
   return try probeLine(effective, i, retryTransport)
 }
+// Reusing an existing owned proxy after an application restart is distinct
+// from creating a new takeover. Only an exact double match can reopen a line.
+struct ResumeSamples {
+  var verified = [String: ExitPair]()
+  var unavailable = Set<Int>()
+  var changed = Set<Int>()
+  static func collect(_ expected: [String: ExitPair], read: @escaping (Int) throws -> ExitPair) throws -> ResumeSamples {
+    let indices = (0..<3).filter { expected[groups[$0]] != nil }
+    let slots = indices.map { _ in LineResult() }
+    DispatchQueue.concurrentPerform(iterations: indices.count) { j in
+      let i = indices[j]
+      slots[j].result = Result {
+        let first = try read(i)
+        guard first == expected[groups[i]] else { return first }
+        return try read(i)
+      }
+    }
+    var result = ResumeSamples()
+    for (j,i) in indices.enumerated() {
+      guard let sample = slots[j].result else { throw Problem("复核未完成") }
+      do {
+        let value = try sample.get()
+        if value == expected[groups[i]] { result.verified[groups[i]] = value }
+        else { result.changed.insert(i) }
+      } catch is UnreachableLine { result.unavailable.insert(i) }
+    }
+    return result
+  }
+}
+
 private final class ProbeEndpointRegistry {
   static let shared = ProbeEndpointRegistry()
   // All HTTPS IPv4+Country+Region+ASN providers queried strictly through the pinned node line (zero direct fallback).
-  private let endpoints = [
+  private let defaultEndpoints = [
     "https://api.ip.sb/geoip",
     "https://get.geojs.io/v1/ip/geo.json",
     "https://ipwho.is/",
@@ -190,24 +222,120 @@ private final class ProbeEndpointRegistry {
   ]
   private let lock = NSLock()
   private var cooldownUntil = [String: Date]()
+  private var lastFastest: String?
 
   func orderedEndpoints(now: Date = Date()) -> [String] {
     lock.lock()
     defer { lock.unlock() }
-    let healthy = endpoints.filter { (cooldownUntil[$0] ?? .distantPast) <= now }
-    let cooling = endpoints.filter { (cooldownUntil[$0] ?? .distantPast) > now }
+    var ordered = defaultEndpoints
+    if let best = lastFastest, let idx = ordered.firstIndex(of: best) {
+      ordered.remove(at: idx)
+      ordered.insert(best, at: 0)
+    }
+    let healthy = ordered.filter { (cooldownUntil[$0] ?? .distantPast) <= now }
+    let cooling = ordered.filter { (cooldownUntil[$0] ?? .distantPast) > now }
     return healthy + cooling
+  }
+
+  func markSucceeded(_ url: String) {
+    lock.lock()
+    cooldownUntil.removeValue(forKey: url)
+    lastFastest = url
+    lock.unlock()
   }
 
   func markRateLimited(_ url: String, seconds: TimeInterval = 600) {
     lock.lock()
     cooldownUntil[url] = Date().addingTimeInterval(seconds)
+    if lastFastest == url { lastFastest = nil }
+    lock.unlock()
+  }
+
+  func markFailed(_ url: String, seconds: TimeInterval = 180) {
+    lock.lock()
+    cooldownUntil[url] = Date().addingTimeInterval(seconds)
+    if lastFastest == url { lastFastest = nil }
     lock.unlock()
   }
 }
 
+private final class ProbeRaceGate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cancelled = false
+  private var processes = [Process]()
+
+  func attachAndRun(_ p: Process) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if cancelled { return false }
+    do {
+      try p.run()
+      processes.append(p)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  func cancelAll() {
+    lock.lock()
+    cancelled = true
+    let snapshot = processes
+    lock.unlock()
+    for p in snapshot where p.isRunning {
+      p.terminate()
+    }
+  }
+}
+
+// Completion of the first request only controls the stagger. A fast failure
+// must never release the waiter for a second request that has not even started.
+final class ProbePair: @unchecked Sendable {
+  private let lock = NSLock()
+  private var winner: Address?
+  private var lastCode: Int32 = 0
+  static func run(_ urls: [String], stagger: DispatchTimeInterval = .milliseconds(350),
+    fetch: @escaping (String) -> (Address?, Int32),
+    succeeded: @escaping (String) -> Void, failed: @escaping (String, Int32) -> Void
+  ) -> (address: Address?, lastCode: Int32) {
+    precondition(urls.count == 2)
+    let state = ProbePair(), firstDone = DispatchSemaphore(value: 0), group = DispatchGroup()
+    func launch(_ index: Int) {
+      DispatchQueue.global(qos: .userInitiated).async(group: group) {
+        let url = urls[index]
+        let (address, code) = fetch(url)
+        state.lock.lock()
+        let eligible = state.winner == nil
+        if eligible {
+          if let address { state.winner = address }
+          else if code != 0 { state.lastCode = code }
+        }
+        state.lock.unlock()
+        if eligible {
+          if address != nil { succeeded(url) }
+          else if code != 0 { failed(url, code) }
+        }
+        if index == 0 { firstDone.signal() }
+      }
+    }
+    launch(0)
+    _ = firstDone.wait(timeout: .now() + stagger)
+    state.lock.lock()
+    let needBackup = state.winner == nil
+    state.lock.unlock()
+    if needBackup { launch(1) }
+    group.wait()
+    return (state.winner, state.lastCode)
+  }
+}
+
+struct UnreachableLine: LocalizedError {
+  let index: Int
+  let code: Int32
+  var errorDescription: String? { labels[index] + " 暂未取得出口信息（网络代码 \(code)）" }
+}
 private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws -> ExitPair {
-  func fetchOnce(_ urlString: String, _ family: Int32) throws -> (address: Address?, exitCode: Int32) {
+  func fetchOnce(_ urlString: String, _ family: Int32, gate: ProbeRaceGate? = nil) throws -> (address: Address?, exitCode: Int32) {
     let p = Process()
     let output = Pipe()
     let input = Pipe()
@@ -221,13 +349,17 @@ private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws ->
     p.environment = ["PATH": "/usr/bin:/bin"]
     // No inherited proxy settings, redirect, retry, credential argv or direct fallback.
     p.arguments = [
-      "-q", "-4", "-fsS", "--max-time", "6", "--max-filesize", "16384", "--noproxy", "", "--proxy",
-      "http://127.0.0.1:\(plan.ports[i])", "--config", "-", urlString,
+      "-q", "-4", "-fsS", "--connect-timeout", "3", "--max-time", "4", "--max-filesize", "16384",
+      "--noproxy", "", "--proxy", "http://127.0.0.1:\(plan.ports[i])", "--config", "-", urlString,
     ]
     p.standardInput = input
     p.standardOutput = output
     p.standardError = FileHandle.nullDevice
-    try p.run()
+    if let gate {
+      guard gate.attachAndRun(p) else { return (nil, 0) }
+    } else {
+      try p.run()
+    }
     try? output.fileHandleForWriting.close()
     try? input.fileHandleForReading.close()
     try input.fileHandleForWriting.write(
@@ -238,27 +370,58 @@ private func probeLine(_ plan: Plan, _ i: Int, _ retryTransport: Bool) throws ->
     guard p.terminationStatus == 0 else {
       return (nil, p.terminationStatus)
     }
-    return (try? Address(data, family: family), 0)
+    guard let addr = try? Address(data, family: family) else {
+      return (nil, 22)
+    }
+    return (addr, 0)
+  }
+
+  func recordFailure(url: String, code: Int32) {
+    if code == 22 {
+      // HTTP 429/403 or invalid payload from a shared exit IP -> cool down 10m.
+      ProbeEndpointRegistry.shared.markRateLimited(url, seconds: 600)
+    } else if code != 0 {
+      ProbeEndpointRegistry.shared.markFailed(url, seconds: 180)
+    }
+  }
+
+  func racePair(_ pair: [String], _ family: Int32) -> (address: Address?, lastCode: Int32) {
+    guard !pair.isEmpty else { return (nil, 0) }
+    if pair.count == 1 {
+      let url = pair[0]
+      guard let res = try? fetchOnce(url, family) else { return (nil, 7) }
+      if let addr = res.address {
+        ProbeEndpointRegistry.shared.markSucceeded(url)
+        return (addr, 0)
+      }
+      recordFailure(url: url, code: res.exitCode)
+      return (nil, res.exitCode)
+    }
+    let gate = ProbeRaceGate()
+    return ProbePair.run(pair, fetch: { url in
+      (try? fetchOnce(url, family, gate: gate)) ?? (nil, 7)
+    }, succeeded: { url in
+      ProbeEndpointRegistry.shared.markSucceeded(url)
+      gate.cancelAll()
+    }, failed: { url, code in recordFailure(url: url, code: code) })
   }
 
   func fetchAcrossProviders(_ family: Int32, attempts: Int) throws -> Address {
+    let ordered = ProbeEndpointRegistry.shared.orderedEndpoints()
     var lastCode: Int32 = 0
-    for url in ProbeEndpointRegistry.shared.orderedEndpoints() {
-      let res = try fetchOnce(url, family)
+    var idx = 0
+    while idx < ordered.count {
+      let end = min(idx + 2, ordered.count)
+      let res = racePair(Array(ordered[idx..<end]), family)
       if let addr = res.address { return addr }
-      lastCode = res.exitCode
-      if res.exitCode == 22 {
-        // HTTP 429/403 from a shared exit IP -> cool down this probe endpoint and immediately try next provider on the SAME pinned line!
-        ProbeEndpointRegistry.shared.markRateLimited(url)
-      }
+      if res.lastCode != 0 { lastCode = res.lastCode }
+      idx = end
     }
     if attempts > 0 && [7, 22, 28, 35, 52, 55, 56].contains(lastCode) {
       Thread.sleep(forTimeInterval: attempts == 2 ? 1 : 3)
       return try fetchAcrossProviders(family, attempts: attempts - 1)
     }
-    throw Problem(
-      labels[i] + " IPv4"
-        + " 无法连接，已保留固定节点（网络代码 \(lastCode)）")
+    throw UnreachableLine(index: i, code: lastCode)
   }
   return try ExitPair(
     v4: fetchAcrossProviders(AF_INET, attempts: retryTransport ? 2 : 0))

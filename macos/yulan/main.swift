@@ -7,6 +7,45 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
   let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: snapshot && CommandLine.arguments.contains("--narrow") ? 980 : 1320, height: 950),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+  // Nonmodal and independent of WKWebView/notification permissions. Do not
+  // block the run loop that renews leases or steal keyboard focus from the user.
+  private var warningPanel: NSPanel?
+  private var warningMessages = [String]()
+  @objc private func dismissWarning() {
+    warningPanel?.orderOut(nil)
+    warningMessages.removeAll()
+  }
+  @objc private func inspectWarning() { dismissWarning(); show() }
+  private func showWarning(_ message: String) {
+    guard !snapshot, !isolatedTestMode, !RuntimeEnv.isCandidate else { return }
+    let panel = warningPanel ?? NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 180),
+      styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+    warningPanel = panel
+    panel.title = "IP 出口稳定器 · 出口保护告警"
+    panel.level = .floating
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    warningMessages = Array((warningMessages.filter { $0 != message } + [message]).suffix(4))
+    let body = NSTextField(wrappingLabelWithString: warningMessages.joined(separator: "\n\n"))
+    body.font = NSFont.systemFont(ofSize: 14)
+    body.preferredMaxLayoutWidth = 410
+    let height = max(60, ceil(body.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: 410, height: 2000)).height) + 6)
+    let area = NSView(frame: NSRect(x: 0, y: 0, width: 450, height: height + 82))
+    body.frame = NSRect(x: 20, y: 62, width: 410, height: height)
+    area.addSubview(body)
+    for (title, action, x) in [("知道了", #selector(dismissWarning), 214), ("查看线路", #selector(inspectWarning), 324)] {
+      let button = NSButton(title: title, target: self, action: action)
+      button.frame = NSRect(x: x, y: 14, width: 106, height: 32)
+      area.addSubview(button)
+    }
+    panel.setContentSize(area.frame.size)
+    panel.contentView = area
+    if let screen = NSScreen.main?.visibleFrame {
+      panel.setFrameTopLeftPoint(NSPoint(x: screen.maxX - panel.frame.width - 20, y: screen.maxY - 20))
+    }
+    panel.orderFrontRegardless()
+  }
   var downloading = false
   var offered: MacUpdate?
   var offeredContext: UpdateTransportContext?
@@ -47,6 +86,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     }
     item.menu = tray
     item.button?.title = "出口 · 停"
+    session.criticalNotice = { [weak self] message in self?.showWarning(message) }
     session.changed = { [weak self] in
       guard let self else { return }
       self.item.button?.title =
@@ -138,6 +178,16 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       }
       session.reason = "模拟环境 · 仅供界面验收"
     }
+    #if SWITCH_UI_FIXTURE
+    // A developer-only export of the built-in mock screen, never a real profile.
+    if snapshot && CommandLine.arguments.contains("--fixture") && CommandLine.arguments.contains("--export-mock") {
+      guard !CommandLine.arguments.contains("--show-routing"), session.sources.count == 2,
+            session.sources.allSatisfy({ $0.file.path.hasPrefix("/example.invalid/") }) else { exit(2) }
+      let data = try! JSONSerialization.data(withJSONObject: session.status(), options:[.sortedKeys])
+      try! data.write(to:URL(fileURLWithPath:CommandLine.arguments.last!))
+      exit(0)
+    }
+    #endif
     if !snapshot {
       // B01: Candidate mode NEVER scans production third-party apps/ports or claims production one-shot tickets.
       if !RuntimeEnv.isCandidate {
@@ -158,6 +208,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           }
         } else if session.savedOnce || Session.requestsJapan(Array(CommandLine.arguments.dropFirst())) {
           session.beginJapanOnce()
+        } else if !RuntimeEnv.isCandidate && (Resident.managed || CommandLine.arguments.contains("--auto-takeover")) {
+          session.scheduleBootAutoTakeoverIfReady()
         }
       } else {
         session.reloadMergedSources()
@@ -264,7 +316,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     return false
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    if session.installing {
+    if session.installing || session.reclaimingProxy {
       show()
       let busyAlert = NSAlert()
       busyAlert.messageText = "正在应用网络设置"
@@ -324,7 +376,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     return .terminateNow
   }
   func applicationWillTerminate(_ n: Notification) { session.engine.stop() }
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { session.stop("界面异常 · 已停止入口") }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { session.log("界面重载 · 网络守护保持运行"); webView.reload() }
   func webView(
     _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
@@ -366,25 +418,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       let release = endpoint?.path == "/api/update/check"
       if endpoint?.path == "/api/update/restart-now" {
         guard !snapshot else { throw Problem("只读预览") }
-        guard !downloading, !session.installing else { throw Problem("请等待当前网络操作完成") }
-        let (rec, appURL) = try MacUpdate.markActivating(in: session.directory)
-        if session.takeover.pending || session.plan != nil {
-          session.releaseNetwork(source: .update)
-          if session.takeover.pending {
-            // Restore failed — do NOT restart blindly while system proxy is unrecovered!
-            try? MacUpdate.savePending(PendingUpdateRecord(
-              txID: rec.txID, phase: rec.launchAgentUpdated ? UpdatePhase.switchPending.rawValue : UpdatePhase.staged.rawValue,
-              version: rec.version, build: rec.build, appPath: rec.appPath, installParent: rec.installParent,
-              bundleID: rec.bundleID, previousVersion: rec.previousVersion, previousAppPath: rec.previousAppPath,
-              previousLaunchAgentLabel: rec.previousLaunchAgentLabel, previousProgramArguments: rec.previousProgramArguments,
-              previousPlistSHA256: rec.previousPlistSHA256, previousPlistBase64: rec.previousPlistBase64,
-              expectedNewPlistBase64: rec.expectedNewPlistBase64, newPlistSHA256: rec.newPlistSHA256,
-              launchAgentUpdated: rec.launchAgentUpdated, installedAt: rec.installedAt,
-              lastError: "原网络未确认恢复，已暂停自动重启", stagedInstallDigest: rec.stagedInstallDigest,
-              stagedCDHash: rec.stagedCDHash, activationAttempts: 0), in: session.directory)
-            throw Problem("原网络尚未确认恢复，已暂停立即重启，请先恢复原网络")
-          }
+        guard !downloading, !session.autoUpdater.inFlight, session.mayRestartForUpdate else {
+          throw Problem("当前代理或网络操作仍在运行。新版已保留，请手动恢复原网络并确认可用后再重启。")
         }
+        let (rec, appURL) = try MacUpdate.markActivating(in: session.directory)
         try AutoUpdateCoordinator.spawnDetachedHandoffLauncher(waitForPID: getpid(), newAppURL: appURL)
         replyHandler(["ok": true, "restarting": true, "version": rec.version], nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180)) {
@@ -1094,7 +1131,6 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     check.click();
     await until(()=>latestStatus.local_apps[0].enabled===false);
     switchTab('rules');
-    // Even with --mock-occupied 0,2, IDLE preset editing MUST remain enabled!
     for(let i=0;i<3;i++){
       const card=cards[i],sel=card.querySelector('.card-node-sel'),country=card.querySelector('.card-country-sel');
       assert(!country.disabled,'idle country preset must stay editable even when apps are running');
@@ -1136,15 +1172,13 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
     assert(loaded.ok&&!latestStatus.local_apps[0].enabled&&latestStatus.route_lines.every((l,i)=>l.preset&&l.country==='JP'&&cards[i].querySelector('.card-node-sel').value===l.node),'reload');
     assert(cards.every(card=>card.querySelector('.mac-reset').offsetWidth&&!card.querySelector('.mac-actions').offsetHeight),'compact presets');
     const sent=[],countryTests=[];
-    let blockedCountry=true;
     request=async(url,opts={})=>{
       if(url.startsWith('/api/test-country?')){
         countryTests.push(new URLSearchParams(url.split('?')[1]));
         return {ok:true,json:async()=>({ok:true})};
       }
-      if(['/api/select','/api/clear-stall','/api/route-lines','/api/group/quit-apps'].includes(url)){
+      if(['/api/select','/api/clear-stall','/api/route-lines'].includes(url)){
         sent.push([url,JSON.parse(opts.body)]);
-        if(url==='/api/group/quit-apps')return {ok:true,json:async()=>({ok:true,closed:2,cleared:true,remaining:[]})};
         return {ok:true,json:async()=>({ok:true})};
       }
       const response=await original(url,opts);
@@ -1152,46 +1186,60 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       const data=await response.json();
       data.active=true;data.owned=true;data.paused=false;
       data.route_lines.forEach((l,idx)=>{
-        l.can_switch=true;l.can_clear=true;l.can_country=!blockedCountry;
-        l.occupied_procs=(blockedCountry&&idx===0)?['ChatGPT','Codex']:[];
+        l.can_switch=true;l.can_clear=true;l.can_country=true;
       });
       return {ok:true,json:async()=>data};
     };
     await refresh();
     const first=cards[0],menu=first.querySelector('.card-node-sel'),large=first.querySelector('.card-country-sel');
     const clear=first.querySelector('.mac-clear-stall');
-    const quitBtn=first.querySelector('.mac-quit-apps');
     for(const card of cards){
       const row=card.querySelector('.rc-controls'),tools=row.querySelector('.mac-node-tools');
       const buttons=tools.querySelectorAll('button');
-      assert(buttons.length===3&&[...buttons,tools].every(b=>b.offsetWidth&&b.scrollWidth<=b.clientWidth+1),'tool clipping');
+      assert(buttons.length===2&&[...buttons,tools].every(b=>b.offsetWidth&&b.scrollWidth<=b.clientWidth+1),'tool clipping');
       assert(row.scrollWidth<=row.clientWidth+1&&card.querySelector('.mac-actions').offsetHeight===0,'empty tool row');
       const sel=row.querySelector('select').getBoundingClientRect(),pair=tools.getBoundingClientRect();
-      assert(sel.bottom<pair.top&&Math.abs(sel.width-pair.width)<=2,'stacked 3-button node layout');
+      assert(sel.bottom<pair.top&&Math.abs(sel.width-pair.width)<=2,'stacked 2-button node layout');
     }
     const bypass=first.querySelector('.rc-top-right button');
     assert(first.querySelector('.mac-country-test')?.offsetWidth&&!first.querySelector('.mac-country-test').disabled,'country test button');
-    assert(quitBtn&&!quitBtn.disabled&&quitBtn.classList.contains('has-occ'),'occupied quit apps button active');
-    assert(cards[1].querySelector('.mac-quit-apps').disabled,'unoccupied card quit button muted');
     assert(bypass&&!bypass.disabled&&bypass.offsetWidth&&bypass.textContent==='断开代理','independent switch');
-    assert(clear&&clear.offsetWidth&&!clear.disabled&&large.disabled&&!menu.disabled,'live controls');
+    assert(clear&&clear.offsetWidth&&!clear.disabled&&!large.disabled&&!menu.disabled,'live controls');
     first.querySelector('.mac-country-test').click();
     await until(()=>countryTests.length===1);
     assert(countryTests[0].get('id')===latestStatus.route_lines[0].id&&sent.length===0,'scoped country test');
     clear.click();await until(()=>sent.length===1&&!menu.disabled);
     assert(sent[0][0]==='/api/clear-stall'&&sent[0][1].id===latestStatus.route_lines[0].id,'scoped clear');
-    quitBtn.click();await until(()=>sent.length===2&&!menu.disabled);
-    assert(sent[1][0]==='/api/group/quit-apps'&&sent[1][1].id===latestStatus.route_lines[0].id,'one-click quit occupied apps');
     const alt=[...menu.options].find(o=>o.value&&o.value!==menu.value);
     assert(alt,'second same-country node');
-    choose(menu,alt.value);await until(()=>sent.length===3&&!menu.disabled);
-    assert(sent[2][0]==='/api/select'&&sent[2][1].node===alt.value,'live selection');
-    blockedCountry=false;await refresh();
-    choose(large,'HK');await until(()=>sent.length===4);
-    assert(sent[3][0]==='/api/route-lines'&&sent[3][1].country==='HK','country after close');
+    choose(menu,alt.value);await until(()=>sent.length===2&&!menu.disabled);
+    assert(sent[1][0]==='/api/select'&&sent[1][1].node===alt.value,'live selection');
+    choose(large,'HK');await until(()=>sent.length===3);
+    assert(sent[2][0]==='/api/route-lines'&&sent[2][1].country==='HK','country while apps remain open');
     await until(()=>!bypass.disabled);
-    bypass.click();await until(()=>sent.length===5);
-    assert(sent[4][1].action==='set_bypass'&&sent[4][1].bypass_direct==='1'&&sent[4][1].id===latestStatus.route_lines[0].id,'one group direct');
+    bypass.click();await until(()=>sent.length===4);
+    assert(sent[3][1].action==='set_bypass'&&sent[3][1].bypass_direct==='1'&&sent[3][1].id===latestStatus.route_lines[0].id,'one group direct');
+    if(latestStatus.dual){
+      const row=document.getElementById('channelRow1');
+      const vendor=row.querySelector('.ch-sel'),sub=row.querySelector('.sub-sel'),app=row.querySelector('.quick-group'),node=row.querySelector('.quick-node');
+      const apply=row.querySelector('.quick-apply');
+      const previous=request;
+      let liveApply=null;
+      request=async(url,opts={})=>{
+        if(url==='/api/channels/apply'){liveApply=JSON.parse(opts.body);return {ok:true,json:async()=>({ok:true})};}
+        return previous(url,opts);
+      };
+      assert(vendor.options.length>=2&&!vendor.disabled&&!sub.disabled,'running source menus');
+      const other=latestStatus.subscriptions.find(x=>x.id!==latestStatus.source_ids[0]);
+      choose(vendor,other.vendor);choose(sub,other.id);choose(app,latestStatus.route_lines[0].id);
+      const alternative=[...node.options].find(o=>o.value&&!o.textContent.startsWith('✓'));
+      assert(alternative,'live source node choices');
+      choose(node,alternative.value);await refresh();
+      assert(!apply.disabled&&node.value===alternative.value,'draft survives background refresh '+[apply.disabled,node.value,alternative.value,sub.value===other.id,app.value,latestStatus.hot_busy]);
+      apply.click();await until(()=>liveApply&&liveApply.source===other.id);
+      assert(liveApply.group===latestStatus.route_lines[0].id&&liveApply.name===alternative.value,'top row apply scoped');
+      assert(row.scrollWidth<=row.clientWidth+1,'live switch row not clipped');
+    }
     request=original;await refresh();
     if(exampleAllBlocked){
       request=async(url,opts={})=>{
@@ -1228,8 +1276,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         data.route_lines.forEach((l,i)=>{
           const node=l.node.slice(0,4)+'日本 03 · 东京专线';
           Object.assign(l,{
-            can_switch:i!==1,can_clear:true,can_country:false,
-            occupied_procs:i===0?['ChatGPT','Codex']:[],
+            can_switch:i!==1,can_clear:true,can_country:i!==1,
             measured_country:i===1?'':'JP',ok:i!==1,
             blocked_group:i===1,blocked_reason:i===1?'已确认 IPv4 出口漂移，仅阻断本组':'',
             probe_warning:i===2?'单次探测超时（第 1/3 次），正在重试，保持当前节点':'',
@@ -1240,8 +1287,6 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
       };
       await refresh();
       document.getAnimations().forEach(a=>{if(a instanceof CSSTransition)a.finish();});
-      assert(cards[0].querySelector('.mac-inline-note').textContent.includes('Codex'),'visible occupied process names');
-      assert(cards[0].querySelector('.mac-quit-apps').classList.contains('has-occ')&&!cards[0].querySelector('.mac-quit-apps').disabled,'highlighted quit-apps on occupied card');
       assert(cards[1].querySelector('.latency-pill').textContent==='已阻断','single group blocked');
       assert(cards[1].querySelector('.mac-reset').textContent==='恢复本组','recover button visible on blocked group');
       assert(cards[0].querySelector('.latency-pill').textContent.includes('日本'),'healthy group stays flowing');
@@ -1257,8 +1302,8 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
           reason:'稳定器接管中 · 模拟数据',port_alive:true});
         data.route_lines.forEach((l,idx)=>{
           const node=l.node.slice(0,4)+'日本 03 · 东京专线';
-          Object.assign(l,{can_switch:true,can_clear:true,can_country:idx!==0,
-            occupied_procs:idx===0?['ChatGPT','Codex']:[],
+          for(const src of data.subscriptions)if(!src.node_names.some(n=>n.name===node.slice(4)))src.node_names.push({name:node.slice(4),country:'JP'});
+          Object.assign(l,{can_switch:true,can_clear:true,can_country:true,
             measured_country:'JP',ok:true,
             options:[node,...l.options],node});
         });
@@ -1272,7 +1317,6 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRep
         const test=card.querySelector('.mac-country-test'),clear=card.querySelector('.mac-clear-stall');
         assert(getComputedStyle(test).color===getComputedStyle(clear).color&&getComputedStyle(test).opacity==='1','tool contrast');
       }
-      assert(cards[0].querySelector('.mac-quit-apps').classList.contains('has-occ')&&!cards[0].querySelector('.mac-quit-apps').disabled,'active occupied card highlights quit button');
       const rows=cards.map(card=>card.querySelector('.rc-controls').getBoundingClientRect());
       assert(rows.every(r=>Math.abs(r.top-rows[0].top)<1),'uneven node rows');
       assert(cards.every(card=>!card.querySelector('.mac-country-test').disabled),'inactive test');
@@ -1578,6 +1622,17 @@ if CommandLine.arguments.contains("--audit") {
 }
 var candidateInstanceLockFD: Int32 = -1
 if !snapshot {
+  let other = NSRunningApplication.runningApplications(
+    withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
+  ).first { $0.processIdentifier != getpid() && !$0.isTerminated }
+  if let other {
+    if !Resident.managed {
+      other.activate(options: [.activateAllWindows])
+      exit(0)
+    }
+    // Exit 0 so KeepAlive.SuccessfulExit=false launchd does not respawn-loop while interactive app runs.
+    exit(0)
+  }
   // Section 3.2: Automatic switch to verified pending update on next normal restart (with max-1 activation guard)!
   if !CommandLine.arguments.contains("--no-auto-switch"),
     case .loaded(let pending) = MacUpdate.loadPendingState(in: RuntimeEnv.dataDirectoryURL),
@@ -1593,16 +1648,6 @@ if !snapshot {
         exit(0)
       }
     }
-  }
-  let other = NSRunningApplication.runningApplications(
-    withBundleIdentifier: Bundle.main.bundleIdentifier ?? ""
-  ).first { $0.processIdentifier != getpid() && !$0.isTerminated }
-  if let other {
-    if !Resident.managed {
-      other.activate(options: [.activateAllWindows])
-      exit(0)
-    }
-    exit(75)
   }
   if RuntimeEnv.isCandidate {
     // B01: Instance lock failure MUST immediately exit (never silently continue if open() returns -1!).

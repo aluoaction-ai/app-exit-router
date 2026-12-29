@@ -5,7 +5,7 @@ mkdir -p out
 bash -n scripts/exclusive_takeover.sh
 grep -q 'LC_ALL=en_US.UTF-8' scripts/exclusive_takeover.sh
 grep -q 'launchctl disable' scripts/exclusive_takeover.sh
-swiftc -target arm64-apple-macos13.0 -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift yulan/RuntimeEnv.swift yulan/AuditLog.swift yulan/Upstream.swift yulan/Resident.swift yulan/Vault.swift yulan/Reconnect.swift yulan/AutoUpdater.swift yulan/MacUpdate.swift yulan/Bridge.swift yulan/Protection.swift yulan/GroupGuard.swift yulan/Discovery.swift yulan/RouteProbe.swift yulan/Online.swift yulan/Observe.swift yulan/Session.swift yulan/Manual.swift yulan/Exclusive.swift yulan/Takeover.swift yulan/Domestic.swift Checks.swift -o out/Quark
+swiftc -target arm64-apple-macos13.0 -import-objc-header Owner.h Relay.swift Handshake.swift Router.swift yulan/RuntimeEnv.swift yulan/AuditLog.swift yulan/Upstream.swift yulan/Resident.swift yulan/Vault.swift yulan/Reconnect.swift yulan/AutoUpdater.swift yulan/MacUpdate.swift yulan/Bridge.swift yulan/Protection.swift yulan/GroupGuard.swift yulan/Discovery.swift yulan/RouteProbe.swift yulan/Online.swift yulan/Observe.swift yulan/Session.swift yulan/Manual.swift yulan/Continuity.swift yulan/Exclusive.swift yulan/Takeover.swift yulan/Domestic.swift Checks.swift -o out/Quark
 /usr/bin/ruby -rsocket -e '
 servers=[36782,36783,36785].map{|port| TCPServer.new("127.0.0.1",port)}
 servers.each_with_index.map{|server,i| Thread.new {
@@ -44,4 +44,4 @@ mock=$!
 trap 'kill "$mock" 2>/dev/null || true' EXIT
 sleep 1
 kill -0 "$mock"
-out/Quark "$1" --isolated-tests
+ROUTER_TEST_PORT="${ROUTER_TEST_PORT:-36792}" out/Quark "$1" --isolated-tests

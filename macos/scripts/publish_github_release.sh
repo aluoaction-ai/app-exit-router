@@ -3,7 +3,7 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="aluoaction-ai/app-exit-router"
-VERSION="${1:-1.10.10}"
+VERSION="${1:-1.10.16}"
 TAG="macos-v${VERSION}"
 ZIP_PATH="$ROOT/out/IPExitStabilizer-macOS-arm64-v${VERSION}.zip"
 SHA_PATH="${ZIP_PATH}.sha256"
@@ -38,7 +38,10 @@ fi
 "$ROOT/scripts/verify_package.sh" "$ZIP_PATH" --expected-version "$VERSION" --expected-mode release --require-sig
 command -v gh >/dev/null 2>&1 || { echo "FAIL: 未安装 gh CLI"; exit 1; }
 NOTES_FILE="$ROOT/docs/CHANGELOG_${VERSION//./}.md"
-[[ -f "$NOTES_FILE" ]] || NOTES_FILE="$ROOT/docs/CHANGELOG_1106.md"
+if [[ "$VERSION" =~ ^1\.10\.([0-9]+)$ ]]; then
+  printf -v NOTES_FILE '%s/docs/CHANGELOG_11%02d.md' "$ROOT" "$((10#${BASH_REMATCH[1]}))"
+fi
+[[ -f "$NOTES_FILE" ]] || { echo "FAIL: 缺少对应版本的发布说明"; exit 1; }
 gh release create "$TAG" "$ZIP_PATH" "$SIG_PATH" "$SHA_PATH" \
   --repo "$REPO" \
   --title "IP出口稳定器 macOS arm64 v${VERSION}" \

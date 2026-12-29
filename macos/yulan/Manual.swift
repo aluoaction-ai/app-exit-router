@@ -1,181 +1,63 @@
 import AppKit
 
-// The country picker concerns explicit apps, not every process using the browser default.
-enum CountryGate {
-  static func occupied(_ paths: [String], _ rules: [String:String]) -> Set<Int> {
-    Set(occupiedMap(paths, rules).keys)
-  }
-  static let protectedSystemNames: Set<String> = [
-    "ipexitstabilizer", "verge-mihomo", "finder", "windowserver", "loginwindow", "launchd", "dock",
-  ]
-  static func matchLine(_ path: String, _ names: [String: Int], _ rules: [String: String]) -> Int? {
-    guard !path.isEmpty else { return nil }
-    let procLower = URL(fileURLWithPath: path).lastPathComponent.lowercased()
-    if protectedSystemNames.contains(procLower) { return nil }
-    if path.hasSuffix("/com.apple.WebKit.Networking") &&
-      rules.keys.allSatisfy({ $0.lowercased() != "com.apple.webkit.networking" }) { return nil }
-    let line = routeIndex(path, names)
-    if line < 3 { return line }
-    if let range = path.range(of: ".app/Contents/") {
-      let appBase = URL(fileURLWithPath: String(path[..<range.lowerBound])).lastPathComponent.lowercased()
-      if protectedSystemNames.contains(appBase) { return nil }
-      if let i = names[appBase] { return i }
-    }
-    return nil
-  }
-  static func buildLookup(_ rules: [String: String]) -> [String: Int] {
-    var names = [String: Int]()
-    for (i, list) in appNames.enumerated() {
-      for name in list { names[name.lowercased()] = i }
-    }
-    for (name, id) in rules {
-      guard let i = groups.prefix(3).firstIndex(of: id) else { continue }
-      names[name.lowercased()] = i
-      names["/" + name.lowercased()] = i
-    }
-    return names
-  }
-  static func occupiedMap(_ paths: [String], _ rules: [String:String]) -> [Int: [String]] {
-    let names = buildLookup(rules)
-    var result = [Int: Set<String>]()
-    for path in paths where !path.isEmpty {
-      if let matchedLine = matchLine(path, names, rules) {
-        let procName = URL(fileURLWithPath: path).lastPathComponent
-        var set = result[matchedLine] ?? []
-        if set.count < 6 { set.insert(procName) }
-        result[matchedLine] = set
-      }
-    }
-    return result.mapValues { $0.sorted() }
-  }
-  static func matchingEntries(
-    _ rows: [(pid: Int32, uid: uid_t, path: String)],
-    rules: [String: String],
-    selfPID: Int32 = getpid(),
-    currentUID: uid_t = getuid()
-  ) -> [Int: [(pid: Int32, name: String, path: String)]] {
-    let names = buildLookup(rules)
-    var out = [Int: [(pid: Int32, name: String, path: String)]]()
-    for row in rows {
-      guard row.pid > 1, row.pid != selfPID, row.uid == currentUID else { continue }
-      guard let matchedLine = matchLine(row.path, names, rules) else { continue }
-      let display: String
-      if let range = row.path.range(of: ".app/Contents/") {
-        display = URL(fileURLWithPath: String(row.path[..<range.lowerBound])).lastPathComponent
-      } else {
-        display = URL(fileURLWithPath: row.path).lastPathComponent
-      }
-      out[matchedLine, default: []].append((row.pid, display, row.path))
-    }
-    return out
+private final class SwitchConfirmation: @unchecked Sendable {
+  let done = DispatchGroup()
+  private(set) var sample: ExitPair?
+  func start(_ read: @escaping () -> ExitPair?) {
+    DispatchQueue.global(qos: .userInitiated).async(group: done) { self.sample = read() }
   }
 }
+
 extension Session {
-  static func parseMockOccupied() -> Set<Int> {
-    guard interactionCheck,
-      let idx = CommandLine.arguments.firstIndex(of: "--mock-occupied"),
-      idx + 1 < CommandLine.arguments.count
-    else { return [] }
-    return Set(CommandLine.arguments[idx + 1].split(separator: ",").compactMap { Int($0) }.filter { (0..<3).contains($0) })
-  }
-  func occupiedDetail() -> [Int: [String]] {
-    if snapshot {
-      if interactionCheck && !mockOccupied.isEmpty {
-        let demo = [["ChatGPT", "Codex"], ["Antigravity"], ["Google Chrome"]]
-        return Dictionary(uniqueKeysWithValues: mockOccupied.map { ($0, demo[$0]) })
-      }
-      return [:]
-    }
-    guard let text = try? Resident.output("/bin/ps", ["-ax", "-o", "comm="]), !text.isEmpty
-    else { return [0: ["进程状态待核实"], 1: ["进程状态待核实"], 2: ["进程状态待核实"]] }
-    let paths = text.split(separator: "\n").map { $0.trimmingCharacters(in:.whitespaces) }
-    return CountryGate.occupiedMap(paths, profile.independent.rules)
-  }
-  func occupiedGroups() -> Set<Int> {
-    Set(occupiedDetail().keys)
-  }
-  func requireClosed(_ i: Int) throws {
-    let procs = occupiedDetail()[i] ?? []
-    if !procs.isEmpty {
-      let detail = procs.prefix(3).joined(separator: "、")
-      throw Problem("请先完全退出" + labels[i] + "（" + detail + "）后再更换国家")
-    }
-  }
-  func quitOccupiedApps(groupIndex i: Int) throws -> (closed: Int, remaining: [String]) {
-    guard !snapshot, !RuntimeEnv.isCandidate else {
-      throw Problem("当前预览或隔离模式禁止退出外部应用")
-    }
-    guard (0..<3).contains(i) else { throw Problem("未知分组") }
-    let raw = (try? Resident.output("/bin/ps", ["-ax", "-o", "pid=,uid=,comm="])) ?? ""
-    var rows = [(pid: Int32, uid: uid_t, path: String)]()
-    for line in raw.split(separator: "\n") {
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      guard !trimmed.isEmpty else { continue }
-      let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
-      guard parts.count == 3, let pid = Int32(parts[0]), let uid = uid_t(parts[1]) else { continue }
-      rows.append((pid, uid, String(parts[2])))
-    }
-    let matched = CountryGate.matchingEntries(rows, rules: profile.independent.rules)[i] ?? []
-    guard !matched.isEmpty else { return (0, []) }
-    let displayNames = Array(Set(matched.map(\.name))).sorted()
-    guard confirmPrompt(
-      "退出\(labels[i])的占用应用？",
-      "将温和关闭以下应用以便立即更换锁定国家：\(displayNames.prefix(5).joined(separator: "、"))。\n未保存内容将由各应用自行提示保存，不会影响当前代理或其他分组。"
-    ) else {
-      throw Problem("已取消，未退出任何应用")
-    }
-    let matchedPIDSet = Set(matched.map(\.pid))
-    let matchedBundles: Set<String> = Set(matched.compactMap { entry -> String? in
-      guard let r = entry.path.range(of: ".app/Contents/") else { return nil }
-      return String(entry.path[..<r.lowerBound]) + ".app"
-    })
-    let selfBundleID = Bundle.main.bundleIdentifier ?? ""
-    let myPID = getpid()
-    var signaledPIDs = Set<Int32>()
-    for app in NSWorkspace.shared.runningApplications {
-      let pid = app.processIdentifier
-      guard pid > 1, pid != myPID, app.bundleIdentifier != selfBundleID else { continue }
-      let bundleMatch = app.bundleURL.map { matchedBundles.contains($0.path) || matchedBundles.contains($0.resolvingSymlinksInPath().path) } ?? false
-      if matchedPIDSet.contains(pid) || bundleMatch {
-        if app.terminate() {
-          signaledPIDs.insert(pid)
-        }
-      }
-    }
-    // Politely SIGTERM matched non-GUI CLI processes owned by the current user (e.g. codex CLI).
-    for entry in matched {
-      if signaledPIDs.contains(entry.pid) { continue }
-      let insideMatchedBundle = entry.path.range(of: ".app/Contents/").map {
-        matchedBundles.contains(String(entry.path[..<$0.lowerBound]) + ".app")
-      } ?? false
-      if insideMatchedBundle { continue }
-      if kill(entry.pid, SIGTERM) == 0 {
-        signaledPIDs.insert(entry.pid)
-      }
-    }
-    // Give apps up to 2.0s to finish graceful shutdown so the country picker unlocks right away.
-    let deadline = Date().addingTimeInterval(2.0)
-    while Date() < deadline {
-      if (occupiedDetail()[i] ?? []).isEmpty { break }
-      usleep(100_000)
-    }
-    let remaining = occupiedDetail()[i] ?? []
-    if remaining.isEmpty {
-      log(labels[i] + " · 已退出占用应用，现在可以直接更换国家")
-    } else {
-      log(labels[i] + " · 已请求退出应用，仍有进程未关闭：\(remaining.prefix(3).joined(separator: "、"))")
-    }
-    return (signaledPIDs.count, remaining)
+  private func switchCoreReady(_ candidate: Engine) -> Bool {
+    #if OFFLINE_GUARD_TESTS
+    return isolatedTestMode && offlineSwitchSamples != nil
+    #else
+    return candidate.child?.isRunning == true
+    #endif
   }
   var maySwitch: Bool {
-    live && !pendingFirst && !starting && !installing && !damaged && !switching
-      && plan != nil && engine.relay.flowing && engine.child?.isRunning == true
+    live && !pendingFirst && !starting && !installing && !damaged && !switching && !ownershipLost && !reclaimingProxy && !routeUnconfirmed
+      && plan != nil && engine.relay.flowing && switchCoreReady(engine)
+  }
+  // A dead old node cannot prove itself before the user can replace it.
+  // Only a *new*, twice verified, explicitly confirmed node may reopen this group.
+  func canChooseNode(_ i: Int) -> Bool {
+    guard !isPortMode, !directGroups.contains(i), !blockedGroups.contains(i),
+          !engine.relay.isBlocked(i), !recoveringGroups.contains(i), !engine.relay.needsProof(i),
+          !engine.relay.isSuspended, driftCandidates[i] == nil else { return false }
+    return maySwitch || (live && !pendingFirst && !starting && !installing && !damaged &&
+      !switching && !ownershipLost && !reclaimingProxy && !routeUnconfirmed &&
+      plan != nil && engine.relay.ready && switchCoreReady(engine) && engine.relay.isExpired(i))
   }
   var mayRecoverDirectOrBlocked: Bool {
-    live && !pendingFirst && !starting && !installing && !damaged && !switching
+    live && !pendingFirst && !starting && !installing && !damaged && !switching && !ownershipLost && !reclaimingProxy && !routeUnconfirmed
       && plan != nil && engine.relay.ready && engine.child?.isRunning == true
   }
-  func liveChange(_ path: String, _ body: [String:String]) throws {
+  // Stage an additional saved source without replacing a live sibling's catalog.
+  // Existing subscriptions always keep their real slot, regardless of which row opened the selector.
+  func liveSourceChange(_ body: [String:String]) throws {
+    guard let group = body["group"], let i = groups.prefix(3).firstIndex(of: group),
+      let rawName = body["name"], let sourceID = body["source"], let slot = Int(body["slot"] ?? ""),
+      (slot == 1 || (slot == 2 && profile.dual == true)), !scanning,
+      let source = sources.first(where: { $0.id == sourceID }), !source.quotaExhausted,
+      let target = source.nodes[rawName], let cc = countryDraft[i] ?? lock(i), Market.code(rawName) == cc
+    else { throw Problem("请选择有效订阅和本组锁定地区的节点") }
+    let enabledSlots = profile.dual == true ? [0,1] : [0]
+    let existing = enabledSlots.first { sourceIDs[$0] == sourceID || source.aliasIDs.contains(sourceIDs[$0]) }
+    let free = ([slot-1] + enabledSlots).first { s in
+      !(0..<3).contains { j in j != i && profile.pins[j]?.name.hasPrefix("\(s+1) · ") == true }
+    }
+    guard let index = existing ?? free else { throw Problem("两条通道都有其他组在使用，请先将其中一组移到另一通道") }
+    let key = "\(index+1) · " + rawName
+    if existing != nil {
+      guard let original = nodes[key], try Binding(key,original) == Binding(key,target) else {
+        throw Problem("订阅内容已变化，请刷新后重选")
+      }
+    }
+    try liveChange("/api/select", ["group":group,"node":key], staged: existing == nil ? source : nil)
+  }
+  func liveChange(_ path: String, _ body: [String:String], staged: Subscription? = nil) throws {
     guard let id = body["group"] ?? body["id"],
       let i = groups.prefix(3).firstIndex(of: id) else { throw Problem("请等待线路就绪") }
     if path == "/api/route-lines", body["action"] == "set_bypass" {
@@ -220,13 +102,15 @@ extension Session {
         return
       }
     }
-    guard maySwitch, !hotBusy else { throw Problem("请等待线路就绪") }
+    guard (path == "/api/clear-stall" ? maySwitch : canChooseNode(i)), !hotBusy, !recoveringGroups.contains(i) else { throw Problem("请等待线路就绪") }
     if path == "/api/clear-stall" {
       startError = nil
       let n = engine.relay.clear(line:i)
       log(labels[i] + " · 清理了 \(n) 条旧连接，节点保持不变")
       return
     }
+    guard canChooseNode(i)
+    else { throw Problem("请先恢复本组并核验出口") }
     guard !directGroups.contains(i) else {
       throw Problem("请先接上代理再更换线路")
     }
@@ -236,38 +120,60 @@ extension Session {
     if path == "/api/route-lines" {
       guard body["action"] == "update", let cc = body["country"], Market.valid(cc),
         nodes.keys.contains(where:{ Market.code($0) == cc }) else { throw Problem("缺少该地区的节点") }
-      if cc != lock(i) { try requireClosed(i) }
+      fallbackID = nil
+      manualError = nil
       countryDraft[i] = cc == lock(i) ? nil : cc
       log(countryDraft[i] == nil ? "已取消修改" : "请选择新地区的节点，当前出口仍保留")
       return
     }
     guard path == "/api/select", let name = body["node"], let cc = countryDraft[i] ?? lock(i),
-      Market.code(name) == cc, let raw = nodes[name], let host = raw["server"] as? String,
+      Market.code(name) == cc, let raw = staged?.nodes[String(name.dropFirst(4))] ?? nodes[name], let host = raw["server"] as? String,
       !host.contains(":"), !host.hasPrefix("127."), host.lowercased() != "localhost",
       host != "0.0.0.0" else { throw Problem("请选择锁定地区的远程 IPv4 节点") }
-    let changingCountry = cc != lock(i)
-    if changingCountry { try requireClosed(i) }
     let binding = try Binding(name,raw)
     if profile.pins[i] == binding { throw Problem("已使用该固定节点，可点击清卡顿") }
     let own = takeover.pending
     let stamp = epoch
     let startGen = groupGenerations[i]
     let startRev = baselineRevision
+    let startSources = sourceIDs
+    #if OFFLINE_GUARD_TESTS
+    guard let fixture = offlineSwitchSamples, isolatedTestMode else { throw Problem("离线测试缺少样本") }
+    #else
+    let hasExternalClash = (observation != nil)
+    #endif
     let switchID = UUID()
     hotSwitchID = switchID
+    initialSwitchProbe = switchID
+    manualTarget = (i, name)
+    manualError = nil
+    audit.record(source: .uiButton, action: .manualSwitch, fromState: auditState, toState: .pendingSwitch, lineIndex: i)
     startError = nil
-    log("正在隔离核验新节点 · 现有连接保持不变")
+    log("正在快速隔离核验新节点 · 现有连接保持不变")
+    // DNS and failed endpoints must not hold every control indefinitely.
+    // A delayed probe can only dispose of its private core after this token expires.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in
+      guard let self, self.hotSwitchID == switchID, self.manualTarget?.line == i,
+            self.initialSwitchProbe == switchID else { return }
+      self.finishHotSwitch(id: switchID, spare: nil, error: Problem("新节点核验超时，请换一个节点"))
+    }
     let switchCore = effectiveCorePath
     let switchStore = activeProxyStore
     let switchRoutes = currentRoutes
-    DispatchQueue.global(qos:.userInitiated).async {
+    DispatchQueue.global(qos:.userInitiated).async { [self] in
       let spare = Engine()
       let result = Result { () throws -> (Plan, ExitPair) in
+        #if OFFLINE_GUARD_TESTS
+        guard fixture.1.v4.country == cc else { throw Problem("新节点的 IPv4 国家不符") }
+        return (fixture.0, fixture.1)
+        #else
         try checkEnvironment(switchCore, owned: own, allowLocalOnly: !own, store: switchStore, routesProvider: switchRoutes)
         var endpoint = raw
         if !Observation.publicEndpoint(host) {
           do {
-            endpoint["server"] = try Observation.upstreamIPv4(host, allowIndependentFallback: true)
+            endpoint["server"] = hasExternalClash
+              ? try Observation.upstreamIPv4(host, allowIndependentFallback: true)
+              : try Observation.independentIPv4Resolve(host)
           } catch {
             throw Problem((error as? Problem)?.errorDescription ?? "节点域名无法解析，请改用 IPv4 节点")
           }
@@ -279,92 +185,141 @@ extension Session {
         guard let sample = try probe(candidate,[id])[id], sample.v4.country == cc
         else { throw Problem("新节点的 IPv4 国家不符") }
         return (candidate,sample)
+        #endif
       }
       DispatchQueue.main.async {
         guard stamp == self.epoch, self.groupGenerations[i] == startGen, self.hotSwitchID == switchID else {
-          self.finishHotSwitch(id: switchID, spare: spare, error: nil)
+          self.finishHotSwitch(id: switchID, spare: spare, error: Problem("核验期间线路状态已改变"))
           return
         }
         do {
+          self.initialSwitchProbe = nil
           let (candidate,sample) = try result.get()
-          guard self.maySwitch, self.baselineRevision == startRev else { throw Problem("原线路状态已变化") }
-          if changingCountry { try self.requireClosed(i) }
-          if self.profile.expected[id] != sample || self.profile.pins[i]?.name == name {
+          guard self.canChooseNode(i), self.baselineRevision == startRev else { throw Problem("原线路状态已变化") }
+          let needsConfirm = self.engine.relay.isExpired(i) || self.profile.expected[id] != sample || self.profile.pins[i]?.name == name
+          // The second network request can run while the native confirmation is open.
+          // Never wait on the main queue or reuse an old sample after a long prompt.
+          let confirmation = SwitchConfirmation()
+          let started = ContinuousClock.now
+          let secondSample: () -> ExitPair? = {
+            #if OFFLINE_GUARD_TESTS
+            return fixture.2
+            #else
+            return try? probeSingleLine(candidate, i)
+            #endif
+          }
+          confirmation.start(secondSample)
+          if needsConfirm {
             guard self.confirmPrompt("切换" + labels[i] + "的固定出口？",
-              name + "\n新 IPv4 · " + sample.display + "\n确认后替换本组基准并断开本组旧连接。")
+              name + "\n新 IPv4 · " + sample.display + "\n应用保持打开。确认后仅本组旧连接会断开并需要重连，其他组保持原线路。")
             else { throw Problem("已取消切换") }
           }
           guard stamp == self.epoch, self.groupGenerations[i] == startGen,
-                self.baselineRevision == startRev, self.maySwitch,
+                self.baselineRevision == startRev, self.canChooseNode(i),
                 self.hotSwitchID == switchID else {
             self.finishHotSwitch(id: switchID, spare: spare, error: Problem("切换期间状态已变化"))
             return
           }
-          DispatchQueue.global(qos:.userInitiated).async {
-            let confirmed = try? probe(candidate,[id])[id]
-            DispatchQueue.main.async {
-              guard stamp == self.epoch, self.groupGenerations[i] == startGen,
-                    self.hotSwitchID == switchID else {
-                self.finishHotSwitch(id: switchID, spare: spare, error: nil)
-                return
+          func commitSwitch(confirmed: ExitPair?) {
+            guard stamp == self.epoch, self.groupGenerations[i] == startGen,
+                  self.hotSwitchID == switchID else {
+              self.finishHotSwitch(id: switchID, spare: spare, error: Problem("核验期间线路状态已改变"))
+              return
+            }
+            do {
+              guard confirmed == sample, self.canChooseNode(i), self.switchCoreReady(spare),
+                self.takeover.pending == own, self.baselineRevision == startRev,
+                self.sourceIDs == startSources, !self.scanning || staged == nil,
+                let original = staged?.nodes[String(name.dropFirst(4))] ?? self.nodes[name],
+                try Binding(name,original) == binding
+              else { throw Problem("复核不一致或入口已关闭") }
+              try checkEnvironment(switchCore, verifySignature: false, owned: own, allowLocalOnly: !own, store: switchStore, routesProvider: switchRoutes)
+              #if !OFFLINE_GUARD_TESTS
+              guard let pid = spare.child?.processIdentifier, owns(candidate.ports[i], pid),
+                    !own || self.proxyOwnedAcrossStore(switchStore) else { throw Problem("线路归属已改变") }
+              #endif
+              var next = self.profile
+              let baselineChanged = (next.expected[id] != sample)
+              next.pins[i] = binding
+              next.expected[id] = sample
+              next.manualRebind?[id] = nil
+              var locks = next.countries ?? [:]
+              locks[id] = cc
+              next.countries = locks
+              guard let slot = Int(name.prefix(1)), (1...2).contains(slot) else { throw Problem("通道已变化") }
+              var pool = self.nodes
+              if let staged {
+                guard let fresh = self.sources.first(where: { $0.id == staged.id }), !fresh.quotaExhausted,
+                  let raw = fresh.nodes[String(name.dropFirst(4))], try Binding(name,raw) == binding,
+                  !(0..<3).contains(where: { $0 != i && next.pins[$0]?.name.hasPrefix("\(slot) · ") == true })
+                else { throw Problem("订阅或分组已变化") }
+                pool = pool.filter { !$0.key.hasPrefix("\(slot) · ") }
+                pool[name] = raw
               }
-              do {
-                guard confirmed == sample, self.maySwitch, spare.child?.isRunning == true,
-                  self.takeover.pending == own, self.baselineRevision == startRev,
-                  let original = self.nodes[name], try Binding(name,original) == binding
-                else { throw Problem("复核不一致或入口已关闭") }
-                try checkEnvironment(switchCore, verifySignature: false, owned: own, allowLocalOnly: !own, store: switchStore, routesProvider: switchRoutes)
-                if changingCountry { try self.requireClosed(i) }
-                var next = self.profile
-                let baselineChanged = (next.expected[id] != sample)
-                next.pins[i] = binding
-                next.expected[id] = sample
-                next.manualRebind?[id] = nil
-                var locks = next.countries ?? [:]
-                locks[id] = cc
-                next.countries = locks
-                if let slot = Int(name.prefix(1)), (1...2).contains(slot), !self.sourceIDs[slot-1].isEmpty {
-                  var refs = next.sources ?? [:]
-                  refs[String(slot-1)] = self.sourceIDs[slot-1]
-                  next.sources = refs
-                }
-                _ = try next.independent.validate(self.nodes)
-                try self.engine.relay.replace(line:i, with:candidate) { try self.persist(next) }
-                let retired = self.replacements.updateValue((spare,candidate),forKey:i)
-                // Only invalidate THIS group — leave other healthy groups' probes intact!
-                self.invalidateGroup(i)
-                if baselineChanged { self.baselineRevision += 1 }
-                guard self.engine.relay.restoreProtectedLine(i, leaseSeconds: 90) else {
-                  self.blockLine(i, reason: "切换后租约建立失败，已阻断本组", errorCode: .leaseExpired)
-                  self.finishHotSwitch(id: switchID, spare: nil, error: nil)
-                  if let retired { DispatchQueue.global().async { retired.0.stop() } }
-                  return
-                }
-                self.countryDraft[i] = nil
-                self.directGroups.remove(i)
-                self.blockedGroups.remove(i)
-                self.expiredGroups.remove(i)
-                if let gen = self.engine.relay.lineLeaseGeneration(i) { self.activeLeaseGenerations[i] = gen }
-                self.blockedReasons.removeValue(forKey: i)
-                self.driftCandidates.removeValue(forKey: i)
-                self.probeTimeouts[i] = nil
-                self.probeWarnings[i] = nil
-                self.groupLastVerified[i] = Date()
-                self.updated = Date()
-                self.measured[id] = sample
-                self.finishHotSwitch(id: switchID, spare: nil, error: nil)
-                let activeState: AuditState = self.takeover.pending ? .owned : .localActive
-                self.audit.record(
-                  source: .uiButton, action: .presetSave,
-                  fromState: activeState, toState: activeState, lineIndex: i)
-                self.log(labels[i] + " · 已切换并锁定新 IPv4，仅本组重连")
-                self.verifyLivePerGroup(targets: [i])
-                if let retired { DispatchQueue.global().async { retired.0.stop() } }
-              } catch { self.finishHotSwitch(id: switchID, spare: spare, error: error) }
+              let ref = staged?.id ?? self.sourceIDs[slot-1]
+              if !ref.isEmpty {
+                var refs = next.sources ?? [:]
+                refs[String(slot-1)] = ref
+                next.sources = refs
+              }
+              _ = try next.independent.validate(pool)
+              try self.engine.relay.replace(line:i, with:candidate, allowReverified: self.engine.relay.isExpired(i)) { try self.persist(next) }
+              if let staged {
+                self.load(staged,slot-1)
+                self.trials = self.trials.filter { !$0.key.hasPrefix("\(slot) · ") }
+              }
+              let retired = self.replacements.updateValue((spare,candidate),forKey:i)
+              // Only invalidate THIS group — leave other healthy groups' probes intact!
+              self.invalidateGroup(i)
+              if baselineChanged { self.baselineRevision += 1 }
+              self.nextFallback[i] = nil
+              self.fallbackCursor[i] = nil
+              self.countryDraft[i] = nil
+              self.directGroups.remove(i)
+              self.blockedGroups.remove(i)
+              self.expiredGroups.remove(i)
+              if let gen = self.engine.relay.lineLeaseGeneration(i) { self.activeLeaseGenerations[i] = gen }
+              self.blockedReasons.removeValue(forKey: i)
+              self.driftCandidates.removeValue(forKey: i)
+              self.probeTimeouts[i] = nil
+              self.probeWarnings[i] = nil
+              self.groupLastVerified[i] = Date()
+              self.updated = Date()
+              self.measured[id] = sample
+              self.finishHotSwitch(id: switchID, spare: nil, error: nil)
+              let activeState: AuditState = self.takeover.pending ? .owned : .localActive
+              self.audit.record(
+                source: .uiButton, action: .presetSave,
+                fromState: activeState, toState: activeState, lineIndex: i)
+              self.log(labels[i] + " · 已切换并锁定新 IPv4，仅本组重连")
+              self.verifyLivePerGroup(targets: [i])
+              if let retired { DispatchQueue.global().async { retired.0.stop() } }
+            } catch { self.finishHotSwitch(id: switchID, spare: spare, error: error) }
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.hotSwitchID == switchID else { return }
+            self.finishHotSwitch(id: switchID, spare: nil, error: Problem("新出口复核超时"))
+          }
+          confirmation.done.notify(queue: .main) {
+            guard self.epoch == stamp, self.hotSwitchID == switchID else {
+              self.finishHotSwitch(id: switchID, spare: spare, error: nil)
+              return
+            }
+            guard let confirmed = confirmation.sample, confirmed == sample else {
+              self.finishHotSwitch(id: switchID, spare: spare, error: Problem("新节点两次核验不一致或无法连接"))
+              return
+            }
+            if ContinuousClock.now < started.advanced(by: .seconds(10)) {
+              commitSwitch(confirmed: confirmed)
+            } else {
+              DispatchQueue.global(qos:.userInitiated).async {
+                let fresh = secondSample()
+                DispatchQueue.main.async { commitSwitch(confirmed: fresh) }
+              }
             }
           }
         } catch {
-          self.finishHotSwitch(id: switchID, spare: stamp == self.epoch ? spare : spare, error: stamp == self.epoch ? error : nil)
+          self.finishHotSwitch(id: switchID, spare: spare, error: stamp == self.epoch ? error : nil)
         }
       }
     }
@@ -372,11 +327,18 @@ extension Session {
   func finishHotSwitch(id: UUID, spare: Engine?, error: Error?) {
     if hotSwitchID == id {
       hotSwitchID = nil
-      if let error {
-        let message = ((error as? Problem)?.errorDescription ?? "切换失败") + " · 原节点未更换"
-        startError = message
-        log(message)
+      initialSwitchProbe = nil
+      let target = manualTarget
+      manualTarget = nil
+      if let error, let target {
+        let why = (error as? Problem)?.errorDescription ?? (error as? UnreachableLine)?.errorDescription ?? "新节点未通过核验"
+        let message = why + " · 原节点未更换"
+        manualError = (target.line, message)
+        audit.record(source: .uiButton, action: .manualSwitch, fromState: .pendingSwitch, toState: .cancelled,
+                     errorCode: why.contains("取消") ? .userCancel : .probeFailed, lineIndex: target.line)
+        log(labels[target.line] + " · " + message)
       }
+      writeHealth()
     }
     if let spare { DispatchQueue.global().async { spare.stop() } }
   }

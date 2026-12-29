@@ -50,7 +50,7 @@ enum OwnerComparison: String, Equatable {
 }
 
 struct PortOwner: Codable, Equatable {
-  let status: String  // "verified_user" | "privileged_or_unknown" | "not_listening" | "tunnel_only" | "conflict"
+  let status: String  // "verified_user" | "verified_verge" | "privileged_or_unknown" | "not_listening" | "tunnel_only" | "conflict"
   let name: String
   let pid: Int32
   let startTime: String
@@ -79,9 +79,22 @@ struct PortOwner: Codable, Equatable {
       && !startTime.isEmpty && !execPath.isEmpty
   }
 
+  // A privileged Clash service is eligible for restoration only with an
+  // independently verified root control socket AND an exact TCP listener match.
+  // It remains excluded from trusted update transport and steady-state rollback.
+  var verifiedVerge: Bool {
+    status == "verified_verge" && pid > 1 && listenerCount == 1 && name == "verge-mihomo"
+      && !startTime.isEmpty && [standardCore, Resident.mounted + "/Clash Verge.app/Contents/MacOS/verge-mihomo"].contains(execPath)
+  }
+
   static func compare(old: PortOwner, now: PortOwner) -> OwnerComparison {
     if now.status == "not_listening" { return .notListening }
     if now.status == "conflict" || now.listenerCount > 1 { return .multiListenerConflict }
+    if old.verifiedVerge || now.verifiedVerge {
+      guard old.verifiedVerge else { return .gainedVisibility }
+      guard now.verifiedVerge else { return .lostVisibility }
+      return old == now ? .verifiedSame : .verifiedChanged
+    }
     if old.status == "verified_user" {
       guard now.status == "verified_user" else { return .lostVisibility }
       // Missing startTime or execPath is visibility loss, never silently skipped.
@@ -479,6 +492,35 @@ enum UpstreamDiscovery {
     return controllers
   }
 
+  static func matchesVergeListener(_ table: String, port: Int, peer: Int32) -> Bool {
+    guard peer > 1, (1024...65535).contains(port) else { return false }
+    var found = false
+    for row in table.split(whereSeparator: \.isNewline) {
+      let cols = row.split(whereSeparator: \.isWhitespace)
+      guard cols.count >= 6, cols[0].hasPrefix("tcp"), cols[5] == "LISTEN",
+        cols[3].hasSuffix(".\(port)") else { continue }
+      guard !found, cols[0] == "tcp4", cols[3] == "127.0.0.1.\(port)",
+        cols.count > 10, cols[10] == "verge-mihomo:\(peer)" else { return false }
+      found = true
+    }
+    return found
+  }
+
+  private static func privilegedVerge(port: Int) -> PortOwner? {
+    guard !RuntimeEnv.isCandidate, !isolatedTestMode, !snapshot else { return nil }
+    let peer = routerControlPID()
+    guard peer > 1,
+      let table = try? Resident.output("/usr/sbin/netstat", ["-anv", "-p", "tcp"]),
+      matchesVergeListener(table, port: port, peer: peer),
+      let start = try? Resident.output("/bin/ps", ["-p", String(peer), "-o", "lstart="]),
+      let path = try? Resident.output("/bin/ps", ["-p", String(peer), "-o", "comm="]),
+      routerControlPID() == peer else { return nil }
+    let owner = PortOwner(status: "verified_verge", name: "verge-mihomo", pid: peer,
+      startTime: start.trimmingCharacters(in: .whitespacesAndNewlines),
+      execPath: path.trimmingCharacters(in: .whitespacesAndNewlines), listenerCount: 1)
+    return owner.verifiedVerge ? owner : nil
+  }
+
   static func owner(of port: Int) -> PortOwner {
     guard listening(port) else { return PortOwner(status: "not_listening", name: "", pid: 0) }
     let raw = (try? Resident.output("/usr/sbin/lsof", ["-nP", "-Fpcn", "-iTCP:\(port)", "-sTCP:LISTEN"])) ?? ""
@@ -512,12 +554,14 @@ enum UpstreamDiscovery {
         execPath: exec,
         listenerCount: 1)
     }
+    if let verified = privilegedVerge(port: port) { return verified }
     // Unenumerated (e.g. root) listener count MUST be -1 (unknown), never fabricated as 1.
     return PortOwner(status: "privileged_or_unknown", name: "", pid: 0, startTime: "", execPath: "", listenerCount: -1)
   }
 
   // Never infer VPN vendor strictly from a port number. Require matching verified process name.
   static func attributedVendor(owner: PortOwner) -> String? {
+    if owner.verifiedVerge { return "Clash Verge Rev" }
     guard owner.status == "verified_user", !owner.name.isEmpty else { return nil }
     let lower = owner.name.lowercased()
     if lower.contains("verge-mihomo") || lower.contains("clash-verge") { return "Clash Verge Rev" }
@@ -840,7 +884,7 @@ enum UpstreamDiscovery {
             kind: "stabilizer_owned", label: "稳定器已接管系统代理", port: p,
             detail: "系统代理指向 127.0.0.1:\(p)", externalConflict: false)
         }
-        if let hit = upstreams.first(where: { $0.port == p }), hit.ownerStatus == "verified_user" {
+        if let hit = upstreams.first(where: { $0.port == p }), ["verified_user", "verified_verge"].contains(hit.ownerStatus) {
           let kind = hit.vendor.contains("阡陌") ? "qianmo_proxy"
             : hit.vendor == "Clash Verge Rev" ? "clash_proxy" : "other_local_proxy"
           return NetworkControllerStatus(

@@ -1,9 +1,43 @@
+#include <errno.h>
 #include <string.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+// Fast <0.1ms check whether a same-UID child PID owns a listening TCP socket on `port`.
+// Returns 1 if listening, 0 if not listening, or -1 on EPERM / allocation error.
+static inline int pidOwnsListeningPort(pid_t pid, int port) {
+    if (pid <= 0 || port <= 0 || port > 65535) return 0;
+    int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (size <= 0 || size > 16777216) return (errno == EPERM) ? -1 : 0;
+    size += (int)sizeof(struct proc_fdinfo) * 32;
+    struct proc_fdinfo *fds = malloc((size_t)size);
+    if (!fds) return -1;
+    int actual = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
+    if (actual <= 0) {
+        int err = errno;
+        free(fds);
+        return (err == EPERM) ? -1 : 0;
+    }
+    int count = actual / (int)sizeof(*fds);
+    int matched = 0;
+    for (int j = 0; j < count; j++) {
+        if (fds[j].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+        struct socket_fdinfo fd;
+        if (proc_pidfdinfo(pid, fds[j].proc_fd, PROC_PIDFDSOCKETINFO, &fd, sizeof(fd)) != sizeof(fd)) continue;
+        if (fd.psi.soi_kind != SOCKINFO_TCP) continue;
+        if (fd.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) continue;
+        struct in_sockinfo *s = &fd.psi.soi_proto.pri_tcp.tcpsi_ini;
+        if (ntohs(s->insi_lport) == (uint16_t)port) {
+            matched = 1;
+            break;
+        }
+    }
+    free(fds);
+    return matched;
+}
 
 // Match both ends of the accepted loopback TCP connection, for our own uid only.
 static inline int ownerPath(int client,int server,char *out,int capacity) {

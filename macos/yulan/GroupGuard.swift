@@ -102,3 +102,66 @@ enum GroupGuard {
     }
   }
 }
+
+import SystemConfiguration
+
+// macOS can change the effective proxy without changing the default IP route.
+// The dynamic-store event wakes the guard even if the WebView is hidden.
+final class ProxyWatch {
+  private var store: SCDynamicStore?
+  private var observer: NSObjectProtocol?
+  private static let event = Notification.Name("RouterEffectiveProxyChanged")
+  init(_ changed: @escaping () -> Void) {
+    let key = SCDynamicStoreKeyCreateProxies(nil)
+    guard let s = SCDynamicStoreCreate(nil, "Router proxy watch" as CFString, { _, _, _ in
+      NotificationCenter.default.post(name: ProxyWatch.event, object: nil)
+    }, nil),
+      SCDynamicStoreSetNotificationKeys(s, [key] as CFArray, nil),
+      SCDynamicStoreSetDispatchQueue(s, .main) else { return }
+    store = s
+    observer = NotificationCenter.default.addObserver(forName: Self.event, object: nil, queue: .main) { _ in changed() }
+  }
+  deinit {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    if let store { SCDynamicStoreSetDispatchQueue(store, nil) }
+  }
+}
+
+enum ExitGuard {
+  // Use the relay's continuous clock, never wall time. Limit retries to the
+  // affected group and leave a full probe budget before its 90 s hard stop.
+  static func due(remaining: Int, retryAt: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now) -> Bool {
+    guard remaining > 0 else { return false }
+    if let retryAt { return now >= retryAt || remaining <= 12 }
+    return remaining <= 65
+  }
+
+  static func changedGroups(samples: [String: ExitPair], expected: [String: ExitPair],
+    countries: [String: String]) -> [String] {
+    (0..<3).compactMap { i in
+      let id = groups[i]
+      guard let sample = samples[id] else { return nil }
+      let cc = countries[id] ?? expected[id]?.v4.country
+      if let cc, cc != sample.v4.country {
+        return labels[i] + "（" + Market.label(cc) + " → " + Market.label(sample.v4.country) + "）"
+      }
+      if let reference = expected[id], reference != sample { return labels[i] + "（IPv4 或运营商变化）" }
+      return nil
+    }
+  }
+
+  static func foreignProxy(_ dict: Node?) -> String? {
+    guard let dict else { return "无法读取系统代理" }
+    if ProxyReceipt.owns(dict) { return nil }
+    if dict["ProxyAutoConfigEnable"] as? Int == 1 || dict["ProxyAutoDiscoveryEnable"] as? Int == 1 {
+      return "系统已启用自动代理"
+    }
+    for scheme in ProxyReceipt.schemes where dict[scheme + "Enable"] as? Int == 1 {
+      if let port = dict[scheme + "Port"] as? Int, port != previewPort, (1...65535).contains(port) {
+        return "系统代理已指向其他端口（\(port)）"
+      }
+      if dict[scheme + "Proxy"] as? String != "127.0.0.1" { return "系统代理地址已改变" }
+    }
+    return "系统代理已关闭或部分协议未受保护"
+  }
+}

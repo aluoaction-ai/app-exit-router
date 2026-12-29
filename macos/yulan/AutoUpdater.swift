@@ -60,6 +60,7 @@ final class AutoUpdateCoordinator {
   var checkInterval: TimeInterval
 
   private(set) var inFlight = false
+  private var deferredChecks = 0
   private(set) var phase: UpdatePhase = .idle
   private(set) var offered: MacUpdate?
   private(set) var offeredContext: UpdateTransportContext?
@@ -204,8 +205,13 @@ final class AutoUpdateCoordinator {
       if !manual {
         // Silent deferral when offline or no authorized proxy — never spam popups!
         let ts = Int(clock.now.timeIntervalSince1970)
-        onPersistCheckStatus?(ts, "暂无可用代理，已延迟检查", nil)
-        scheduleNextCheck(after: checkInterval)
+        // A switch at startup is temporary. Do not hide the actual cause
+        // or postpone the first useful check for the entire six-hour period.
+        let waits: [TimeInterval] = [30, 120, 600]
+        let delay = deferredChecks < waits.count ? min(waits[deferredChecks], checkInterval) : checkInterval
+        deferredChecks = min(deferredChecks + 1, waits.count)
+        onPersistCheckStatus?(ts, "已延迟检查（" + String(Int(delay)) + " 秒后重试）· " + msg, nil)
+        scheduleNextCheck(after: delay)
         return
       }
       onPhaseChanged?(.failed, msg)
@@ -213,6 +219,7 @@ final class AutoUpdateCoordinator {
       return
     }
 
+    deferredChecks = 0
     inFlight = true
     checkCount += 1
     requestSeq &+= 1
