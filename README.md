@@ -104,6 +104,7 @@ A：点击客户端右上角 **「暂停代理」** 或右键右下角托盘图�
 
 ## 给开发者与 AI Agent
 
+- [代码导航 · 按功能定位源码、函数和测试](docs/CODE_MAP.md) · [Mac 应用分流](docs/CODE_MAP.md#应用分流) · [Windows 对照](docs/CODE_MAP.md#windows-对照)
 - 二次开发说明：[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
 - AI Coding Agent 协作规范：[AGENTS.md](AGENTS.md)
 - 开源协议：[MIT License](LICENSE)
