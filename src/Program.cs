@@ -27,6 +27,7 @@ namespace AppExitRouter
                 }
             }
 
+            if (AppMeta.Trial && (repairCodex || attachOnly || startPaused)) return 64;
             if (repairCodex)
             {
                 try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { }
@@ -40,8 +41,8 @@ namespace AppExitRouter
             EventWaitHandle showEvent = null;
             try
             {
-                mutex = new Mutex(true, "Global\\AppExitRouter_SingleInstance_v1", out createdNew);
-                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\AppExitRouter_ShowWindowEvent_v1");
+                mutex = new Mutex(true, "Global\\AppExitRouter_SingleInstance_v1" + AppMeta.InstanceSuffix, out createdNew);
+                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Global\\AppExitRouter_ShowWindowEvent_v1" + AppMeta.InstanceSuffix);
             }
             catch (UnauthorizedAccessException)
             {

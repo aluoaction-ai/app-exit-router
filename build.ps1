@@ -3,7 +3,8 @@
   and packages a single-file self-extracting installer: dist\IP出口稳定器-Setup-v<Version>.exe
 #>
 param(
-    [string]$Version = "1.9.0",
+    [string]$Version = "1.10.0",
+    [string]$PreserveCoreFrom = "",
     [switch]$CopyToDesktop
 )
 
@@ -75,6 +76,11 @@ $mihomoSearch = @(
     "D:\Clash Verge",
     "F:\Clash Verge"
 )
+if ($PreserveCoreFrom) {
+    $installedCore = Join-Path $PreserveCoreFrom "mihomo.exe"
+    if (!(Test-Path -LiteralPath $installedCore -PathType Leaf)) { throw "Installed core missing" }
+    $mihomoSearch = @($PreserveCoreFrom)
+}
 $mihomoSrc = $null
 foreach ($md in $mihomoSearch) {
     foreach ($mn in @("mihomo.exe", "verge-mihomo.exe")) {
@@ -84,6 +90,9 @@ foreach ($md in $mihomoSearch) {
     if ($mihomoSrc) { break }
 }
 if (-not $mihomoSrc) { throw "mihomo.exe not found (place mihomo.exe in vendor\ folder)" }
+if ($PreserveCoreFrom -and (Get-FileHash -LiteralPath $installedCore).Hash -ne (Get-FileHash -LiteralPath "$AppOut\mihomo.exe").Hash) {
+    throw "Live handoff requires a byte-identical core"
+}
 Write-Host "Bundled mihomo.exe from $mihomoSrc"
 
 # Bundle GeoIP / GeoSite data so China-direct rules work immediately on a brand-new PC!
@@ -110,6 +119,9 @@ Write-Host "=== [2/4] Compiling IPExitStabilizer.exe ===" -ForegroundColor Cyan
 $srcFiles = @(
     (Join-Path $Root "src\AppState.cs"),
     (Join-Path $Root "src\ProxyGuard.cs"),
+    (Join-Path $Root "src\CoreRecovery.cs"),
+    (Join-Path $Root "src\RouteMaintenance.cs"),
+    (Join-Path $Root "src\ProbeExitCountry.cs"),
     (Join-Path $Root "src\Tun.cs"),
     (Join-Path $Root "src\CodexRepair.cs"),
     (Join-Path $Root "src\ProxyEngine.cs"),

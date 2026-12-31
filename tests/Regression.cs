@@ -166,6 +166,7 @@ class Regression
         if (AppMeta.ProxyPort == 7891 || AppMeta.UiPort == 19092 || AppMeta.MihomoApiPort == 19091 ||
             File.Exists(AppMeta.RulesPath) || ProxyGuard.IsPortOpen(AppMeta.ProxyPort) ||
             ProxyGuard.IsPortOpen(AppMeta.MihomoApiPort) || ProxyGuard.IsPortOpen(AppMeta.UiPort)) return 2;
+        if (RouteMaintenanceTests.Main() != 0) return 3;
         Check(StateStore.DefaultAppRules().Count(r => r.process == "quark.exe" && r.target == "Browser-JP-Direct") == 1, "Quark default browser line");
         var prior = new RouterConfig {route_lines=StateStore.DefaultRouteLines(),app_rules=StateStore.DefaultAppRules()};
         prior.app_rules.RemoveAll(r=>r.process=="quark.exe");
@@ -667,8 +668,8 @@ class Regression
                             Check(!npChangedOff2 && npOff2 == npOff, "MergeNoProxy is idempotent when disabled");
 
                             string stGame = ApiGet("/api/status");
-                            Check(stGame.Contains("\"version\":\"1.9.0\"") && stGame.Contains("\"builtin_game_direct\"") && stGame.Contains("\"enabled\":true"),
-                                "status reports v1.9.0 and builtin_game_direct enabled");
+                            Check(stGame.Contains("\"version\":\"" + AppMeta.Version + "\"") && stGame.Contains("\"builtin_game_direct\"") && stGame.Contains("\"enabled\":true"),
+                                "status reports current version and builtin_game_direct enabled");
 
                             Check(ApiPost("/api/direct-websites", "{\"action\":\"add\",\"domain\":\"example.org\",\"note\":\"order-check\"}").Contains("\"ok\":true"),
                                 "add whitelist domain for rule ordering check");

@@ -1,10 +1,10 @@
 # IP出口稳定器 (`app-exit-router`)
 
-## v1.9.0 / macOS v1.10.16 · 选择平台
+## v1.10.0 / macOS v1.10.16 · 选择平台
 
 | 版本 | 下载 | 主要功能 |
 | --- | --- | --- |
-| Windows x64 (`v1.9.0`) | [安装程序](https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.9.0/IP.-Setup-v1.9.0.exe) | 内置 Mihomo、系统代理管理、订阅管理、可选 TUN。浏览器组新增夸克。 |
+| Windows x64 (`v1.10.0`) | [安装程序](https://github.com/aluoaction-ai/app-exit-router/releases/download/v1.10.0/IPExitStabilizer-Setup-v1.10.0.exe) | 自动恢复核心、防抢占、清理空闲连接、可选同订阅同国换线。 |
 | macOS Apple Silicon (`v1.10.16`) | [ZIP](https://github.com/aluoaction-ai/app-exit-router/releases/download/macos-v1.10.16/IPExitStabilizer-macOS-arm64-v1.10.16.zip) · [Release](https://github.com/aluoaction-ai/app-exit-router/releases/tag/macos-v1.10.16) | 代理运行中按应用组切换双线，失败组独立恢复。自动换线只限原订阅、同一国家，可能更换公网 IP。[更新说明](https://github.com/aluoaction-ai/app-exit-router/blob/macos-v1.10.16/macos/docs/CHANGELOG_1116.md) |
 
 Mac 安装包提供 Ed25519 更新签名。应用使用本机临时签名，未经 Apple 公证。[Mac 安装与使用](https://github.com/aluoaction-ai/app-exit-router/blob/macos-v1.10.16/macos/README.md) · [开发报告](https://github.com/aluoaction-ai/app-exit-router/blob/macos-v1.10.16/docs/DEV_REPORT.md)。两个版本均需自备节点。
@@ -103,6 +103,9 @@ A：点击客户端右上角 **「暂停代理」** 或右键右下角托盘图�
 ---
 
 ## 给开发者与 AI Agent
+
+- [Windows 实网试用、功能地图与恢复步骤](docs/DEV_REPORT.md) · [版本记录](CHANGELOG.md)
+- Windows 1.10.0 默认固定原节点。只有单独勾选某张线路卡片后，该组连续超时超过三分钟才会尝试同一订阅、同一国家的其他节点。详情见开发报告。
 
 - [代码导航 · 按功能定位源码、函数和测试](docs/CODE_MAP.md) · [Mac 应用分流](docs/CODE_MAP.md#应用分流) · [Windows 对照](docs/CODE_MAP.md#windows-对照)
 - 二次开发说明：[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)

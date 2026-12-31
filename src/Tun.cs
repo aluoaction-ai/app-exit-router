@@ -180,6 +180,7 @@ namespace AppExitRouter
 
         public string SetTunMode(string mode)
         {
+            if (AppMeta.Trial && mode != "off") return "试用版不改变系统网卡";
             lock (_cfgLock)
             {
                 if (mode != "off" && mode != "antigravity" && mode != "global") return "未知 TUN 模式";

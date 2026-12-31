@@ -25,7 +25,12 @@ namespace AppExitRouter
     {
         const string BrowserGroup = "Browser-JP-Direct";
         const string Berry = "Exit-Blueberry";
-        const int BerryPort = 17883;
+        const int BerryPort =
+#if LIVE_TRIAL
+            27883;
+#else
+            17883;
+#endif
         const string BerryRoot = @"F:\blueberryVPN";
         static readonly string BerryExe = Path.Combine(BerryRoot, @"bin\blueberrycore\blueberrycore.exe");
         static readonly string BerryConfig = Path.Combine(BerryRoot, @"binConfigs\config.json");

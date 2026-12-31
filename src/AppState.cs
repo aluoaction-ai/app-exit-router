@@ -11,12 +11,23 @@ namespace AppExitRouter
     {
         public const string AppName = "IP出口稳定器";
         public const string RepoSlug = "aluoaction-ai/app-exit-router";
-        public const string Version = "1.9.0";
+        public const string Version = "1.10.0";
+#if LIVE_TRIAL
+        public static readonly bool Trial = true;
+        public const string InstanceSuffix = "_LiveTrial1100";
+        public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.LiveTrial1100";
+        public const int ProxyPort = 27891;
+        public const int MihomoApiPort = 29091;
+        public const int UiPort = 29092;
+#else
+        public static readonly bool Trial = false;
+        public const string InstanceSuffix = "";
         public const string AppUserModelId = "AppExitRouter.IPExitStabilizer.v1";
-        public const string ProxyHost = "127.0.0.1";
         public const int ProxyPort = 7891;
         public const int MihomoApiPort = 19091;
         public const int UiPort = 19092;
+#endif
+        public const string ProxyHost = "127.0.0.1";
         public static string ProxyAddr { get { return ProxyHost + ":" + ProxyPort; } }
         public static string BaseDir { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
         public static string DataDir { get { return Path.Combine(BaseDir, "data"); } }
@@ -107,6 +118,11 @@ namespace AppExitRouter
 
     public class UserSettings
     {
+        public bool anti_hijack = true;
+        public bool core_restart = true;
+        public bool check_hang = true;
+        public bool auto_clear_stalls = true;
+        public bool guard_notify = true;
         public bool minimize_to_tray = true;
         public bool auto_start = true;
         public string theme = "light"; // light | dark
@@ -173,6 +189,7 @@ namespace AppExitRouter
 
     public class RouteLineRule
     {
+        public bool timeout_switch;
         public string exit_id = "";
         public string id = "";          // Mihomo select group name: GPT-Direct / Gemini-Direct / Browser-JP-Direct / Custom-...
         public string name = "";        // User-facing title
@@ -199,6 +216,7 @@ namespace AppExitRouter
 
     public class RouterConfig
     {
+        public string maintenance_general_node = "";
         public string active_channel = "";     // Active VPN channel id (e.g. clash_verge | qianmo | custom | local_port)
         public string active_channel_name = ""; // Display name of active VPN channel
         public string active_source_id = "";   // Active sub-subscription id (e.g. file:... | sub:... | port:...)
@@ -288,11 +306,12 @@ namespace AppExitRouter
 
         public static void ApplyAutoStart(bool enable)
         {
+            if (AppMeta.Trial) return;
             try
             {
-                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
                 {
-                    if (k == null) return;
+                    if (k == null) throw new IOException("无法打开登录启动项");
                     if (enable)
                     {
                         string exe = Path.Combine(AppMeta.BaseDir, "IPExitStabilizer.exe");
@@ -302,11 +321,14 @@ namespace AppExitRouter
                     {
                         k.DeleteValue("IPExitStabilizer", false);
                     }
+                    if ((k.GetValue("IPExitStabilizer") != null) != enable)
+                        throw new IOException("登录启动项未生效");
                 }
             }
             catch (Exception ex)
             {
                 Logger.Info("ApplyAutoStart 失败: " + ex.Message);
+                throw new IOException("开机自启动未保存，请检查 Windows 启动设置", ex);
             }
         }
 

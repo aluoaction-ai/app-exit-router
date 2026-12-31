@@ -57,7 +57,7 @@ namespace AppExitRouter
             bool isDark = (_currentTheme == "dark");
             Color bgColor = isDark ? Color.FromArgb(13, 14, 18) : Color.FromArgb(247, 248, 250);
 
-            Text = AppMeta.AppName + " v" + AppMeta.Version;
+            Text = AppMeta.AppName + " v" + AppMeta.Version + (AppMeta.Trial ? " · 实网试用（独立端口）" : "");
             Width = 1140;
             Height = 860;
             MinimumSize = new Size(860, 640);
@@ -317,7 +317,8 @@ namespace AppExitRouter
 
             menu.Items.Add(itemShow);
             menu.Items.Add(itemReload);
-            menu.Items.Add(itemToggle);
+            if (!AppMeta.Trial) menu.Items.Add(itemToggle);
+            else itemExit.Text = "退出实网试用";
             var repair = new ToolStripMenuItem("修复 ChatGPT 应用代理…");
             repair.Click += async (s, e) =>
             {
@@ -332,16 +333,23 @@ namespace AppExitRouter
                 }
                 finally { repair.Enabled = true; }
             };
-            menu.Items.Add(repair);
+            if (!AppMeta.Trial) menu.Items.Add(repair);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(itemExit);
 
             _trayIcon = new NotifyIcon
             {
                 Icon = appIcon ?? SystemIcons.Shield,
-                Text = AppMeta.AppName + " · 防风控定死IP守护",
+                Text = AppMeta.AppName + (AppMeta.Trial ? " · 实网试用 27891" : " · 固定出口守护"),
                 Visible = true,
                 ContextMenuStrip = menu
+            };
+            _engine.GuardNotice = text => {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(new Action(() => {
+                    if (_trayIcon != null && !_forceExit)
+                        _trayIcon.ShowBalloonTip(3500, AppMeta.AppName + (AppMeta.Trial ? " · 试用" : ""), text, ToolTipIcon.Info);
+                }));
             };
             _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
             _trayIcon.MouseUp += (s, e) =>
@@ -396,6 +404,7 @@ namespace AppExitRouter
                 _trayIcon = null;
             }
             _api.Stop();
+            _engine.StopMonitoring();
             if (_preserveProxyOnExit)
             {
                 _engine.SetTunMode("off");
@@ -415,7 +424,7 @@ namespace AppExitRouter
             Hide();
             if (showBalloon && _trayIcon != null)
             {
-                _trayIcon.ShowBalloonTip(2000, AppMeta.AppName, "已最小化到系统托盘，后台持续守护固定 IP。", ToolTipIcon.Info);
+                _trayIcon.ShowBalloonTip(2000, AppMeta.AppName, AppMeta.Trial ? "独立代理继续运行，不接管系统代理。" : "已最小化到系统托盘，后台持续守护固定 IP。", ToolTipIcon.Info);
             }
         }
 

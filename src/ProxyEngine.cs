@@ -71,6 +71,8 @@ namespace AppExitRouter
         public string CountryName = "其他地区";
         public string Tier = "std"; // core | edge | std
         public bool AiRisk = false;
+        internal string MaintenanceCountry;
+        internal RouteNodeOrigin MaintenanceOrigin;
     }
 
     public class ParsedYamlInfo
@@ -305,6 +307,9 @@ namespace AppExitRouter
         public ProxyEngine(ProxyGuard guard)
         {
             _guard = guard;
+            _guard.HealthyListener = CheckLocalCore;
+            _guard.Restored = OnProxyRestored;
+            _notifyEnabled = StateStore.LoadSettings().guard_notify;
             _routerCfg = StateStore.LoadRouterConfig();
             if (File.Exists(AppMeta.ConfigPath))
             {
@@ -501,6 +506,14 @@ namespace AppExitRouter
             return DiscoverChannels(false);
         }
 
+        internal static bool InUseByChannel(RouterConfig cfg, string id, string path)
+        {
+            return (!String.IsNullOrEmpty(id) && (String.Equals(cfg.active_source_id,id,StringComparison.OrdinalIgnoreCase) ||
+                        String.Equals(cfg.secondary_source_id,id,StringComparison.OrdinalIgnoreCase))) ||
+                   (!String.IsNullOrEmpty(path) && (String.Equals(cfg.source_path,path,StringComparison.OrdinalIgnoreCase) ||
+                        String.Equals(cfg.secondary_source_path,path,StringComparison.OrdinalIgnoreCase)));
+        }
+
         public List<VpnChannelDto> DiscoverChannels(bool includeHidden)
         {
             var channels = new List<VpnChannelDto>();
@@ -509,6 +522,7 @@ namespace AppExitRouter
             string activeSourceId;
             string activeSourcePath;
             string activeChannelId;
+            RouterConfig protectedSources;
             List<SavedSubscription> savedCopy;
             HashSet<string> hiddenSources;
             HashSet<string> hiddenChannels;
@@ -518,6 +532,8 @@ namespace AppExitRouter
                 activeSourceId = _routerCfg.active_source_id ?? "";
                 activeSourcePath = _routerCfg.source_path ?? "";
                 activeChannelId = _routerCfg.active_channel ?? "";
+                protectedSources = new RouterConfig { active_source_id = activeSourceId, source_path = activeSourcePath,
+                    secondary_source_id = _routerCfg.secondary_source_id, secondary_source_path = _routerCfg.secondary_source_path };
                 savedCopy = Copy(_routerCfg.saved_sources);
                 hiddenSources = new HashSet<string>(_routerCfg.hidden_sources ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
                 hiddenChannels = new HashSet<string>(_routerCfg.hidden_channels ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
@@ -765,7 +781,8 @@ namespace AppExitRouter
             if (berry != null) channels.Add(berry);
 
             // Apply hidden filters (never hiding active or route-bound sources/channels) & compute removable flags
-            Func<VpnSubSourceDto, bool> isBound = s => s != null && s.exits != null && s.exits.Any(e => boundExits.Contains(e.id));
+            Func<VpnSubSourceDto, bool> isBound = s => s != null && (InUseByChannel(protectedSources,s.id,s.path) ||
+                (s.exits != null && s.exits.Any(e => boundExits.Contains(e.id))));
             var savedIds = new HashSet<string>(savedCopy.Select(x => x.id), StringComparer.OrdinalIgnoreCase);
             var visibleChannels = new List<VpnChannelDto>();
             foreach (var ch in channels)
@@ -864,7 +881,7 @@ namespace AppExitRouter
         private static bool TryDeleteProfileDiskFile(string filePath, bool allowCustomLocalPath, string activeSourcePath, out long freedBytes)
         {
             freedBytes = 0;
-            if (!IsSafeDeletableProfileFile(filePath, allowCustomLocalPath, activeSourcePath)) return false;
+            if (AppMeta.Trial || !IsSafeDeletableProfileFile(filePath, allowCustomLocalPath, activeSourcePath)) return false;
             try
             {
                 string full = Path.GetFullPath(filePath);
@@ -1021,7 +1038,7 @@ namespace AppExitRouter
         public static ParsedYamlInfo ExtractNodesAndHintsFromYaml(string yamlText)
         {
             var info = new ParsedYamlInfo();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var seen = new Dictionary<string, ParsedNode>(StringComparer.Ordinal);
             int size = 0;
             try
             {
@@ -1040,15 +1057,24 @@ namespace AppExitRouter
                     }
                     if (server.Length == 0 || Value(item, "type").Length == 0 ||
                         (server == "127.0.0.1" && (Number(item, "port") == AppMeta.ProxyPort || Number(item, "port") == AppMeta.MihomoApiPort || Number(item, "port") == AppMeta.UiPort)) ||
-                        Regex.IsMatch(server, @"^(?:0\.0\.0\.0|example\.com|::)$", RegexOptions.IgnoreCase) ||
-                        !seen.Add(name)) continue;
+                        Regex.IsMatch(server, @"^(?:0\.0\.0\.0|example\.com|::)$", RegexOptions.IgnoreCase)) continue;
+                    ParsedNode duplicate;
+                    if (seen.TryGetValue(name, out duplicate))
+                    {
+                        duplicate.MaintenanceCountry = null;
+                        continue;
+                    }
                     var block = new StringBuilder("  - ");
                     EmitNode(item, block, 0);
                     size += block.Length;
                     if (size > MaxYamlBytes) throw new InvalidDataException();
                     var spec = CountryCatalog.Detect(name);
-                    info.Nodes.Add(new ParsedNode { Name = name, RawYamlBlock = block.ToString(),
-                        CountryCode = spec.Code, CountryName = spec.Name, AiRisk = spec.AiRisk, Tier = DetectTier(name) });
+                    var node = new ParsedNode { Name = name, RawYamlBlock = block.ToString(),
+                        CountryCode = spec.Code, CountryName = spec.Name, AiRisk = spec.AiRisk, Tier = DetectTier(name) };
+                    if (Field(item, "dialer-proxy") == null)
+                        node.MaintenanceCountry = RouteNodeOrigin.DetectCountry(name, server, Value(item, "type"));
+                    seen.Add(name, node);
+                    info.Nodes.Add(node);
                 }
             }
             catch (Exception) { return new ParsedYamlInfo(); }
@@ -1180,12 +1206,14 @@ namespace AppExitRouter
                     string current;
                     List<string> options;
                     ReadGroupInfo(line.id, out current, out options);
-                    if (current != line.node || !options.SequenceEqual(line.options))
+                    if (current != line.node || options.Count != line.options.Count ||
+                        !new HashSet<string>(options, StringComparer.Ordinal).SetEquals(line.options))
                     {
                         Logger.Info("运行中线路与已保存配置不匹配，未更改内核");
                         return false;
                     }
                 }
+                if (!TrackRunningCore()) return false;
                 _baseYaml = File.ReadAllText(AppMeta.ConfigPath);
                 if (DeviceUp()) _tunMode = "unknown";
                 _guard.Ready = true;
@@ -1225,6 +1253,7 @@ namespace AppExitRouter
                 if (mihomoAlreadyAlive)
                 {
                     Logger.Info("检测到本机 Mihomo 代理已在运行 (端口 " + AppMeta.ProxyPort + ")，采用零断网无缝接管模式。");
+                    if (!TrackRunningCore()) return;
                     SyncLiveSelectionsBeforeMigration();
                 }
 
@@ -1260,6 +1289,7 @@ namespace AppExitRouter
                 if (!string.IsNullOrEmpty(_routerCfg.source_type))
                 {
                     string error = ChangeConfig(() => "", true);
+                    _retryStartup = error.Length != 0 && !mihomoAlreadyAlive;
                     if (error.Length != 0) Logger.Info(error);
                 }
             }
@@ -1537,7 +1567,7 @@ namespace AppExitRouter
             string activePath = "";
             lock (_cfgLock)
             {
-                if ((_routerCfg.active_source_id ?? "").Equals(subId, StringComparison.OrdinalIgnoreCase))
+                if (InUseByChannel(_routerCfg,subId,matchedDto == null ? null : matchedDto.path))
                     return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
                 activePath = _routerCfg.source_path ?? "";
                 var bound = CollectBoundExits(_routerCfg);
@@ -1605,7 +1635,7 @@ namespace AppExitRouter
             {
                 string activeId = _routerCfg.active_source_id ?? "";
                 activePath = _routerCfg.source_path ?? "";
-                if (activeId.Equals(sourceId, StringComparison.OrdinalIgnoreCase) ||
+                if (InUseByChannel(_routerCfg,sourceId,matchedDto == null ? null : matchedDto.path) ||
                     (string.IsNullOrEmpty(activeId) && !string.IsNullOrEmpty(activePath) && sourceId.Equals("file:" + activePath, StringComparison.OrdinalIgnoreCase)))
                     return "不能删除当前正在使用中的订阅，请先切换到其他订阅";
                 var bound = CollectBoundExits(_routerCfg);
@@ -1633,6 +1663,7 @@ namespace AppExitRouter
             {
                 var next = Copy(_routerCfg);
                 if (next.hidden_sources == null) next.hidden_sources = new List<string>();
+                if (InUseByChannel(_routerCfg,sourceId,matchedDto == null ? null : matchedDto.path)) return "此订阅已在使用，不能移除";
                 if (deletedOnDisk)
                 {
                     next.hidden_sources.RemoveAll(x => x.Equals(sourceId, StringComparison.OrdinalIgnoreCase));
@@ -1676,10 +1707,10 @@ namespace AppExitRouter
             lock (_cfgLock)
             {
                 string activeCh = _routerCfg.active_channel ?? "";
-                string activeSrc = _routerCfg.active_source_id ?? "";
                 activePath = _routerCfg.source_path ?? "";
                 if (activeCh.Equals(channelId, StringComparison.OrdinalIgnoreCase) ||
-                    (ch != null && ch.sources.Any(s => s.id.Equals(activeSrc, StringComparison.OrdinalIgnoreCase))))
+                    String.Equals(_routerCfg.secondary_channel,channelId,StringComparison.OrdinalIgnoreCase) ||
+                    (ch != null && ch.sources.Any(s => InUseByChannel(_routerCfg,s.id,s.path))))
                     return "不能删除当前正在使用中的 VPN 通道，请先切换到其他可用通道";
 
                 var bound = CollectBoundExits(_routerCfg);
@@ -1791,11 +1822,10 @@ namespace AppExitRouter
             lock (_cfgLock)
             {
                 var bound = CollectBoundExits(_routerCfg);
-                string activeId = _routerCfg.active_source_id ?? "";
                 activePath = _routerCfg.source_path ?? "";
                 foreach (var t in targets)
                 {
-                    if (t.id.Equals(activeId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (InUseByChannel(_routerCfg,t.id,t.path)) continue;
                     if (t.exits != null && t.exits.Any(e => bound.Contains(e.id))) continue;
                     var saved = _routerCfg.saved_sources.FirstOrDefault(x => x.id.Equals(t.id, StringComparison.OrdinalIgnoreCase));
                     if (saved != null)
@@ -1837,13 +1867,12 @@ namespace AppExitRouter
             lock (_cfgLock)
             {
                 var bound = CollectBoundExits(_routerCfg);
-                string activeId = _routerCfg.active_source_id ?? "";
                 var next = Copy(_routerCfg);
                 if (next.hidden_sources == null) next.hidden_sources = new List<string>();
 
                 foreach (var t in targets)
                 {
-                    if (t.id.Equals(activeId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (InUseByChannel(_routerCfg,t.id,t.path)) continue;
                     if (t.exits != null && t.exits.Any(e => bound.Contains(e.id))) continue;
 
                     var saved = next.saved_sources.FirstOrDefault(x => x.id.Equals(t.id, StringComparison.OrdinalIgnoreCase));
@@ -2030,12 +2059,15 @@ namespace AppExitRouter
         // Single writer. Build in memory before touching the running core or persisted rules.
         private string ChangeConfig(Func<string> edit, bool startup)
         {
+            ResetLineMaintenance();
             lock (_cfgLock)
             {
                 var previous = Copy(_routerCfg);
                 var probe = GetProbeSnapshot();
                 var nodeMap = _nodeMap;
+                var browserOnlyNodes = _browserOnlyNodes;
                 var fallback = _groupFallbackMap;
+                var pools = _groupPools;
                 var ready = _guard.Ready;
                 string previousDefault = _independent;
                 bool success = false, savedYaml = false, applied = false, cold = false;
@@ -2044,6 +2076,7 @@ namespace AppExitRouter
                 {
                     string err = edit();
                     if (!string.IsNullOrEmpty(err)) return err;
+                    if (MaintenanceSourceChanged(previous, _routerCfg)) _routerCfg.maintenance_general_node = "";
                     if (!startup && NeedsBerry() && !previous.route_lines.Any(l=>l.exit_id==Berry) && !previous.app_rules.Any(a=>a.target==Berry))
                     {
                         string test = CheckBerry();
@@ -2078,7 +2111,7 @@ namespace AppExitRouter
                     if (!NeedsBerry()) StopBerry();
                     _revision++;
                     _guard.Ready = true;
-                    _guard.EnforceSystemProxy(true, "");
+                    _guard.EnforceSystemProxy(true, cold ? "" : "配置复核");
                     ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
                     return "";
                 }
@@ -2095,7 +2128,9 @@ namespace AppExitRouter
                         _independent = previousDefault;
                         if (!NeedsBerry()) StopBerry();
                         _nodeMap = nodeMap;
+                        _browserOnlyNodes = browserOnlyNodes;
                         _groupFallbackMap = fallback;
+                        _groupPools = pools;
                         lock (_probeLock)
                         {
                             if (!startup || string.IsNullOrEmpty(_probe.source_warning)) _probe = probe;
@@ -2256,8 +2291,10 @@ namespace AppExitRouter
                 var byCountry = new Dictionary<string, List<ParsedNode>>(StringComparer.OrdinalIgnoreCase);
                 var newNodeMap = new Dictionary<string, ParsedNode>(StringComparer.Ordinal);
                 var newBrowserOnly = new HashSet<string>(StringComparer.Ordinal);
+                var primaryOrigin = RouteNodeOrigin.ForConfig(_routerCfg, false);
                 foreach (var n in nodes)
                 {
+                    n.MaintenanceOrigin = primaryOrigin;
                     newNodeMap[n.Name] = n;
                     List<ParsedNode> bucket;
                     if (!byCountry.TryGetValue(n.CountryCode, out bucket))
@@ -2301,6 +2338,7 @@ namespace AppExitRouter
                     }
                     else
                     {
+                        var secondaryOrigin = RouteNodeOrigin.ForConfig(_routerCfg, true);
                         foreach (var sn in secParsed.Nodes)
                         {
                             string baseName = secIsBlueberry ? ("蓝莓 · " + sn.Name) : ("[通道2] " + sn.Name);
@@ -2314,7 +2352,9 @@ namespace AppExitRouter
                                 CountryCode = sn.CountryCode,
                                 CountryName = sn.CountryName,
                                 Tier = sn.Tier,
-                                AiRisk = sn.AiRisk
+                                AiRisk = sn.AiRisk,
+                                MaintenanceCountry = sn.MaintenanceCountry,
+                                MaintenanceOrigin = secondaryOrigin
                             };
                             secondaryNodes.Add(copyNode);
                             newNodeMap[uniq] = copyNode;
@@ -2487,6 +2527,11 @@ namespace AppExitRouter
                 {
                     generalPool = cleanAll.Select(n => n.Name).ToList();
                 }
+                string generalPinned = _routerCfg.maintenance_general_node;
+                if (!string.IsNullOrEmpty(generalPinned) && generalPool.Remove(generalPinned))
+                    generalPool.Insert(0, generalPinned);
+                else
+                    _routerCfg.maintenance_general_node = "";
 
                 var blocks = new List<string>();
                 var available = new HashSet<string>();
@@ -2496,7 +2541,7 @@ namespace AppExitRouter
 
                 var sb = new StringBuilder();
                 sb.AppendLine("# Auto-generated by IP出口稳定器 v" + AppMeta.Version + " (app-exit-router)");
-                sb.AppendLine("# STRICT COUNTRY-LOCKED FIXED-IP POLICY: Pure select groups ONLY (zero auto IP hopping)");
+                sb.AppendLine("# Country-locked fixed-IP policy: select groups; no core-driven fallback");
                 sb.AppendLine("mixed-port: " + AppMeta.ProxyPort);
                 sb.AppendLine("allow-lan: false");
                 sb.AppendLine("bind-address: \"127.0.0.1\"");
@@ -2795,6 +2840,7 @@ namespace AppExitRouter
         public bool HotReloadMihomo(string yamlText)
         {
             if (string.IsNullOrEmpty(yamlText)) return false;
+            ResetLineMaintenance();
             if (!ProxyGuard.IsPortOpen(AppMeta.MihomoApiPort, 200)) return false;
             try
             {
@@ -2814,7 +2860,7 @@ namespace AppExitRouter
             lock (_procLock)
             {
                 if (_mihomoProc != null && !_mihomoProc.HasExited) return;
-                if (ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 150)) return;
+                if (_closing || ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 150) || ProxyGuard.IsPortOpen(AppMeta.MihomoApiPort, 150)) return;
                 string exe = FindMihomoExecutable();
                 if (exe == null)
                 {
@@ -2831,6 +2877,7 @@ namespace AppExitRouter
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
+                if (_mihomoProc != null) _mihomoProc.Dispose();
                 _mihomoProc = Process.Start(psi);
                 _tunMode = "off";
                 Logger.Info("Mihomo 内核已启动 (PID=" + _mihomoProc.Id + ", 端口=" + AppMeta.ProxyPort + ")");
@@ -2841,62 +2888,25 @@ namespace AppExitRouter
         {
             lock (_procLock)
             {
-                if (_mihomoProc != null)
+                // Never enumerate or terminate unrelated VPN cores. This handle is either
+                // our own child or an authenticated, explicitly attached same-path process.
+                var owned = _mihomoProc;
+                if (owned == null) return;
+                try
                 {
-                    try
-                    {
-                        if (!_mihomoProc.HasExited)
-                        {
-                            _mihomoProc.Kill();
-                            _mihomoProc.WaitForExit(2000);
-                        }
-                    }
-                    catch { }
-                    _mihomoProc = null;
+                    if (!owned.HasExited) { owned.Kill(); owned.WaitForExit(2500); }
+                    if (owned.HasExited) { _mihomoProc = null; owned.Dispose(); }
                 }
-                else
-                {
-                    try
-                    {
-                        foreach (var p in Process.GetProcessesByName("mihomo"))
-                        {
-                            try
-                            {
-                                string path = p.MainModule != null ? p.MainModule.FileName : "";
-                                if (path.Equals(Path.Combine(AppMeta.BaseDir, "mihomo.exe"), StringComparison.OrdinalIgnoreCase))
-                                {
-                                    p.Kill();
-                                    p.WaitForExit(2000);
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-                    catch { }
-                }
+                catch (InvalidOperationException) { _mihomoProc = null; }
+                catch (System.ComponentModel.Win32Exception) { Logger.Info("本机核心尚未退出"); }
             }
         }
 
-        public void RestartMihomo()
-        {
-            if (!_guard.Ready && _tunMode != "unknown") throw new InvalidOperationException("尚无可用配置");
-            if (_tunMode != "off") SetTunMode("off");
-            StopMihomo();
-            Thread.Sleep(350);
-            StartMihomo();
-            if (WaitForPort(AppMeta.ProxyPort, 6000) && WaitForPort(AppMeta.MihomoApiPort, 2500) && ProxyGuard.OwnsCore())
-            {
-                _guard.Ready = true;
-                ApplySavedNodeSelections();
-                if (!_guard.Paused) _guard.EnforceSystemProxy(true, "");
-                ThreadPool.QueueUserWorkItem(_ => { try { RunReadOnlyProbe(); } catch { } });
-            }
-            else throw new InvalidOperationException("内核重启失败");
-        }
+        public void RestartMihomo() { RebuildOwnedCore(true); }
 
         public void Shutdown()
         {
-            _running = false;
+            StopMonitoring();
             lock (_cfgLock) { _guard.Ready = false; SetTunMode("off"); StopMihomo(); StopBerry(); }
         }
 
@@ -2942,6 +2952,11 @@ namespace AppExitRouter
             {
                 copy = new Dictionary<string, string>(_routerCfg.selected_nodes);
                 copy.TryGetValue("Browser-JP-Direct", out generalBrowserNode);
+                if (!string.IsNullOrEmpty(_routerCfg.maintenance_general_node))
+                {
+                    generalBrowserNode = _routerCfg.maintenance_general_node;
+                    copy.Remove("General-Proxy");
+                }
                 foreach (var line in _routerCfg.route_lines.Where(l => !string.IsNullOrEmpty(l.exit_id) || l.bypass_direct))
                     copy.Remove(line.id);
             }
@@ -2976,6 +2991,8 @@ namespace AppExitRouter
                 if (_routerCfg.source_type == "local_port") return "请在上游客户端选择节点";
                 if (line.country == "ANY" ? meta.AiRisk : meta.CountryCode != line.country)
                     return "仅允许切换同国家节点";
+                if (line.id.Equals(BrowserGroup, StringComparison.OrdinalIgnoreCase))
+                    _routerCfg.maintenance_general_node = "";
                 _routerCfg.selected_nodes[group] = node;
                 return "";
             }, false);
@@ -3021,6 +3038,9 @@ namespace AppExitRouter
                 if (line == null) return "未找到指定的专线: " + targetId;
 
                 countryChanged = !string.Equals(line.country, cleanCountry, StringComparison.OrdinalIgnoreCase);
+                if (line.id.Equals(BrowserGroup, StringComparison.OrdinalIgnoreCase) &&
+                    (countryChanged || !string.IsNullOrWhiteSpace(selectedNode)))
+                    _routerCfg.maintenance_general_node = "";
                 if (!string.IsNullOrWhiteSpace(name)) line.name = name.Trim();
                 if (description != null) line.description = description.Trim();
                 line.country = cleanCountry;
@@ -3704,7 +3724,7 @@ namespace AppExitRouter
             return outList;
         }
 
-        private void ReadGroupInfo(string group, out string now, out List<string> opts)
+        private void ReadGroupInfo(string group, out string now, out List<string> opts, bool requireSelector = false)
         {
             now = "未连接";
             opts = new List<string>();
@@ -3712,7 +3732,7 @@ namespace AppExitRouter
             {
                 string raw = MihomoApi("/proxies/" + Uri.EscapeDataString(group), "GET", null, 2500);
                 var obj = Json.DeserializeObject(raw) as Dictionary<string, object>;
-                if (obj == null) return;
+                if (obj == null || (requireSelector && ReadText(obj, "type") != "Selector")) return;
                 if (obj.ContainsKey("now")) now = Convert.ToString(obj["now"]);
                 if (obj.ContainsKey("all") && obj["all"] is object[])
                 {
@@ -4063,6 +4083,7 @@ namespace AppExitRouter
 
         public string SetProxyEnabled(bool enable)
         {
+            ResetLineMaintenance();
             lock (_cfgLock)
             {
                 if (!enable)
@@ -4151,7 +4172,7 @@ namespace AppExitRouter
                 try
                 {
                     try { MonitorTun(); } catch { }
-                    if (!_guard.Ready && !_guard.Paused)
+                    if (!_guard.Ready && !_guard.Paused && !_repairPending)
                     {
                         lock (_cfgLock)
                         {
@@ -4165,39 +4186,10 @@ namespace AppExitRouter
                         lock (_cfgLock)
                             if (_running && NeedsBerry() && (_berry==null || _berry.HasExited)) StartBerry();
                     }
-                    bool hasValidNodes;
-                    lock (_probeLock)
-                    {
-                        hasValidNodes = (_probe.all_nodes != null && _probe.all_nodes.Count > 0);
-                    }
-                    // Only enforce/restart Mihomo when current subscription actually has valid nodes!
-                    if (_guard.Ready && !_guard.Paused && hasValidNodes && File.Exists(AppMeta.ConfigPath))
-                    {
-                        if (!ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
-                        {
-                            Thread.Sleep(1000);
-                            lock (_cfgLock)
-                            {
-                                if (!_running || !_guard.Ready || _guard.Paused || ProxyGuard.IsPortOpen(AppMeta.ProxyPort, 500))
-                                    continue;
-                                Logger.Info("检测到 7891 端口离线，自动重启 Mihomo（保持固定节点不变）...");
-                                StartMihomo();
-                                if (WaitForPort(AppMeta.ProxyPort, 5000))
-                                {
-                                    Interlocked.Increment(ref _mihomoRestarts);
-                                    ApplySavedNodeSelections();
-                                    _guard.EnforceSystemProxy(true, "自愈守卫");
-                                }
-                            }
-                        }
-                        else
-                        {
-                            _guard.EnforceSystemProxy(true, "定期校验");
-                        }
-                    }
+                    WatchRecovery();
                 }
-                catch { }
-                Thread.Sleep(2500);
+                catch (Exception ex) { _guardProblem = "守护检查未完成：" + ex.GetType().Name; }
+                Thread.Sleep(2000);
             }
         }
 

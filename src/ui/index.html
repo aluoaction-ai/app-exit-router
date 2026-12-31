@@ -186,6 +186,10 @@
   #statusDot.err + #statusText { color: var(--red-text); }
 
   .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  @media (max-width: 380px) {
+    .toolbar-actions { gap: 6px; }
+    .toolbar-actions > .btn:not(.btn-icon) { padding-inline: 9px; }
+  }
 
   /* Two-State Light/Dark Pill */
   .theme-pill {
@@ -302,11 +306,38 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     font-variant-numeric: tabular-nums;
   }
+  @media (max-width: 380px) {
+    .metric { padding-inline: 11px; }
+    #kpiPort { font-size: 13px; }
+  }
   .signal-ok { color: var(--green-text) !important; font-weight: 600; }
   .signal-bad { color: var(--red-text) !important; font-weight: 600; }
   .signal-warn { color: var(--orange-text) !important; font-weight: 600; }
   .speed-down { color: var(--green-text); }
   .speed-up { color: var(--blue-text); margin-left: 8px; }
+
+  .guard-ribbon {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+    align-items: center; gap: 8px 16px; padding: 9px 14px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow-card);
+  }
+  .guard-ribbon[hidden] { display: none; }
+  .guard-stat { min-width: 0; font-size: 11.4px; color: var(--text-3); }
+  .guard-stat strong {
+    display: block; color: var(--text); font-size: 12.8px; line-height: 1.4;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  }
+  .guard-trial {
+    grid-column: 1 / -1; padding: 6px 9px; border-radius: 7px;
+    color: var(--orange-text); background: var(--orange-tint); border: 1px solid var(--orange-border);
+  }
+  .guard-trial strong { font-size: 12px; }
+  .guard-trial span { display: inline-block; overflow-wrap: anywhere; }
+  @media (max-width: 530px) {
+    .guard-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .guard-ribbon > button { grid-column: 1 / -1; }
+  }
 
   /* Cascading Section Headers */
   .sec-head {
@@ -470,6 +501,20 @@
   }
   .inline-probe-btn:hover { background: var(--blue-tint); }
   .inline-probe-btn:disabled { opacity: 0.5; cursor: wait; }
+  .guard-line {
+    margin-top: auto; padding-top: 8px; border-top: 1px solid var(--divider);
+    display: grid; gap: 4px; font-size: 11.5px; color: var(--text-3);
+  }
+  .guard-check {
+    display: flex; align-items: flex-start; gap: 7px; min-width: 0;
+    font-weight: 620; color: var(--text);
+  }
+  .guard-check input {
+    margin-top: 2px; width: 14px; height: 14px; flex: 0 0 auto;
+    accent-color: var(--blue);
+  }
+  .guard-check:has(input:disabled) { color: var(--text-3); }
+  .guard-line progress { width: 100%; height: 5px; accent-color: var(--orange); }
 
   /* Native-styled Select & Input */
   select.mac-select, input.mac-input {
@@ -610,6 +655,35 @@
     padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--divider);
   }
   .modal-head h2 { font-size: 15.2px; font-weight: 680; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; }
+
+  .remove-dialog { max-width: min(470px, 92vw); overflow-wrap: anywhere; }
+  .remove-dialog, .guard-dialog { margin: auto; color: var(--text); transform: none; }
+  .remove-dialog::backdrop, .guard-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(8px); }
+  .guard-details {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 174px), 1fr));
+    gap: 8px 12px; padding: 10px 12px; background: var(--surface-subtle);
+    border: 1px solid var(--divider); border-radius: 9px; font-size: 12px; overflow-wrap: anywhere;
+  }
+  .guard-details dt { color: var(--text-3); font-size: 11.4px; }
+  .guard-details dd { user-select: text; }
+  .guard-details .guard-wide { grid-column: 1 / -1; }
+  .guard-settings {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 162px), 1fr));
+    gap: 9px 12px; margin: 13px 0; padding: 0; border: 0; min-width: 0;
+  }
+  .guard-settings legend { margin-bottom: 7px; font-size: 12.4px; font-weight: 680; }
+  .guard-settings .guard-check { font-size: 12px; }
+  .guard-actions {
+    display: flex; flex-wrap: wrap; gap: 7px; padding-top: 11px;
+    border-top: 1px solid var(--divider);
+  }
+  .guard-feedback { margin-top: 8px; overflow-wrap: anywhere; user-select: text; }
+  @media (max-width: 380px) {
+    .guard-dialog { padding: 13px 15px; }
+    .guard-dialog .modal-head { padding-bottom: 7px; margin-bottom: 9px; }
+    .guard-settings { gap: 7px; margin-block: 10px; }
+  }
+  .mac-switch input:disabled + .mac-slider { opacity: 0.5; cursor: not-allowed; }
 
   .modal-sheet.wide { width: 860px; max-width: 94vw; padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: 86vh; }
   .modal-sheet.wide .modal-head { padding: 14px 20px 12px; margin-bottom: 0; }
@@ -766,7 +840,7 @@
       <div>
         <div class="brand-title">
           <span>IP出口稳定器</span>
-          <span class="ver-pill" id="verTag">v1.9.0</span>
+          <span class="ver-pill" id="verTag">…</span>
         </div>
         <div class="brand-status">
           <span class="status-dot" id="statusDot"></span>
@@ -775,7 +849,7 @@
       </div>
     </div>
     <div class="toolbar-actions">
-      <button class="btn" id="btnProbe" onclick="probeNow()" title="只读测速，绝不切换 IP">
+      <button class="btn" id="btnProbe" onclick="probeNow()" title="检测当前出口的连通性">
         <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         <span>检测连通</span>
       </button>
@@ -784,7 +858,7 @@
         <span>检查更新</span>
         <span class="upd-badge" id="updDot"></span>
       </button>
-      <button class="btn btn-warn" id="btnToggle" onclick="toggleProxy()" title="手动开启或关闭稳定器系统代理（无需第三方客户端）">关闭代理</button>
+      <button class="btn btn-warn" id="btnToggle" onclick="toggleProxy()" title="手动开启或关闭稳定器系统代理（无需第三方客户端）" disabled>关闭代理</button>
       <div class="theme-pill" role="group" aria-label="亮暗主题切换">
         <button class="theme-opt active" id="topThemeLight" onclick="setTheme('light',true)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -813,7 +887,7 @@
     <div class="metric clickable" onclick="openSourceModal()" title="点击打开多 VPN 通道与订阅管理">
       <div class="metric-k"><span class="metric-dot blue"></span>当前 VPN 通道与订阅</div>
       <div class="metric-v accent" id="kpiSource">自动扫描中...</div>
-      <div class="metric-sub" id="kpiCountryCount">内置 Mihomo 独立运行 · 绝不自动跳 IP</div>
+      <div class="metric-sub" id="kpiCountryCount">内置 Mihomo 独立运行</div>
     </div>
     <div class="metric">
       <div class="metric-k"><span class="metric-dot purple"></span>实时代理速率 · 下行 / 上行</div>
@@ -825,6 +899,18 @@
       <div class="metric-v" id="kpiConns">0 条</div>
       <div class="metric-sub" id="kpiUptime">运行 0 分钟</div>
     </div>
+  </section>
+
+  <section class="guard-ribbon" id="guardRibbon" aria-label="守护状态" hidden>
+    <div class="guard-trial" id="guardTrial" hidden>
+      <strong>实网试用 · 独立端口，不接管系统代理</strong>
+      <span id="guardTrialAddr"></span>
+    </div>
+    <div class="guard-stat">防抢占<strong id="guardLock">—</strong></div>
+    <div class="guard-stat">内核健康<strong id="guardCore">—</strong></div>
+    <div class="guard-stat">抢回 / 重建<strong id="guardCounts">—</strong></div>
+    <div class="guard-stat">30 分钟自动清理<strong id="guardClear">—</strong></div>
+    <button class="btn btn-tinted btn-sm" id="guardOpen" type="button" onclick="openGuardDialog()">网络修复</button>
   </section>
 
   <!-- LEVEL 01: Determine VPN Channel & Subscription -->
@@ -876,7 +962,7 @@
       <span id="healthAlertText"></span>
       <div style="display:flex;gap:7px;flex-shrink:0">
         <button class="btn btn-primary btn-sm" id="btnRepairAlert" onclick="repairBlockedRules()" style="display:none">一键修复分流规则</button>
-        <button class="btn btn-tinted btn-sm" id="btnProbeOptsAlert" onclick="probeLineOptions('', '', this)" style="display:none" title="只读测速同国家全部候选节点，绝不自动切换 IP">测同国可用节点</button>
+        <button class="btn btn-tinted btn-sm" id="btnProbeOptsAlert" onclick="probeLineOptions('', '', this)" style="display:none" title="检测当前订阅的同国候选节点">测同国可用节点</button>
         <button class="btn btn-sm" id="btnOpenSourceAlert" onclick="openSourceModal()">切换可用订阅</button>
       </div>
     </div>
@@ -892,7 +978,7 @@
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="sec-hint">可修改锁定国家、切换同国线路、清卡顿，或单独断开某个套组代理直连本机原网络</span>
-        <button class="btn btn-sm" id="btnProbeAllOpts" onclick="probeLineOptions('', '', this)" title="只读并发测速所有套组的同国候选节点，在下拉框标出延迟与超时状态（绝不自动跳 IP）">
+        <button class="btn btn-sm" id="btnProbeAllOpts" onclick="probeLineOptions('', '', this)" title="并发检测各套组的同国候选节点，在下拉框标出延迟与超时状态">
           <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           <span>测同国节点</span>
         </button>
@@ -1122,8 +1208,7 @@
 </div>
 
 <!-- Confirm Remove Channel / Subscription Sheet (with optional VPN disk file cleanup) -->
-<div class="modal-backdrop" id="removeSourceModal" style="z-index:60" onclick="if(event.target===this)closeModal('removeSourceModal')">
-  <div class="modal-sheet" style="max-width:470px">
+<dialog id="removeSourceModal" class="modal-sheet remove-dialog" aria-labelledby="rmModalTitle" aria-describedby="rmModalDesc">
     <div class="modal-head">
       <h2>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--red-text)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
@@ -1143,11 +1228,10 @@
       <div class="disk-del-paths" id="rmDiskPaths"></div>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
-      <button class="btn btn-sm" onclick="closeModal('removeSourceModal')">取消</button>
+      <button class="btn btn-sm" type="button" id="rmCancelBtn" autofocus onclick="closeModal('removeSourceModal')">取消</button>
       <button class="btn btn-primary btn-sm" id="rmConfirmBtn" onclick="confirmRemoveAction()">确认移除</button>
     </div>
-  </div>
-</div>
+</dialog>
 
 <!-- GitHub Auto-Update Sheet -->
 <div class="modal-backdrop" id="updateModal" onclick="if(event.target===this)closeModal('updateModal')">
@@ -1254,11 +1338,43 @@
       <button class="btn btn-sm" id="btnCodexRepair" onclick="repairCodexApp()">检测并修复</button>
     </div>
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--divider);display:flex;justify-content:space-between;align-items:center;gap:10px">
-      <button class="btn btn-sm" onclick="restartCore()" title="仅在代理内核异常时使用；会短暂重连代理">重启内置代理内核</button>
+      <button class="btn btn-sm" id="btnSettingsRestart" onclick="restartCore()" title="仅在代理内核异常时使用；会短暂重连代理">重启内置代理内核</button>
       <span class="sec-hint" id="repoFooter">GitHub: aluoaction-ai/app-exit-router</span>
     </div>
   </div>
 </div>
+
+<dialog class="modal-sheet guard-dialog" id="guardDialog" aria-labelledby="guardDialogTitle">
+  <div class="modal-head">
+    <h2 id="guardDialogTitle">网络修复</h2>
+    <button class="btn btn-ghost btn-icon" type="button" aria-label="关闭网络修复" onclick="this.closest('dialog').close()" autofocus>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+  <dl class="guard-details">
+    <div><dt>守护状态</dt><dd id="guardPhase">—</dd></div>
+    <div><dt>代理 / API 端口</dt><dd id="guardPorts">—</dd></div>
+    <div class="guard-wide"><dt>最近故障原因</dt><dd id="guardProblem">—</dd></div>
+    <div class="guard-wide" id="guardSwitchInfo" hidden><dt>最近自动换线</dt><dd id="guardLastSwitch"></dd></div>
+    <div class="guard-wide"><dt>空闲连接清理</dt><dd id="guardCleared">—</dd></div>
+  </dl>
+  <fieldset class="guard-settings" id="guardSettings">
+    <legend>自动守护</legend>
+    <label class="guard-check"><input type="checkbox" data-guard-key="enabled">防抢占</label>
+    <label class="guard-check"><input type="checkbox" data-guard-key="core_restart">内核自动恢复</label>
+    <label class="guard-check"><input type="checkbox" data-guard-key="check_hang">检测内核假死</label>
+    <label class="guard-check"><input type="checkbox" data-guard-key="auto_clear_stalls">每 30 分钟清理空闲连接</label>
+    <label class="guard-check"><input type="checkbox" data-guard-key="notify">显示恢复通知</label>
+  </fieldset>
+  <div class="guard-actions" id="guardActions">
+    <button class="btn btn-primary btn-sm" type="button" data-guard-action="check">检测</button>
+    <button class="btn btn-sm" type="button" data-guard-action="reclaim">恢复系统代理</button>
+    <button class="btn btn-sm" type="button" data-guard-action="restart">重启内核</button>
+    <button class="btn btn-sm" type="button" data-guard-action="clear">立即清理空闲</button>
+    <button class="btn btn-sm" type="button" data-guard-action="probe">重新检测出口</button>
+  </div>
+  <div class="sec-hint guard-feedback" id="guardFeedback" role="status"></div>
+</dialog>
 
 <div class="toast" id="toast"></div>
 
@@ -1282,6 +1398,11 @@ let modalShowAddForm = false;
 let quickSelectedChannelId = '';
 let quickSelectedChannel2Id = '';
 let toastTimer = null;
+let guardOnline = false;
+let guardAction = '';
+const guardSettingsPending = new Set();
+let proxyToggleBusy = false;
+let codexRepairBusy = false;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1296,14 +1417,34 @@ function showToast(msg) {
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
 }
-function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function closeModal(id) {
+  const modal = document.getElementById(id);
+  if (modal instanceof HTMLDialogElement) { modal.close(); return; }
+  modal.classList.remove('open');
+}
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    if (document.getElementById('guardDialog').open) return;
     const rm = document.getElementById('removeSourceModal');
-    if (rm && rm.classList.contains('open')) { closeModal('removeSourceModal'); return; }
+    if (rm.open) return; // Native Esc closes only the top dialog and restores focus.
     ['sourceModal', 'updateModal', 'settingsModal', 'addLineModal'].forEach(closeModal);
     if (editingRuleProc !== null) cancelEditRule();
+  }
+});
+
+document.getElementById('guardSettings').addEventListener('change', event => {
+  const input = event.target;
+  if (input.dataset.guardKey) saveGuardSetting(input.dataset.guardKey, input.checked);
+});
+document.getElementById('guardActions').addEventListener('click', event => {
+  const button = event.target.closest('[data-guard-action]');
+  if (button) runGuardAction(button.dataset.guardAction);
+});
+document.getElementById('routesGrid').addEventListener('change', event => {
+  const input = event.target;
+  if (input.classList.contains('guard-line-option')) {
+    saveGuardSetting('timeout_switch', input.checked, input.closest('.guard-line').dataset.group);
   }
 });
 
@@ -1534,7 +1675,8 @@ function renderRouteCards() {
   const activeEl = document.activeElement;
   if (activeEl && activeEl.classList && (activeEl.classList.contains('card-node-sel') || activeEl.classList.contains('card-country-sel'))) return;
 
-  const sig = JSON.stringify([local, latestStatus.paused, latestStatus.active_source_id, latestStatus.line_exits, latestStatus.countries, lines]);
+  const guard = latestStatus.guard;
+  const sig = JSON.stringify([local, latestStatus.paused, latestStatus.active_source_id, latestStatus.line_exits, latestStatus.countries, lines, !!guard]);
   if (lastSig['routeCards'] === sig) return;
   lastSig['routeCards'] = sig;
 
@@ -1548,7 +1690,7 @@ function renderRouteCards() {
       else { badgeCls = 'latency-pill'; cardState = ''; }
       badgeText = l.ms ? (l.ms + ' ms') : '连通';
     } else if (l.ok === false) {
-      badgeCls = 'latency-pill bad'; badgeText = '超时·未换IP'; cardState = 'state-bad';
+      badgeCls = 'latency-pill bad'; badgeText = '检测超时'; cardState = 'state-bad';
     }
     const blocked = !bypassed && l.node === 'REJECT';
     if (blocked) { badgeCls = 'latency-pill bad'; badgeText = '已阻止'; cardState = 'state-bad'; }
@@ -1602,7 +1744,7 @@ function renderRouteCards() {
     }
 
     const probeMiniBtn = (!local && !bypassed && !fixed && count > 1)
-      ? `<button class="inline-probe-btn" title="只读测速本组同国节点延迟（绝不自动跳 IP）" onclick="probeLineOptions(${jsArg(l.id)}, ${jsArg(l.name)}, this)">测同国</button>`
+      ? `<button class="inline-probe-btn" title="检测本组同国节点延迟" onclick="probeLineOptions(${jsArg(l.id)}, ${jsArg(l.name)}, this)">测同国</button>`
       : '';
 
     return `
@@ -1642,7 +1784,7 @@ function renderRouteCards() {
 
         <div class="inline-field">
           <div class="inline-field-label">
-            <span>同国固定节点（绝不自动跳 IP）</span>
+            <span>同国固定节点</span>
             <span style="display:inline-flex;align-items:center;gap:5px">${probeMiniBtn}${tierBadge}</span>
           </div>
           <div class="rc-controls">
@@ -1652,13 +1794,21 @@ function renderRouteCards() {
                 : local ? '<option selected>' + esc(latestStatus.independent_node || latestStatus.source_label || '本地上游') + '</option>'
                 : nodeOptsHtml}
             </select>
-            <button class="btn" ${bypassed ? 'disabled title="当前已断开此组代理（直连本机网络）"' : 'title="仅清理此线路卡顿旧连接，绝不改变固定 IP"'} onclick="resetConn(${jsArg(l.id)}, ${jsArg(l.name)})">
+            <button class="btn" ${bypassed ? 'disabled title="当前已断开此组代理（直连本机网络）"' : 'title="清理此线路卡顿旧连接"'} onclick="resetConn(${jsArg(l.id)}, ${jsArg(l.name)})">
               <svg viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               <span>清卡顿</span>
             </button>
           </div>
         </div>
         ${suggestBarHtml}
+        ${guard ? `<div class="guard-line" data-group="${esc(l.id)}">
+          <label class="guard-check">
+            <input type="checkbox" class="guard-line-option" aria-describedby="guard-line-${esc(l.id)}" disabled>
+            <span>超时 3 分钟后自动换线</span>
+          </label>
+          <div id="guard-line-${esc(l.id)}" class="guard-line-note"></div>
+          <progress max="180" value="0" aria-label="连续超时进度" hidden></progress>
+        </div>` : ''}
       </article>`;
   }).join('');
 }
@@ -2011,7 +2161,169 @@ function syncComposerTargets() {
   sel.innerHTML = buildTargetOptionsHtml(prev || 'GPT-Direct');
 }
 
-/* Main Polling Refresh */
+/* Guard status and network repair */
+function isGuardTrial() {
+  return !!latestStatus?.guard?.trial;
+}
+
+function guardClock(seconds) {
+  const whole = Math.max(0, Math.ceil(seconds));
+  return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+}
+
+function guardLineUnavailable(status, line, eligible) {
+  if (line.bypass_direct || line.node === 'DIRECT') return '当前线路已直连';
+  if (status.line_exits?.[line.id]) return '当前线路使用独立覆盖出口';
+  if (status.source_type === 'local_port') return '本地上游客户端决定出口';
+  if (!line.country || line.country === 'ANY') return '请先锁定出口国家';
+  if (line.node === 'REJECT') return '请先手动选择可用节点';
+  if (status.paused) return '当前代理已暂停';
+  return eligible === false ? '缺少同订阅、同国家的候选节点' : '正在核对同订阅、同国家的候选节点';
+}
+
+function renderGuardLines(g) {
+  const lines = new Map((latestStatus.route_lines || []).map(line => [line.id, line]));
+  document.querySelectorAll('.guard-line').forEach(row => {
+    const id = row.dataset.group;
+    const line = lines.get(id);
+    const input = row.querySelector('input');
+    const note = row.querySelector('.guard-line-note');
+    const progress = row.querySelector('progress');
+    const configured = !!g?.timeout_switch?.[id];
+    const eligible = g?.eligible?.[id];
+    const switching = g?.switching === id;
+    const waiting = guardSettingsPending.has('timeout_switch:' + id);
+    const elapsed = Math.min(180, Math.max(0, g?.timeouts?.[id] || 0));
+    if (!waiting) input.checked = configured;
+    input.disabled = !guardOnline || !line || waiting || switching || !!guardAction || (!eligible && !configured);
+    note.textContent = !guardOnline ? '服务连接中断' :
+      waiting ? '正在保存…' :
+      switching ? '正在复测原节点和同订阅、同国家候选…' :
+      !eligible && line ? guardLineUnavailable(latestStatus, line, eligible) :
+      configured && elapsed > 0 ? ('连续超时 ' + guardClock(elapsed) + ' / 3:00 · 仅同订阅、同国家') :
+      configured ? '已启用 · 同订阅同国家，换前双重验证出口' :
+      '默认关闭 · 仅在同订阅、同国家切换';
+    progress.hidden = !guardOnline || !eligible || !configured || elapsed === 0 || switching;
+    progress.value = elapsed;
+  });
+}
+
+function guardActionAllowed(action, g) {
+  if (!guardOnline || !g || guardAction) return false;
+  if (action !== 'check' && latestStatus.paused) return false;
+  if (action === 'reclaim') return !g.trial && g.can_repair;
+  if (action === 'clear' || action === 'probe') return g.core_ok;
+  return action === 'check' || action === 'restart';
+}
+
+function renderGuard(g) {
+  const ribbon = document.getElementById('guardRibbon');
+  const dialog = document.getElementById('guardDialog');
+  ribbon.hidden = !g;
+  if (!g) {
+    if (dialog.open) dialog.close();
+    return;
+  }
+  const paused = !!latestStatus.paused;
+  const addr = '127.0.0.1:' + g.proxy_port;
+  const lock = document.getElementById('guardLock');
+  const core = document.getElementById('guardCore');
+  document.getElementById('guardTrial').hidden = !g.trial;
+  if (g.trial) document.getElementById('guardTrialAddr').textContent = '在应用代理设置中填写 HTTP 或 SOCKS5 ' + addr;
+  lock.textContent = !guardOnline ? '服务离线' : g.trial ? '试用停用' :
+    paused ? '已暂停' : !g.enabled ? '已关闭' : g.proxy_ok ? '守护中' : '未接管';
+  lock.className = !guardOnline || (!g.trial && !paused && g.enabled && !g.proxy_ok) ? 'signal-warn' :
+    !g.trial && !paused && g.enabled ? 'signal-ok' : '';
+  core.textContent = !guardOnline ? '服务离线' : paused ? '已暂停' : g.core_ok ? '正常' : '未就绪';
+  core.className = guardOnline && !paused ? (g.core_ok ? 'signal-ok' : 'signal-bad') : '';
+  document.getElementById('guardCounts').textContent = (g.restores || 0) + ' / ' + (g.restarts || 0) + ' 次';
+  document.getElementById('guardClear').textContent = !guardOnline ? '—' : paused ? '已暂停' :
+    !g.auto_clear_stalls ? '已关闭' : (g.next_clear > 0 ? guardClock(g.next_clear) : '待清理');
+  document.getElementById('guardPhase').textContent = guardOnline ? (g.phase || '—') : '本地守护服务连接中断';
+  document.getElementById('guardPorts').textContent = addr + ' / ' + g.api_port;
+  document.getElementById('guardProblem').textContent = g.last_problem || '暂无故障记录';
+  document.getElementById('guardSwitchInfo').hidden = !g.last_switch;
+  document.getElementById('guardLastSwitch').textContent = g.last_switch || '';
+  document.getElementById('guardCleared').textContent = '已清理 ' + (g.clear_runs || 0) + ' 次 · 最近关闭 ' + (g.clear_count || 0) + ' 条连接';
+  dialog.querySelectorAll('[data-guard-key]').forEach(input => {
+    const key = input.dataset.guardKey;
+    const pending = guardSettingsPending.has(key + ':');
+    const unavailable = g.trial && key === 'enabled';
+    if (!pending) input.checked = !unavailable && !!g[key];
+    input.disabled = !guardOnline || pending || !!guardAction || unavailable;
+    input.parentElement.title = unavailable ? '试用版仅使用独立端口' : '';
+  });
+  dialog.querySelectorAll('[data-guard-action]').forEach(button => {
+    const action = button.dataset.guardAction;
+    button.disabled = !guardActionAllowed(action, g);
+    if (action === 'restart') button.textContent = g.trial ? '重启试用内核' : '重启内核';
+    if (action === 'reclaim') button.title = g.trial ? '试用版仅使用独立端口' :
+      g.can_repair ? '' : '代理已暂停或内核尚未就绪';
+  });
+}
+
+function openGuardDialog() {
+  if (!latestStatus?.guard) return;
+  const dialog = document.getElementById('guardDialog');
+  if (!dialog.open) dialog.showModal();
+}
+
+function showGuardFeedback(message, failed = false) {
+  const feedback = document.getElementById('guardFeedback');
+  feedback.textContent = message;
+  feedback.className = 'sec-hint guard-feedback' + (failed ? ' signal-bad' : '');
+  if (!document.getElementById('guardDialog').open) showToast(message);
+}
+
+async function saveGuardSetting(key, value, group = '') {
+  const g = latestStatus?.guard;
+  const pendingKey = key + ':' + group;
+  if (!g || !guardOnline || guardAction || guardSettingsPending.has(pendingKey) ||
+      (g.trial && key === 'enabled') || (group && value && !g.eligible?.[group])) {
+    if (g) { renderGuard(g); renderGuardLines(g); }
+    return;
+  }
+  guardSettingsPending.add(pendingKey);
+  renderGuard(g);
+  renderGuardLines(g);
+  const params = new URLSearchParams({ key, value: value ? '1' : '0' });
+  if (group) params.set('group', group);
+  try {
+    const r = await request('/api/guard/settings?' + params);
+    const result = await r.json();
+    showGuardFeedback(result.ok ? (result.message || '守护设置已保存') : (result.error || '保存设置失败'), !result.ok);
+  } catch {
+    showGuardFeedback('保存失败，请检查本地守护服务', true);
+  } finally {
+    guardSettingsPending.delete(pendingKey);
+    await refresh();
+  }
+}
+
+async function runGuardAction(action) {
+  const g = latestStatus?.guard;
+  if (!guardActionAllowed(action, g)) return;
+  if (action === 'restart' && !confirm(g.trial
+    ? '重启试用内核会短暂断开独立端口上的连接。继续重启？'
+    : '重启内核会短暂断开经由稳定器的代理连接。继续重启？')) return;
+  guardAction = action;
+  document.getElementById('guardFeedback').className = 'sec-hint guard-feedback';
+  document.getElementById('guardFeedback').textContent = '正在执行，请稍候…';
+  renderGuard(g);
+  renderGuardLines(g);
+  try {
+    const r = await request('/api/guard/action?action=' + encodeURIComponent(action));
+    const result = await r.json();
+    showGuardFeedback(result.ok ? (result.message || '操作完成') : (result.error || '操作失败'), !result.ok);
+  } catch {
+    showGuardFeedback('操作失败，请检查本地守护服务', true);
+  } finally {
+    guardAction = '';
+    await refresh();
+  }
+}
+
+/* Main polling refresh */
 async function refresh() {
   const poll = ++pollSequence, revision = appearanceRevision;
   try {
@@ -2020,15 +2332,19 @@ async function refresh() {
     if (poll !== pollSequence) return;
     if (!r.ok) throw new Error();
     latestStatus = d;
+    guardOnline = true;
+    const trial = isGuardTrial();
 
     if (d.settings && !pendingAppearance && revision === appearanceRevision) {
       applyThemeLocal(d.settings.theme);
     }
 
-    document.getElementById('verTag').textContent = 'v' + (d.version || '1.6.0');
-    document.getElementById('kpiPort').textContent = d.proxy_addr || '127.0.0.1:7891';
-    document.getElementById('kpiSysProxy').textContent = d.paused ? '● 系统代理：已手动关闭' : d.sys_proxy_ok ? '● 系统代理：已接管' : '● 系统代理：未接管';
-    document.getElementById('kpiSysProxy').className = 'metric-sub ' + (d.paused ? 'signal-warn' : d.sys_proxy_ok ? 'signal-ok' : 'signal-bad');
+    document.getElementById('verTag').textContent = 'v' + (d.version || (d.guard ? '1.10.0' : '1.6.0'));
+    document.getElementById('kpiPort').textContent = trial ? '127.0.0.1:' + d.guard.proxy_port : d.proxy_addr || '127.0.0.1:7891';
+    document.getElementById('kpiSysProxy').textContent = trial ? '● 试用独立端口' :
+      d.paused ? '● 系统代理：已手动关闭' : d.sys_proxy_ok ? '● 系统代理：已接管' : '● 系统代理：未接管';
+    document.getElementById('kpiSysProxy').className = 'metric-sub ' + (trial ? 'signal-warn' :
+      d.paused ? 'signal-warn' : d.sys_proxy_ok ? 'signal-ok' : 'signal-bad');
     renderTun(d);
     document.getElementById('kpiSource').textContent = d.independent_node ? ('独立运行 · ' + d.independent_node) : (d.source_label || '点击选择 VPN 通道与订阅');
     document.getElementById('kpiSource').title = d.independent_node || d.source_label || '';
@@ -2054,7 +2370,8 @@ async function refresh() {
       speed.className = 'metric-v';
       speed.textContent = '采样中...';
     }
-    document.getElementById('kpiLastHijack').textContent = '代理恢复 ' + (d.hijacks_blocked || 0) + ' 次' + (d.last_hijack ? ' · ' + d.last_hijack : '');
+    document.getElementById('kpiLastHijack').textContent = trial ? '试用独立端口流量' :
+      '代理恢复 ' + (d.hijacks_blocked || 0) + ' 次' + (d.last_hijack ? ' · ' + d.last_hijack : '');
     document.getElementById('kpiConns').textContent = (d.conns ? d.conns.length : 0) + ' 条';
     document.getElementById('kpiUptime').textContent = '已连续运行 ' + formatUptime(d.uptime_sec || 0);
     document.getElementById('probeHint').textContent = '最近检测 ' + (d.last_probe || '—') + ' · 每 3 秒同步';
@@ -2091,14 +2408,22 @@ async function refresh() {
       btnToggle.className = 'btn btn-warn';
     } else {
       dot.className = d.sys_proxy_ok ? 'status-dot' : 'status-dot paused';
-      st.textContent = d.sys_proxy_ok ? '代理已开启 · 独立守护中' : '等待系统代理接管';
+      st.textContent = d.sys_proxy_ok ? '代理已开启 · 独立守护中' :
+        d.guard && !d.guard.enabled ? '系统代理未接管' : '等待系统代理接管';
       btnToggle.textContent = '关闭代理';
       btnToggle.className = 'btn btn-warn';
     }
-
-    if (d.update_info && d.update_info.has_update) {
-      document.getElementById('updDot').style.display = 'block';
+    btnToggle.disabled = proxyToggleBusy || trial;
+    btnToggle.title = trial ? '试用版仅使用独立端口' : '手动开启或关闭稳定器系统代理（无需第三方客户端）';
+    if (trial) {
+      if (!d.paused && d.port_alive && !hasBlockedApp && !d.all_lines_down && !d.active_quota_exhausted && (local || nc > 0)) {
+        dot.className = d.guard.proxy_ok ? 'status-dot' : 'status-dot err';
+        st.textContent = d.guard.proxy_ok ? '试用代理已就绪 · 独立端口' : '试用代理尚未就绪';
+      }
+      btnToggle.textContent = '系统代理停用';
     }
+
+    document.getElementById('updDot').style.display = !trial && d.update_info?.has_update ? 'block' : 'none';
 
     if (d.channels) {
       channelsCache = d.channels;
@@ -2106,6 +2431,8 @@ async function refresh() {
     }
     renderHealthAlert(d);
     renderRouteCards();
+    renderGuard(d.guard);
+    if (d.guard) renderGuardLines(d.guard);
     syncComposerTargets();
     renderAppRules(false);
     renderWhitelist();
@@ -2120,8 +2447,18 @@ async function refresh() {
       const chkGameDirect = document.getElementById('chkCnGameDirect');
       if (chkGameDirect) chkGameDirect.checked = (d.settings.cn_game_direct !== false);
     }
+    document.getElementById('chkAutoStart').disabled = trial;
+    document.getElementById('chkCnGameDirect').disabled = trial;
+    document.getElementById('btnCodexRepair').disabled = trial || codexRepairBusy;
+    document.getElementById('btnSettingsRestart').textContent = trial ? '重启试用内核' : '重启内置代理内核';
     renderBuiltinGameDirectBanner(d.builtin_game_direct);
   } catch (e) {
+    if (poll !== pollSequence) return;
+    guardOnline = false;
+    if (latestStatus?.guard) {
+      renderGuard(latestStatus.guard);
+      renderGuardLines(latestStatus.guard);
+    }
     document.getElementById('statusDot').className = 'status-dot err';
     document.getElementById('statusText').textContent = '本地守护服务连接中断';
   }
@@ -2219,7 +2556,7 @@ async function probeNow() {
 
 async function probeLineOptions(groupId, displayName, btnEl) {
   if (btnEl) btnEl.disabled = true;
-  showToast('正在并发测速' + (displayName ? ('「' + displayName + '」') : '全部套组') + '同国候选节点（只读绝不换 IP）...');
+  showToast('正在并发检测' + (displayName ? ('「' + displayName + '」') : '全部套组') + '同国候选节点…');
   try {
     const r = await request('/api/probe-options', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2243,7 +2580,7 @@ async function probeLineOptions(groupId, displayName, btnEl) {
 let tunBusy = false;
 function renderTun(d) {
   const panel = document.getElementById('tunPanel');
-  panel.hidden = !d.tun_mode;
+  panel.hidden = isGuardTrial() || !d.tun_mode;
   if (panel.hidden) return;
   const unknown = d.tun_mode === 'unknown';
   panel.querySelectorAll('[data-tun]').forEach(btn => {
@@ -2264,7 +2601,7 @@ function renderTun(d) {
   }
 }
 async function changeTun(mode) {
-  if (tunBusy || !latestStatus) return;
+  if (tunBusy || !latestStatus || isGuardTrial()) return;
   const detail = mode === 'global' ? '全局 TUN 会接管系统路由与 DNS，再按现有软件和域名规则分流。' :
     'TUN 会改动系统路由。仅识别到的 Antigravity 主程序和专用辅助进程使用专线，其他 TUN 流量直连。';
   if (mode !== 'off' && !confirm(detail + '\n可能导致短暂重连。确认已关闭其他 TUN 并继续？')) return;
@@ -2280,8 +2617,10 @@ async function changeTun(mode) {
 }
 
 async function toggleProxy() {
+  if (!latestStatus || isGuardTrial() || proxyToggleBusy) return;
   const btn = document.getElementById('btnToggle');
-  const wantEnable = !!(latestStatus && latestStatus.paused);
+  const wantEnable = !!latestStatus.paused;
+  proxyToggleBusy = true;
   btn.disabled = true;
   showToast(wantEnable ? '正在打开代理并接管系统代理 127.0.0.1:7891...' : '正在关闭代理并释放系统代理...');
   try {
@@ -2298,6 +2637,7 @@ async function toggleProxy() {
     }
   } catch { showToast('请求失败，请检查本地守护服务'); }
   finally {
+    proxyToggleBusy = false;
     btn.disabled = false;
     lastSig = {};
     await refresh();
@@ -2305,6 +2645,13 @@ async function toggleProxy() {
 }
 
 async function restartCore() {
+  if (!latestStatus) return;
+  if (latestStatus.guard) {
+    closeModal('settingsModal');
+    openGuardDialog();
+    await runGuardAction('restart');
+    return;
+  }
   if (!confirm('确定要重启内置代理内核吗？\n重启过程约 1 秒，会短暂断开所有通过代理的连接。')) return;
   closeModal('settingsModal');
   showToast('正在重启内置代理内核（保持固定节点不变）...');
@@ -2314,7 +2661,9 @@ async function restartCore() {
 }
 
 async function repairCodexApp() {
+  if (!latestStatus || isGuardTrial() || codexRepairBusy) return;
   if (!confirm('请先保存工作并完全退出 ChatGPT 桌面版。\n将自动备份其私有注册表，仅移除已确认的 ProxyEnable=0 覆盖项（完整保留账号数据与文件权限），不会改动系统代理。\n继续检查并修复吗？')) return;
+  codexRepairBusy = true;
   const btn = document.getElementById('btnCodexRepair');
   if (btn) { btn.disabled = true; btn.textContent = '修复中...'; }
   try {
@@ -2329,7 +2678,8 @@ async function repairCodexApp() {
   } catch (e) {
     alert('请求失败：' + (e && e.message ? e.message : e));
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '检测并修复'; }
+    codexRepairBusy = false;
+    if (btn) { btn.disabled = isGuardTrial(); btn.textContent = '检测并修复'; }
   }
 }
 
@@ -2360,7 +2710,7 @@ function renderHealthAlert(d) {
     txt.textContent = d.source_warning;
   } else if (d.all_lines_down && !d.paused && d.port_alive && !(d.route_lines || []).some(l => l.node === 'REJECT')) {
     box.className = 'health-alert warn show';
-    txt.textContent = '当前固定节点均检测超时（防风控绝不自动跳 IP）。可点「测同国可用节点」找出当前订阅下可用节点手动切换，或切换备用订阅。';
+    txt.textContent = '当前固定节点均检测超时。可点「测同国可用节点」找出当前订阅下可用节点手动切换，或切换备用订阅。';
     if (btnProbeOpts && d.source_type !== 'local_port') btnProbeOpts.style.display = '';
   } else if ((d.route_lines || []).some(l => l.node === 'REJECT')) {
     box.className = 'health-alert warn show';
@@ -2898,6 +3248,16 @@ async function refreshSavedSub(subId) {
 }
 
 let pendingRemoveTask = null;
+const removeDialog = document.getElementById('removeSourceModal');
+removeDialog.addEventListener('close', () => {
+  if (!removeDialog.open) pendingRemoveTask = null;
+});
+removeDialog.addEventListener('click', e => {
+  if (e.target !== removeDialog) return;
+  const bounds = removeDialog.getBoundingClientRect();
+  if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom)
+    removeDialog.close();
+});
 
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -2909,12 +3269,13 @@ function formatBytes(bytes) {
 function openRemoveModal(task) {
   pendingRemoveTask = task;
   document.getElementById('rmModalTitle').textContent = task.title;
-  document.getElementById('rmModalDesc').textContent = task.desc;
+  document.getElementById('rmModalDesc').textContent = task.desc +
+    (isGuardTrial() ? ' 仅影响试用列表，保留正式版和原 VPN 文件。' : '');
   const wrap = document.getElementById('rmDiskWrap');
   const chk = document.getElementById('rmDiskChk');
   const pathsEl = document.getElementById('rmDiskPaths');
   chk.checked = false;
-  const paths = (task.diskPaths || []).filter(Boolean);
+  const paths = !latestStatus || isGuardTrial() ? [] : (task.diskPaths || []).filter(Boolean);
   if (paths.length > 0) {
     wrap.style.display = 'block';
     const shown = paths.slice(0, 4).map(p => esc(p)).join('<br>');
@@ -2925,7 +3286,9 @@ function openRemoveModal(task) {
     pathsEl.innerHTML = '';
   }
   onRemoveDiskToggle();
-  document.getElementById('removeSourceModal').classList.add('open');
+  if (!removeDialog.open) removeDialog.showModal();
+  removeDialog.scrollTop = 0;
+  document.getElementById('rmCancelBtn').focus({preventScroll:true});
 }
 
 function onRemoveDiskToggle() {
@@ -2933,7 +3296,7 @@ function onRemoveDiskToggle() {
   const wrap = document.getElementById('rmDiskWrap');
   const hint = document.getElementById('rmDiskHint');
   const btn = document.getElementById('rmConfirmBtn');
-  const delDisk = !!(chk && chk.checked && wrap && wrap.style.display !== 'none');
+  const delDisk = !!(latestStatus && !isGuardTrial() && chk && chk.checked && wrap && wrap.style.display !== 'none');
   if (wrap) wrap.classList.toggle('checked', delDisk);
   if (hint) {
     hint.textContent = delDisk
@@ -2948,10 +3311,10 @@ function onRemoveDiskToggle() {
 
 async function confirmRemoveAction() {
   const task = pendingRemoveTask;
-  if (!task) return;
+  if (!task || !removeDialog.open || document.getElementById('rmConfirmBtn').disabled) return;
   const wrap = document.getElementById('rmDiskWrap');
   const chk = document.getElementById('rmDiskChk');
-  const delDisk = !!(chk && chk.checked && wrap && wrap.style.display !== 'none');
+  const delDisk = !!(latestStatus && !isGuardTrial() && chk && chk.checked && wrap && wrap.style.display !== 'none');
   const btn = document.getElementById('rmConfirmBtn');
   if (btn) btn.disabled = true;
   try {
@@ -2962,8 +3325,7 @@ async function confirmRemoveAction() {
       body: JSON.stringify(body)
     });
     const d = await r.json();
-    closeModal('removeSourceModal');
-    pendingRemoveTask = null;
+    if (pendingRemoveTask === task) closeModal('removeSourceModal');
     if (d.ok) {
       lastSig = {};
       if (task.clearSelectedChannel && selectedModalChannelId === task.clearSelectedChannel)
@@ -3090,7 +3452,7 @@ function copyShareInvite() {
   const repoUrl = getRepoHomeUrl();
   const email = (latestStatus && latestStatus.developer_email) || 'aluo0625@qq.com';
   const text =
-    '推荐一款超稳的免费开源工具【IP出口稳定器】：专门给 ChatGPT、Codex、Gemini、Antigravity 和浏览器锁死固定国家/固定 IP 出口，绝不自动跳 IP 防风控！支持多 VPN 双通道并联、单套组一键断连直连、网站直连白名单，内置 Mihomo 独立运行免开原客户端。\n' +
+    '推荐一款免费开源工具【IP出口稳定器】：可为 ChatGPT、Codex、Gemini、Antigravity 和浏览器分别指定固定国家和出口节点。支持多 VPN 双通道并联、单套组一键断连直连、网站直连白名单，内置 Mihomo 独立运行免开原客户端。\n' +
     'GitHub 最新安装包下载：' + dlUrl + '\n' +
     '项目主页（好用麻烦顺手点个 Star ⭐ 支持一下开发者）：' + repoUrl + '\n' +
     '开发者联系与建议反馈邮箱：' + email;
@@ -3121,13 +3483,14 @@ async function openUpdateModal() {
     return;
   }
   if (d.has_update) {
-    document.getElementById('updDot').style.display = 'block';
+    const trial = isGuardTrial();
+    document.getElementById('updDot').style.display = trial ? 'none' : 'block';
     body.innerHTML = `
       <div style="color:var(--green-text);font-weight:650;margin-bottom:8px">发现新版本：v${esc(d.latest_version)}（当前 v${esc(d.current_version)}）</div>
       <pre class="log-box" style="max-height:160px;margin-bottom:13px">${esc(d.notes || '常规稳定性与体验优化')}</pre>
       <div style="display:flex;gap:8px;justify-content:flex-end">
         <button class="btn" onclick="closeModal('updateModal')">稍后再说</button>
-        <button class="btn btn-primary" onclick="installUpdate()">立即下载并无缝更新</button>
+        ${trial ? '<span class="sec-hint">试用版已停用更新安装</span>' : '<button class="btn btn-primary" onclick="installUpdate()">立即下载并无缝更新</button>'}
       </div>`;
   } else {
     body.innerHTML = `
@@ -3137,6 +3500,7 @@ async function openUpdateModal() {
 }
 
 async function installUpdate() {
+  if (!latestStatus || isGuardTrial()) return;
   document.getElementById('updateBody').innerHTML = '<div style="color:var(--blue-text);font-weight:580">正在从 GitHub 下载最新安装包并执行平滑更新，稍后自动重启界面...</div>';
   const r = await request('/api/update/install', { method: 'POST' });
   const d = await r.json();
@@ -3177,6 +3541,7 @@ function renderBuiltinGameDirectBanner(bgd) {
 function openSettingsModal() { document.getElementById('settingsModal').classList.add('open'); }
 
 async function saveSetting(key, val) {
+  if ((!latestStatus || isGuardTrial()) && (key === 'auto_start' || key === 'cn_game_direct')) return;
   const r = await request('/api/settings/set?' + encodeURIComponent(key) + '=' + (val ? '1' : '0'));
   const d = await r.json();
   if (d.ok) {

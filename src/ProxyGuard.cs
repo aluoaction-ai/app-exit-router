@@ -11,7 +11,7 @@ namespace AppExitRouter
     /// Sub-50ms event-driven Windows System Proxy Guard using Win32 RegNotifyChangeKeyValue.
     /// Locks HKCU Internet Settings to 127.0.0.1:7891 only while unpaused and local proxy port is alive.
     /// </summary>
-    public class ProxyGuard
+    public partial class ProxyGuard
     {
         private const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
         private const int INTERNET_OPTION_REFRESH = 37;
@@ -165,7 +165,9 @@ namespace AppExitRouter
 
         public ProxyGuard()
         {
-            _cnGameDirect = StateStore.LoadSettings().cn_game_direct;
+            var settings = StateStore.LoadSettings();
+            _cnGameDirect = settings.cn_game_direct;
+            AutoProtect = settings.anti_hijack;
         }
 
         private static List<string> BuildManagedProxyOverrideItems()
@@ -265,6 +267,7 @@ namespace AppExitRouter
 
         public void SyncUserNoProxyIfNeeded()
         {
+            if (AppMeta.Trial) return;
             try
             {
                 using (var k = Registry.CurrentUser.OpenSubKey("Environment", true))
@@ -312,7 +315,7 @@ namespace AppExitRouter
             SyncUserNoProxyIfNeeded();
             if (_running && !_paused)
             {
-                EnforceSystemProxy(true, "");
+                EnforceSystemProxy(true, "直连规则复核");
             }
         }
 
@@ -347,28 +350,30 @@ namespace AppExitRouter
         }
 
         // IPv4 TCP_TABLE_OWNER_PID_LISTENER. Both listeners must belong to our bundled core.
-        public static bool OwnsCore()
+        public static bool OwnsCore() { return OwnerPid() > 0; }
+        internal static int OwnerPid() { return ListenerOwner(AppMeta.ProxyPort, AppMeta.MihomoApiPort); }
+        internal static int ListenerOwner(int proxyPort, int apiPort)
         {
             int size = 0;
             GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 3, 0);
-            if (size < 4) return false;
+            if (size < 4) return 0;
             IntPtr table = Marshal.AllocHGlobal(size);
             try
             {
-                if (GetExtendedTcpTable(table, ref size, false, 2, 3, 0) != 0) return false;
+                if (GetExtendedTcpTable(table, ref size, false, 2, 3, 0) != 0) return 0;
                 int proxy = 0, api = 0;
                 for (int i = 0; i < Marshal.ReadInt32(table); ++i)
                 {
                     int offset = 4 + i * 24;
                     if (Marshal.ReadInt32(table, offset + 4) != 0x0100007f) continue;
                     int port = (Marshal.ReadByte(table, offset + 8) << 8) | Marshal.ReadByte(table, offset + 9);
-                    if (port == AppMeta.ProxyPort) proxy = Marshal.ReadInt32(table, offset + 20);
-                    if (port == AppMeta.MihomoApiPort) api = Marshal.ReadInt32(table, offset + 20);
+                    if (port == proxyPort) proxy = Marshal.ReadInt32(table, offset + 20);
+                    if (port == apiPort) api = Marshal.ReadInt32(table, offset + 20);
                 }
-                if (proxy <= 0 || proxy != api) return false;
-                return string.Equals(TryGetProcessImagePath(proxy), ProxyEngine.FindMihomoExecutable(), StringComparison.OrdinalIgnoreCase);
+                if (proxy <= 0 || proxy != api) return 0;
+                return string.Equals(TryGetProcessImagePath(proxy), ProxyEngine.FindMihomoExecutable(), StringComparison.OrdinalIgnoreCase) ? proxy : 0;
             }
-            catch { return false; }
+            catch { return 0; }
             finally { Marshal.FreeHGlobal(table); }
         }
 
@@ -394,6 +399,7 @@ namespace AppExitRouter
             if (!ValidateWinInetStructLayout()) throw new InvalidOperationException("WinINet 结构布局错误");
             SyncUserNoProxyIfNeeded();
             _running = true;
+            if (AppMeta.Trial) return;
             _watchThread = new Thread(WatchLoop) { IsBackground = true, Name = "ProxyGuardWatch" };
             _watchThread.Start();
         }
@@ -409,8 +415,11 @@ namespace AppExitRouter
 
         public void SetPaused(bool paused)
         {
-            _paused = paused;
-            EnforceSystemProxy(!paused, "");
+            lock (_registryLock)
+            {
+                _paused = paused;
+                EnforceSystemProxy(!paused, "");
+            }
             Logger.Info(paused ? "用户已暂停代理守护（切换为直连模式）" : "用户已恢复固定代理守护");
         }
 
@@ -467,7 +476,7 @@ namespace AppExitRouter
             }
         }
 
-        private DateTime _retryAfter;
+        private readonly RepairThrottle _repair = new RepairThrottle();
         public static bool IsSystemProxyLocked()
         {
             try
@@ -507,16 +516,27 @@ namespace AppExitRouter
             lock (_registryLock)
             {
                 if (enable && (!_running || _paused || !Ready || !OwnsCore() || !IsPortOpen(AppMeta.ProxyPort))) return false;
-                if (enable && DateTime.UtcNow < _retryAfter) return false;
+                if (AppMeta.Trial) return false;
+                bool automatic = enable && !string.IsNullOrEmpty(reasonPrefix);
+                if (automatic && !AutoProtect) return false;
                 bool locked = enable && IsSystemProxyLocked();
                 bool needOverrideSync = enable && NeedsOverrideSync();
-                if (enable && locked && needOverrideSync)
+                if (!enable) { _repair.Reset(); return WriteProxy(false, reasonPrefix); }
+                if (locked && !needOverrideSync) { RepairProblem = ""; return false; }
+                if (automatic && !_repair.Allow(GuardClock.Now)) return false;
+                if (!SafeAutomaticTarget()) return false;
+                if (!locked && (HealthyListener == null || !HealthyListener()))
                 {
-                    return WriteProxy(true, "");
+                    RepairProblem = "等待本机核心握手恢复";
+                    return false;
                 }
-                if (enable && locked) return false;
-                if (!enable) _retryAfter = DateTime.MinValue;
-                return WriteProxy(enable, reasonPrefix);
+                if (_paused || !_running || !Ready || !OwnsCore() || (automatic && !AutoProtect)) return false;
+                if (!SafeAutomaticTarget()) return false;
+                bool wrote = WriteProxy(true, locked ? "" : reasonPrefix);
+                bool verified = IsSystemProxyLocked();
+                if (automatic) _repair.Record(GuardClock.Now, verified);
+                RepairProblem = verified ? "" : "Windows 尚未确认代理，等待重试";
+                return wrote && verified;
             }
         }
 
@@ -570,7 +590,8 @@ namespace AppExitRouter
                         }
                         if (changed)
                         {
-                            _retryAfter = DateTime.UtcNow.AddSeconds(3);
+                            if (!_running || _paused || !Ready || !OwnsCore()) return false;
+                            if ((!string.IsNullOrEmpty(reasonPrefix) && !AutoProtect) || !LocalTarget(curEnable, curServer, curPac) || !SafeAutomaticTarget()) return false;
                             if (!ApplyWinInetPerConnectionProxy(true, AppMeta.ProxyAddr, effectiveOverride))
                             {
                                 Logger.Info("WinINet 设置失败，稍后重试");
@@ -608,13 +629,13 @@ namespace AppExitRouter
                 }
                 catch { }
 
-                if (enable && IsSystemProxyLocked()) _retryAfter = DateTime.MinValue;
                 string detail = string.Join("; ", reasons.ToArray());
-                if (enable && !string.IsNullOrEmpty(reasonPrefix))
+                if (enable && !string.IsNullOrEmpty(reasonPrefix) && IsSystemProxyLocked())
                 {
                     Interlocked.Increment(ref _hijacksBlocked);
                     _lastHijack = DateTime.Now.ToString("HH:mm:ss") + " (" + detail + ")";
-                    Logger.Info("[" + reasonPrefix + "] 瞬时拦截并恢复系统代理: " + detail);
+                    Logger.Info("[" + reasonPrefix + "] 已恢复并核实系统代理: " + detail);
+                    if (Restored != null) Restored();
                 }
                 else
                 {

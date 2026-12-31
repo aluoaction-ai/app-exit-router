@@ -55,6 +55,7 @@ namespace AppExitRouter
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 Thread.Sleep(5000);
+                if (AppMeta.Trial) return;
                 try { _lastUpdateCheck = Updater.CheckForUpdates(); }
                 catch { }
             });
@@ -222,6 +223,31 @@ namespace AppExitRouter
                 }
                 var qs = ParseQueryUtf8(req.Url.Query);
 
+                if (AppMeta.Trial && (path == "/api/toggle" || path == "/api/tun" || path == "/api/update/install" ||
+                    path == "/api/codex/repair" || (path == "/api/settings/set" &&
+                    (qs.ContainsKey("auto_start") || qs.ContainsKey("cn_game_direct")))))
+                {
+                    WriteJson(resp, new { ok = false, error = "实网试用不改系统设置或安装版本" }, 403);
+                    return;
+                }
+                if (path == "/api/guard/settings")
+                {
+                    string key, value, group;
+                    qs.TryGetValue("key",out key); qs.TryGetValue("value",out value); qs.TryGetValue("group",out group);
+                    string error;
+                    lock (_settingsLock) error = _engine.SetGuardSetting(key, value, group);
+                    WriteJson(resp, new { ok = error == "", error = error, message = error == "" ? "已保存" : "" });
+                    return;
+                }
+                if (path == "/api/guard/action")
+                {
+                    string action, message;
+                    qs.TryGetValue("action", out action);
+                    string error = _engine.GuardAction(action, out message);
+                    WriteJson(resp, new { ok = error == "", error = error, message = message });
+                    return;
+                }
+
                 if (path == "/favicon.ico")
                 {
                     if (File.Exists(AppMeta.IconPath))
@@ -258,6 +284,7 @@ namespace AppExitRouter
                         { "repo", AppMeta.RepoSlug },
                         { "developer_email", "aluo0625@qq.com" },
                         { "proxy_addr", AppMeta.ProxyAddr },
+                        { "guard", _engine.GuardStatus(settings) },
                         { "paused", _guard.Paused },
                         { "tun_mode", _engine.TunMode },
                         { "tun_admin", ProxyEngine.IsAdmin },

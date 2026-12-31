@@ -188,7 +188,7 @@ namespace IPExitStabilizerSetup
 
     public static class InstallerCore
     {
-        public const string AppVersion = "1.9.0";
+        public const string AppVersion = "1.10.0";
         public static string DefaultInstallDir()
         {
             using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\IPExitStabilizer"))
@@ -234,6 +234,7 @@ namespace IPExitStabilizerSetup
                 "$w=New-Object -ComObject WScript.Shell;" +
                 "$s=$w.CreateShortcut('" + lnkPath.Replace("'", "''") + "');" +
                 "$s.TargetPath='" + targetPath.Replace("'", "''") + "';" +
+                "$s.Arguments='';" +
                 "$s.WorkingDirectory='" + workingDir.Replace("'", "''") + "';" +
                 "$s.IconLocation='" + targetPath.Replace("'", "''") + ",0';" +
                 "$s.Description='" + desc.Replace("'", "''") + "';" +
@@ -458,7 +459,10 @@ namespace IPExitStabilizerSetup
                 {
                     bool fresh = !File.Exists(Path.Combine(targetDir, "IPExitStabilizer.exe"));
                     bool shortcut = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "IP出口稳定器.lnk"));
-                    InstallerCore.RunInstall(targetDir, createDesktop: fresh || shortcut, autoStart: fresh, launchAfter: true, preserveLiveMihomo: true, report: (p, m) => { });
+                    bool startOnLogin = fresh;
+                    using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                        startOnLogin |= key != null && key.GetValue("IPExitStabilizer") != null;
+                    InstallerCore.RunInstall(targetDir, createDesktop: fresh || shortcut, autoStart: startOnLogin, launchAfter: true, preserveLiveMihomo: true, report: (p, m) => { });
                 }
                 catch { Environment.ExitCode = 1; }
                 return;
